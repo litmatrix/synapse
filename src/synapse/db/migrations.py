@@ -19,6 +19,14 @@ def alembic_config(db_url: str | None = None) -> Config:
     return config
 
 
+def _ensure_sqlite_parent(db_url: str) -> None:
+    prefix = "sqlite:///"
+    if db_url.startswith(prefix) and ":memory:" not in db_url:
+        db_path = Path(db_url.removeprefix(prefix))
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+
+
 def run_migrations(db_url: str, revision: str = "head") -> None:
     """Upgrade the database at ``db_url`` to ``revision``."""
+    _ensure_sqlite_parent(db_url)
     command.upgrade(alembic_config(db_url), revision)

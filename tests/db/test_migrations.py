@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -33,6 +35,14 @@ EXPECTED_TABLES = {
 }
 
 EXPECTED_TRIGGERS = {"papers_fts_ai", "papers_fts_ad", "papers_fts_au"}
+
+
+def test_run_migrations_creates_parent_directory(tmp_path: Path) -> None:
+    db_file = tmp_path / "nested" / "dir" / "synapse.db"
+
+    run_migrations(f"sqlite:///{db_file}")
+
+    assert db_file.exists()
 
 
 def test_upgrade_creates_expected_schema(engine: Engine) -> None:

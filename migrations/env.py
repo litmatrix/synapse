@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.sql.schema import SchemaItem
 
-from synapse.config import get_settings
+from synapse.config import ensure_runtime_dirs, get_settings
 from synapse.db import models  # noqa: F401 - populate Base.metadata
 from synapse.db.base import Base
 
@@ -19,7 +19,9 @@ def _database_url() -> str:
     override = config.attributes.get("db_url")
     if override:
         return str(override)
-    return get_settings().db.url
+    settings = get_settings()
+    ensure_runtime_dirs(settings)
+    return settings.db.url
 
 
 def _include_object(
