@@ -1,0 +1,76 @@
+"""Application configuration loaded from environment variables and ``.env``."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class DatabaseSettings(BaseModel):
+    """Database connection settings."""
+
+    url: str = "sqlite:///./data/synapse.db"
+
+
+class LLMSettings(BaseModel):
+    """LLM provider and budget settings passed to LiteLLM."""
+
+    model: str = "gpt-4o-mini"
+    temperature: float = 0.2
+    max_calls: int = 50
+    max_tokens: int = 200_000
+
+
+class PubMedSettings(BaseModel):
+    """NCBI E-utilities settings."""
+
+    api_key: SecretStr | None = None
+    email: str | None = None
+    requests_per_second: float = 3.0
+
+
+class PubTatorSettings(BaseModel):
+    """PubTator3 annotation service settings."""
+
+    base_url: str = "https://www.ncbi.nlm.nih.gov/research/pubtator3-api"
+
+
+class Settings(BaseSettings):
+    """Top-level Synapse settings.
+
+    Environment variables use the ``SYNAPSE_`` prefix and ``__`` to address
+    nested fields, for example ``SYNAPSE_PUBMED__API_KEY``.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="SYNAPSE_",
+        env_nested_delimiter="__",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="forbid",
+    )
+
+    db: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    llm: LLMSettings = Field(default_factory=LLMSettings)
+    pubmed: PubMedSettings = Field(default_factory=PubMedSettings)
+    pubtator: PubTatorSettings = Field(default_factory=PubTatorSettings)
+    raw_cache_dir: Path = Path("./data/raw")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the cached application settings."""
+    return Settings()
+
+
+def ensure_runtime_dirs(settings: Settings) -> None:
+    """Create directories required for local runtime state."""
+    settings.raw_cache_dir.mkdir(parents=True, exist_ok=True)
+    if settings.db.url.startswith("sqlite:///"):
+        db_path = Path(settings.db.url.removeprefix("sqlite:///"))
+        db_path.parent.mkdir(parents=True, exist_ok=True)
