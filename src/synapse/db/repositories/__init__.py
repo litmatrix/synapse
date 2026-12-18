@@ -1,6 +1,12 @@
 """Repository classes for database access."""
 
 from synapse.db.repositories.bridges import BridgeRecord, BridgeRepository
+from synapse.db.repositories.cache import (
+    HttpCacheRepository,
+    LLMCallRepository,
+    canonical_request_key,
+    compute_prompt_hash,
+)
 from synapse.db.repositories.cooccurrence import CooccurrenceRepository
 from synapse.db.repositories.entities import EntityRepository
 from synapse.db.repositories.hypotheses import HypothesisRepository
@@ -13,8 +19,12 @@ __all__ = [
     "BridgeRepository",
     "CooccurrenceRepository",
     "EntityRepository",
+    "HttpCacheRepository",
     "HypothesisRepository",
+    "LLMCallRepository",
     "MentionRepository",
     "PaperRepository",
     "RunRepository",
+    "canonical_request_key",
+    "compute_prompt_hash",
 ]

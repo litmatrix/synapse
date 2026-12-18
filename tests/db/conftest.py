@@ -18,7 +18,9 @@ from synapse.db.repositories import (
     BridgeRepository,
     CooccurrenceRepository,
     EntityRepository,
+    HttpCacheRepository,
     HypothesisRepository,
+    LLMCallRepository,
     MentionRepository,
     PaperRepository,
     RunRepository,
@@ -84,6 +86,16 @@ def bridge_repo(session: Session) -> BridgeRepository:
 @pytest.fixture
 def hypothesis_repo(session: Session) -> HypothesisRepository:
     return HypothesisRepository(session)
+
+
+@pytest.fixture
+def http_cache_repo(session: Session) -> HttpCacheRepository:
+    return HttpCacheRepository(session)
+
+
+@pytest.fixture
+def llm_call_repo(session: Session) -> LLMCallRepository:
+    return LLMCallRepository(session)
 
 
 @pytest.fixture
