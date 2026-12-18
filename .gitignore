@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Synapse local state
+data/
+*.db
+*.sqlite*
+.synapse/
