@@ -1,0 +1,139 @@
+"""Tests for Alembic migrations and SQLite runtime configuration."""
+
+from __future__ import annotations
+
+import pytest
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+
+from synapse.db import models  # noqa: F401 - register metadata
+from synapse.db.base import Base, EntityType
+from synapse.db.engine import create_db_engine, session_scope
+from synapse.db.migrations import alembic_config, run_migrations
+from synapse.db.models import Entity, EntityCooccurrence
+
+EXPECTED_TABLES = {
+    "alembic_version",
+    "entities",
+    "entity_aliases",
+    "entity_cooccurrence",
+    "http_cache",
+    "hypotheses",
+    "llm_calls",
+    "mentions",
+    "papers",
+    "papers_fts",
+    "run_bridges",
+    "run_papers",
+    "runs",
+}
+
+EXPECTED_TRIGGERS = {"papers_fts_ai", "papers_fts_ad", "papers_fts_au"}
+
+
+def test_upgrade_creates_expected_schema(engine: Engine) -> None:
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    assert tables >= EXPECTED_TABLES
+
+    with engine.connect() as conn:
+        triggers = set(
+            conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'trigger'")).scalars()
+        )
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+
+    assert triggers >= EXPECTED_TRIGGERS
+    assert version == "0001"
+
+
+def test_downgrade_and_reupgrade(db_url: str) -> None:
+    run_migrations(db_url)
+    command.downgrade(alembic_config(db_url), "base")
+
+    engine = create_db_engine(db_url)
+    try:
+        tables = set(inspect(engine).get_table_names())
+        assert "papers" not in tables
+        assert "papers_fts" not in tables
+    finally:
+        engine.dispose()
+
+    run_migrations(db_url)
+    engine = create_db_engine(db_url)
+    try:
+        assert "papers" in inspect(engine).get_table_names()
+    finally:
+        engine.dispose()
+
+
+def test_metadata_matches_migrations(engine: Engine) -> None:
+    with engine.connect() as conn:
+        context = MigrationContext.configure(conn)
+        diffs = compare_metadata(context, Base.metadata)
+
+    relevant = [
+        diff
+        for diff in diffs
+        if not any(
+            "papers_fts" in str(part) for part in (diff if isinstance(diff, tuple) else (diff,))
+        )
+    ]
+    assert relevant == []
+
+
+def test_sqlite_pragmas(engine: Engine) -> None:
+    with engine.connect() as conn:
+        foreign_keys = conn.execute(text("PRAGMA foreign_keys")).scalar_one()
+        busy_timeout = conn.execute(text("PRAGMA busy_timeout")).scalar_one()
+
+    assert foreign_keys == 1
+    assert busy_timeout == 5000
+
+    with engine.connect() as conn:
+        journal_mode = conn.execute(text("PRAGMA journal_mode")).scalar_one()
+    assert journal_mode == "wal"
+
+
+def test_foreign_keys_are_enforced(engine: Engine) -> None:
+    with pytest.raises(IntegrityError), session_scope(engine) as session:
+        session.execute(
+            text(
+                "INSERT INTO mentions (paper_id, entity_id, mention_count, source, confidence) "
+                "VALUES (999, 'MESH:D000001', 1, 'manual', 1.0)"
+            )
+        )
+        session.flush()
+
+
+def test_check_constraint_enforced(engine: Engine) -> None:
+    with pytest.raises(IntegrityError), session_scope(engine) as session:
+        session.add_all(
+            [
+                Entity(
+                    entity_id="MESH:D1",
+                    name="One",
+                    entity_type=EntityType.GENE,
+                    source_db="manual",
+                ),
+                Entity(
+                    entity_id="MESH:D2",
+                    name="Two",
+                    entity_type=EntityType.GENE,
+                    source_db="manual",
+                ),
+            ]
+        )
+        session.flush()
+        session.add(
+            EntityCooccurrence(
+                scope_key="all",
+                entity_a_id="MESH:D2",
+                entity_b_id="MESH:D1",
+                paper_count=1,
+            )
+        )
+        session.flush()
