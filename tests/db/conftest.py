@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from synapse.db.base import EntityType, MentionSource, PaperSource
 from synapse.db.engine import create_db_engine, create_session_factory
 from synapse.db.migrations import run_migrations
+from synapse.db.models import Entity, Mention, Paper
+from synapse.db.repositories import EntityRepository, MentionRepository, PaperRepository
 
 
 @pytest.fixture
@@ -37,3 +41,63 @@ def session(engine: Engine) -> Iterator[Session]:
     with factory() as db_session:
         yield db_session
         db_session.rollback()
+
+
+@pytest.fixture
+def paper_repo(session: Session) -> PaperRepository:
+    return PaperRepository(session)
+
+
+@pytest.fixture
+def entity_repo(session: Session) -> EntityRepository:
+    return EntityRepository(session)
+
+
+@pytest.fixture
+def mention_repo(session: Session) -> MentionRepository:
+    return MentionRepository(session)
+
+
+@pytest.fixture
+def make_paper(paper_repo: PaperRepository) -> Callable[..., Paper]:
+    def _make(source_id: str = "1", **overrides: Any) -> Paper:
+        defaults: dict[str, Any] = {
+            "source": PaperSource.PUBMED,
+            "source_id": source_id,
+            "title": f"Paper {source_id}",
+            "abstract": "An abstract.",
+            "pub_year": 2020,
+        }
+        defaults.update(overrides)
+        return paper_repo.upsert(**defaults)
+
+    return _make
+
+
+@pytest.fixture
+def make_entity(entity_repo: EntityRepository) -> Callable[..., Entity]:
+    def _make(entity_id: str = "MESH:D1", **overrides: Any) -> Entity:
+        defaults: dict[str, Any] = {
+            "entity_id": entity_id,
+            "name": f"Entity {entity_id}",
+            "entity_type": EntityType.CHEMICAL,
+            "source_db": "manual",
+        }
+        defaults.update(overrides)
+        return entity_repo.upsert(**defaults)
+
+    return _make
+
+
+@pytest.fixture
+def make_mention(mention_repo: MentionRepository) -> Callable[..., Mention]:
+    def _make(paper: Paper, entity_id: str, **overrides: Any) -> Mention:
+        defaults: dict[str, Any] = {
+            "paper_id": paper.id,
+            "entity_id": entity_id,
+            "source": MentionSource.MANUAL,
+        }
+        defaults.update(overrides)
+        return mention_repo.upsert_mention(**defaults)
+
+    return _make
