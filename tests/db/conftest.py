@@ -14,7 +14,12 @@ from synapse.db.base import EntityType, MentionSource, PaperSource
 from synapse.db.engine import create_db_engine, create_session_factory
 from synapse.db.migrations import run_migrations
 from synapse.db.models import Entity, Mention, Paper
-from synapse.db.repositories import EntityRepository, MentionRepository, PaperRepository
+from synapse.db.repositories import (
+    CooccurrenceRepository,
+    EntityRepository,
+    MentionRepository,
+    PaperRepository,
+)
 
 
 @pytest.fixture
@@ -56,6 +61,11 @@ def entity_repo(session: Session) -> EntityRepository:
 @pytest.fixture
 def mention_repo(session: Session) -> MentionRepository:
     return MentionRepository(session)
+
+
+@pytest.fixture
+def cooccurrence_repo(session: Session) -> CooccurrenceRepository:
+    return CooccurrenceRepository(session)
 
 
 @pytest.fixture
