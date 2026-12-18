@@ -220,5 +220,8 @@ __marimo__/
 # Synapse local state
 data/
 *.db
+*.db-journal
+*.db-shm
+*.db-wal
 *.sqlite*
 .synapse/
