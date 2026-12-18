@@ -9,7 +9,9 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early project scaffold. The pipeline stages are not implemented yet.
+> Status: early development. Configuration and the persistence layer are
+> implemented; the retrieval, reasoning, and reporting pipeline stages are not
+> yet available.
 
 ## Requirements
 
@@ -52,6 +54,37 @@ uv run pytest
 Tests run offline by default. Tests marked `live` hit external APIs and are
 opt-in (`uv run pytest -m live`).
 
+## Database
+
+Synapse uses SQLAlchemy with SQLite for local runs (the same models can be
+pointed at PostgreSQL via `SYNAPSE_DB__URL`). Initialize or upgrade the
+database with Alembic:
+
+```bash
+uv run alembic upgrade head
+```
+
+Key tables:
+
+- `papers` + `papers_fts` (FTS5 full-text search over title and abstract)
+- `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
+- `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
+- `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
+- `http_cache` and `llm_calls` (raw API responses and prompt/model provenance)
+
+SQLite connections enable foreign keys, a busy timeout, and WAL journaling.
+Schema changes are made by editing `src/synapse/db/models.py` and generating a
+migration:
+
+```bash
+uv run alembic revision --autogenerate -m "describe change"
+# review the generated file under migrations/versions/ before applying
+uv run alembic upgrade head
+```
+
+FTS5 tables and their triggers are managed manually in migrations and excluded
+from autogenerate. Tests apply migrations to temporary SQLite files.
+
 ## Configuration
 
 Settings are loaded from environment variables and `.env` using the
@@ -68,10 +101,17 @@ See `.env.example` for the full list.
 ## Project Layout
 
 ```text
+migrations/            # Alembic migration environment and revisions
 src/synapse/
 ├── __init__.py
-├── config.py   # pydantic-settings configuration
-└── cli.py      # Typer CLI entry point
-tests/          # offline unit tests
-app/            # Streamlit dashboard (later)
+├── config.py          # pydantic-settings configuration
+├── cli.py             # Typer CLI entry point
+└── db/
+    ├── base.py        # declarative base, enums, UTC datetime type
+    ├── engine.py      # engine factory, SQLite pragmas, session scope
+    ├── models.py      # SQLAlchemy ORM models
+    ├── migrations.py  # programmatic Alembic helpers
+    └── repositories/  # paper, entity, mention, co-occurrence, run, cache repos
+tests/                 # offline unit and integration tests
+app/                   # Streamlit dashboard (later)
 ```
