@@ -1,0 +1,240 @@
+"""SQLAlchemy ORM models for the Synapse knowledge store."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from synapse.db.base import (
+    Base,
+    EntityType,
+    MentionSource,
+    NoveltyStatus,
+    PaperSource,
+    RunPaperSide,
+    RunStatus,
+    UTCDateTime,
+    enum_type,
+    utcnow,
+)
+
+
+class Paper(Base):
+    __tablename__ = "papers"
+    __table_args__ = (UniqueConstraint("source", "source_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[PaperSource] = mapped_column(
+        enum_type(PaperSource, "paper_source"), nullable=False
+    )
+    source_id: Mapped[str] = mapped_column(Text, nullable=False)
+    pmid: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    doi: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    abstract: Mapped[str | None] = mapped_column(Text, nullable=True)
+    authors: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    mesh_terms: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    journal: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pub_year: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class Entity(Base):
+    __tablename__ = "entities"
+
+    entity_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    entity_type: Mapped[EntityType] = mapped_column(
+        enum_type(EntityType, "entity_type"), nullable=False
+    )
+    source_db: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class EntityAlias(Base):
+    __tablename__ = "entity_aliases"
+    __table_args__ = (UniqueConstraint("entity_id", "normalized_alias"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entity_id: Mapped[str] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="CASCADE"), nullable=False
+    )
+    alias: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_alias: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class Mention(Base):
+    __tablename__ = "mentions"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "entity_id"),
+        Index("ix_mentions_entity_id_paper_id", "entity_id", "paper_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    entity_id: Mapped[str] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="CASCADE"), nullable=False
+    )
+    mention_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    sample_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[MentionSource] = mapped_column(
+        enum_type(MentionSource, "mention_source"), nullable=False
+    )
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+
+
+class EntityCooccurrence(Base):
+    __tablename__ = "entity_cooccurrence"
+    __table_args__ = (
+        CheckConstraint("entity_a_id < entity_b_id", name="entity_order"),
+        Index("ix_entity_cooccurrence_scope_entity_b", "scope_key", "entity_b_id"),
+    )
+
+    scope_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    entity_a_id: Mapped[str] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="CASCADE"), primary_key=True
+    )
+    entity_b_id: Mapped[str] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="CASCADE"), primary_key=True
+    )
+    paper_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class Run(Base):
+    __tablename__ = "runs"
+    __table_args__ = (Index("ix_runs_entity_pair", "entity_a_text", "entity_c_text"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    entity_a_text: Mapped[str] = mapped_column(Text, nullable=False)
+    entity_c_text: Mapped[str] = mapped_column(Text, nullable=False)
+    entity_a_id: Mapped[str | None] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="SET NULL"), nullable=True
+    )
+    entity_c_id: Mapped[str | None] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="SET NULL"), nullable=True
+    )
+    constraints: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[RunStatus] = mapped_column(
+        enum_type(RunStatus, "run_status"), nullable=False, default=RunStatus.PENDING, index=True
+    )
+    pipeline_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class RunPaper(Base):
+    __tablename__ = "run_papers"
+    __table_args__ = (Index("ix_run_papers_paper_id", "paper_id"),)
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), primary_key=True
+    )
+    side: Mapped[RunPaperSide] = mapped_column(
+        enum_type(RunPaperSide, "run_paper_side"), nullable=False
+    )
+
+
+class RunBridge(Base):
+    __tablename__ = "run_bridges"
+    __table_args__ = (UniqueConstraint("run_id", "rank"),)
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(
+        ForeignKey("entities.entity_id", ondelete="CASCADE"), primary_key=True
+    )
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    paper_count_a: Mapped[int] = mapped_column(Integer, nullable=False)
+    paper_count_c: Mapped[int] = mapped_column(Integer, nullable=False)
+    novelty_flag: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class Hypothesis(Base):
+    __tablename__ = "hypotheses"
+    __table_args__ = (Index("ix_hypotheses_run_id", "run_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
+    hypothesis_text: Mapped[str] = mapped_column(Text, nullable=False)
+    causal_chain: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    experimental_protocol: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    novelty_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    novelty_status: Mapped[NoveltyStatus | None] = mapped_column(
+        enum_type(NoveltyStatus, "novelty_status"), nullable=True
+    )
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_template_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    pipeline_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    dossier: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class HttpCache(Base):
+    __tablename__ = "http_cache"
+    __table_args__ = (Index("ix_http_cache_source_fetched_at", "source", "fetched_at"),)
+
+    request_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    method: Mapped[str] = mapped_column(String(8), nullable=False, default="GET")
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    params: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    etag: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class LLMCall(Base):
+    __tablename__ = "llm_calls"
+    __table_args__ = (Index("ix_llm_calls_run_id", "run_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    prompt_template_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    prompt_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    messages: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
