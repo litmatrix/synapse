@@ -33,11 +33,31 @@ def test_create_run_defaults(run_repo: RunRepository) -> None:
     assert run.status is RunStatus.PENDING
     assert run.constraints == {"before_year": 1986}
     assert run.config_snapshot == {"model": "gpt-4o-mini", "prompt_version": "v1"}
+    assert run.manifest == {}
     assert run.created_at.tzinfo is not None
     assert run.created_at.utcoffset() == timedelta(0)
     assert run.started_at is None
     assert run.finished_at is None
     assert run_repo.get(run.id) is run
+
+
+def test_set_manifest_roundtrip(session: Session, run_repo: RunRepository) -> None:
+    run = run_repo.create_run("fish oil", "Raynaud's syndrome")
+    manifest = {
+        "stage": "retrieval",
+        "disjointness": {"status": "disjoint", "direct_cooccurrence_count": 0},
+    }
+
+    updated = run_repo.set_manifest(run.id, manifest)
+    assert updated is run
+    session.expire_all()
+
+    loaded = run_repo.get(run.id)
+    assert loaded is not None
+    assert loaded.manifest == manifest
+
+    with pytest.raises(LookupError):
+        run_repo.set_manifest("missing", {})
 
 
 def test_list_runs_orders_newest_first(session: Session, run_repo: RunRepository) -> None:
