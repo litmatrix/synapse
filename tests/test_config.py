@@ -60,6 +60,8 @@ def test_env_example_matches_settings() -> None:
 
     assert settings.db.url == "sqlite:///./data/synapse.db"
     assert settings.llm.model == "gpt-4o-mini"
+    assert settings.llm.max_output_tokens == 1500
+    assert settings.llm.structured_output_mode == "auto"
     assert settings.http.timeout_seconds == 30.0
     assert settings.pubtator.requests_per_second == 1.0
     assert settings.europepmc.requests_per_second == 2.0
@@ -73,6 +75,12 @@ def test_http_and_europepmc_defaults() -> None:
     assert settings.http.backoff_base_seconds == 0.5
     assert settings.pubmed.tool == "synapse"
     assert settings.pubtator.requests_per_second == 1.0
+    assert settings.llm.timeout_seconds == 60.0
+    assert settings.llm.max_retries == 3
+    assert settings.llm.backoff_base_seconds == 1.0
+    assert settings.llm.max_output_tokens == 1500
+    assert settings.llm.critic_model is None
+    assert settings.llm.structured_output_mode == "auto"
     assert settings.europepmc.base_url == "https://www.ebi.ac.uk/europepmc/webservices/rest"
     assert (
         settings.europepmc.annotations_base_url == "https://www.ebi.ac.uk/europepmc/annotations_api"
@@ -90,6 +98,18 @@ def test_pubmed_effective_rate() -> None:
         pubmed={"api_key": "secret", "requests_per_second": 2.0},
     )
     assert overridden.pubmed.effective_requests_per_second == 2.0
+
+
+def test_llm_settings_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYNAPSE_LLM__CRITIC_MODEL", "claude-critic")
+    monkeypatch.setenv("SYNAPSE_LLM__STRUCTURED_OUTPUT_MODE", "json_object")
+    monkeypatch.setenv("SYNAPSE_LLM__MAX_RETRIES", "0")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.llm.critic_model == "claude-critic"
+    assert settings.llm.structured_output_mode == "json_object"
+    assert settings.llm.max_retries == 0
 
 
 def test_http_settings_override(monkeypatch: pytest.MonkeyPatch) -> None:

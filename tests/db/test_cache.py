@@ -220,3 +220,48 @@ def test_deleting_run_nulls_llm_call_run_id(
     assert loaded is not None
     assert loaded.run_id is None
     assert loaded.cost_usd == pytest.approx(0.05)
+
+
+def test_llm_call_count_and_total_tokens_for_run(
+    llm_call_repo: LLMCallRepository, run_repo: RunRepository
+) -> None:
+    run = run_repo.create_run("fish oil", "Raynaud's syndrome")
+    assert llm_call_repo.count_for_run(run.id) == 0
+    assert llm_call_repo.total_tokens(run.id) == 0
+
+    llm_call_repo.record_call(
+        run_id=run.id,
+        stage="synthesis",
+        model="gpt-4o-mini",
+        messages=[],
+        input_tokens=10,
+        output_tokens=5,
+        cost_usd=0.01,
+    )
+    llm_call_repo.record_call(
+        run_id=run.id,
+        stage="synthesis",
+        model="gpt-4o-mini",
+        messages=[],
+        error="invalid json",
+    )
+    llm_call_repo.record_call(
+        run_id=run.id,
+        stage="critic",
+        model="gpt-4o-mini",
+        messages=[],
+        input_tokens=7,
+        output_tokens=None,
+    )
+    llm_call_repo.record_call(
+        stage="ad_hoc",
+        model="gpt-4o-mini",
+        messages=[],
+        input_tokens=100,
+        output_tokens=100,
+    )
+
+    assert llm_call_repo.count_for_run(run.id) == 3
+    assert llm_call_repo.total_tokens(run.id) == 22
+    assert llm_call_repo.count_for_run("missing") == 0
+    assert llm_call_repo.total_tokens("missing") == 0

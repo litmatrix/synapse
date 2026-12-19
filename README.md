@@ -10,9 +10,9 @@ biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
 > Status: early development. Configuration, persistence, data-source clients,
-> Stage 1 retrieval/disjointness, Stage 2 entity extraction, and Stage 3
-> bridge scoring are implemented; causal reasoning and reporting are not yet
-> available.
+> Stage 1 retrieval/disjointness, Stage 2 entity extraction, Stage 3 bridge
+> scoring, and Stage 4 grounded synthesis are implemented; final validation
+> dossier and reporting are not yet available.
 
 ## Requirements
 
@@ -121,6 +121,28 @@ OpenAlex were probed and deferred for the MVP; see
   in `runs.manifest["bridge_scoring"]`.
 - Scoring formula version: `bridge-score-v1`.
 
+## Grounded Synthesis (Stage 4)
+
+`clients/llm.py` wraps LiteLLM for Pydantic structured outputs with bounded
+retries/backoff, per-run call/token budgets, token/cost extraction, and
+per-attempt provenance logging in `llm_calls`.
+
+`core/synthesis.py` turns the top-ranked bridge into a cited draft hypothesis:
+
+- Selects bounded run-corpus evidence per side, formats delimited evidence
+  blocks, and prompts for typed `SynthesisOutput` chain steps with roles,
+  direction, mechanism, per-step PMIDs, confidence, and rationale.
+- Programmatically verifies chain structure plus every emitted PMID: must
+  exist, belong to the run corpus, match the step's A/C side, mention the
+  bridge entity, and ground any quoted text.
+- Repairs failed verification output with error feedback, then runs an
+  independent typed critic pass (`CritiqueOutput`); critic references are also
+  verified.
+- Persists accepted/revised verified hypotheses idempotently with full
+  verification/critic/evidence dossier and records Stage 4 provenance in
+  `runs.manifest["synthesis"]`. Verified prompt versions: `synthesis-v1`,
+  `critic-v1`.
+
 ## Database
 
 Synapse uses SQLAlchemy with SQLite for local runs (the same models can be
@@ -180,13 +202,15 @@ src/synapse/
 │   ├── models.py      # client DTOs
 │   ├── pubmed.py      # PubMed E-utilities client
 │   ├── pubtator3.py   # PubTator3 annotation client
-│   └── europepmc.py   # Europe PMC citations/references client
+│   ├── europepmc.py   # Europe PMC citations/references client
+│   └── llm.py         # LiteLLM structured-output client with budgets/logging
 ├── core/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── disjointness.py # overlap and citation cross-link metrics
 │   ├── retrieval.py   # Stage 1 retrieval and manifest persistence
 │   ├── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
-│   └── bridges.py     # Stage 3 bridge graph construction and scoring
+│   ├── bridges.py     # Stage 3 bridge graph construction and scoring
+│   └── synthesis.py   # Stage 4 grounded synthesis, verifier, and critic
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope

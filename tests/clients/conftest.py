@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from synapse.db.engine import create_db_engine, create_session_factory
@@ -56,3 +57,12 @@ def db_session(tmp_path: Path) -> Iterator[Session]:
 @pytest.fixture
 def cache_repo(db_session: Session) -> HttpCacheRepository:
     return HttpCacheRepository(db_session)
+
+
+@pytest.fixture
+def llm_engine(tmp_path: Path) -> Iterator[Engine]:
+    url = f"sqlite:///{tmp_path / 'llm.db'}"
+    run_migrations(url)
+    eng = create_db_engine(url)
+    yield eng
+    eng.dispose()

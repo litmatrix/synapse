@@ -1,4 +1,4 @@
-"""Source API clients: HTTP transport, PubMed, PubTator3, and Europe PMC."""
+"""API clients: source clients and the budgeted structured-output LLM client."""
 
 from synapse.clients.base import (
     CachedHttpClient,
@@ -9,6 +9,15 @@ from synapse.clients.base import (
     SourceUnavailableError,
 )
 from synapse.clients.europepmc import EuropePMCClient
+from synapse.clients.llm import (
+    LLMBudgetExceededError,
+    LLMClient,
+    LLMError,
+    LLMRequestError,
+    LLMResult,
+    LLMStructuredOutputError,
+    LLMUnavailableError,
+)
 from synapse.clients.models import (
     CitationRecord,
     EntityMention,
@@ -24,6 +33,13 @@ __all__ = [
     "EntityMention",
     "EuropePMCClient",
     "HttpResponse",
+    "LLMBudgetExceededError",
+    "LLMClient",
+    "LLMError",
+    "LLMRequestError",
+    "LLMResult",
+    "LLMStructuredOutputError",
+    "LLMUnavailableError",
     "PubMedArticle",
     "PubMedClient",
     "PubMedSearchResult",
