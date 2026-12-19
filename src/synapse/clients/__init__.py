@@ -8,15 +8,18 @@ from synapse.clients.base import (
     SourceRequestError,
     SourceUnavailableError,
 )
-from synapse.clients.models import PubMedArticle, PubMedSearchResult
+from synapse.clients.models import EntityMention, PubMedArticle, PubMedSearchResult
 from synapse.clients.pubmed import PubMedClient
+from synapse.clients.pubtator3 import PubTator3Client
 
 __all__ = [
     "CachedHttpClient",
+    "EntityMention",
     "HttpResponse",
     "PubMedArticle",
     "PubMedClient",
     "PubMedSearchResult",
+    "PubTator3Client",
     "RateLimiter",
     "SourceError",
     "SourceRequestError",
