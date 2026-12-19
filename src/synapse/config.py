@@ -17,12 +17,18 @@ class DatabaseSettings(BaseModel):
 
 
 class LLMSettings(BaseModel):
-    """LLM provider and budget settings passed to LiteLLM."""
+    """LLM provider, budget, and structured-output settings passed to LiteLLM."""
 
     model: str = "gpt-4o-mini"
-    temperature: float = 0.2
-    max_calls: int = 50
-    max_tokens: int = 200_000
+    critic_model: str | None = None
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    max_calls: int = Field(default=50, ge=1)
+    max_tokens: int = Field(default=200_000, ge=1)
+    timeout_seconds: float = Field(default=60.0, gt=0)
+    max_retries: int = Field(default=3, ge=0)
+    backoff_base_seconds: float = Field(default=1.0, ge=0)
+    max_output_tokens: int = Field(default=1500, ge=1)
+    structured_output_mode: Literal["auto", "json_schema", "json_object"] = "auto"
 
 
 class HttpSettings(BaseModel):

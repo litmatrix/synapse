@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -52,6 +53,40 @@ class HypothesisRepository:
         self.session.add(hypothesis)
         self.session.flush()
         return hypothesis
+
+    def save_for_run(
+        self,
+        *,
+        run_id: str,
+        hypothesis_text: str,
+        causal_chain: list[dict[str, Any]],
+        model: str,
+        prompt_template_version: str,
+        pipeline_version: str,
+        experimental_protocol: dict[str, Any] | None = None,
+        confidence_score: float | None = None,
+        novelty_score: float | None = None,
+        novelty_status: NoveltyStatus | None = None,
+        dossier: dict[str, Any] | None = None,
+    ) -> Hypothesis:
+        """Replace any existing hypothesis rows for the run with a new one."""
+        if self.session.get(Run, run_id) is None:
+            raise LookupError(f"run not found: {run_id}")
+        self.session.execute(sa_delete(Hypothesis).where(Hypothesis.run_id == run_id))
+        self.session.flush()
+        return self.save(
+            run_id=run_id,
+            hypothesis_text=hypothesis_text,
+            causal_chain=causal_chain,
+            model=model,
+            prompt_template_version=prompt_template_version,
+            pipeline_version=pipeline_version,
+            experimental_protocol=experimental_protocol,
+            confidence_score=confidence_score,
+            novelty_score=novelty_score,
+            novelty_status=novelty_status,
+            dossier=dossier,
+        )
 
     def get(self, hypothesis_id: str) -> Hypothesis | None:
         return self.session.get(Hypothesis, hypothesis_id)

@@ -307,3 +307,44 @@ def test_deleting_run_cascades_children(
             select(func.count()).select_from(model).where(model.run_id == run.id)
         )
         assert count == 0
+
+
+def test_save_for_run_replaces_existing_hypotheses(
+    hypothesis_repo: HypothesisRepository, run_repo: RunRepository
+) -> None:
+    run = run_repo.create_run("fish oil", "Raynaud's syndrome")
+    first = hypothesis_repo.save(
+        run_id=run.id,
+        hypothesis_text="Old draft",
+        causal_chain=[],
+        model="gpt-4o-mini",
+        prompt_template_version="v1",
+        pipeline_version="0.1.0",
+    )
+
+    second = hypothesis_repo.save_for_run(
+        run_id=run.id,
+        hypothesis_text="New verified draft",
+        causal_chain=[{"step": 1, "pmids": ["101"]}],
+        model="gpt-4o-mini",
+        prompt_template_version="v2",
+        pipeline_version="0.1.0",
+        dossier={"verification": {"passed": True}},
+    )
+
+    assert hypothesis_repo.get(first.id) is None
+    rows = hypothesis_repo.list_for_run(run.id)
+    assert rows == [second]
+    assert second.hypothesis_text == "New verified draft"
+    assert second.causal_chain == [{"step": 1, "pmids": ["101"]}]
+    assert second.dossier == {"verification": {"passed": True}}
+
+    with pytest.raises(LookupError):
+        hypothesis_repo.save_for_run(
+            run_id="missing",
+            hypothesis_text="x",
+            causal_chain=[],
+            model="gpt-4o-mini",
+            prompt_template_version="v1",
+            pipeline_version="0.1.0",
+        )

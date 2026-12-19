@@ -196,6 +196,23 @@ class LLMCallRepository:
         )
         return list(self.session.scalars(stmt))
 
+    def count_for_run(self, run_id: str) -> int:
+        total = self.session.scalar(
+            select(func.count()).select_from(LLMCall).where(LLMCall.run_id == run_id)
+        )
+        return int(total or 0)
+
+    def total_tokens(self, run_id: str) -> int:
+        input_tokens = self.session.scalar(
+            select(func.coalesce(func.sum(LLMCall.input_tokens), 0)).where(LLMCall.run_id == run_id)
+        )
+        output_tokens = self.session.scalar(
+            select(func.coalesce(func.sum(LLMCall.output_tokens), 0)).where(
+                LLMCall.run_id == run_id
+            )
+        )
+        return int(input_tokens or 0) + int(output_tokens or 0)
+
     def total_cost(self, run_id: str) -> float:
         total = self.session.scalar(
             select(func.coalesce(func.sum(LLMCall.cost_usd), 0.0)).where(LLMCall.run_id == run_id)
