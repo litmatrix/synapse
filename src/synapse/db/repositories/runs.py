@@ -59,6 +59,14 @@ class RunRepository:
         stmt = select(Run).order_by(Run.created_at.desc(), Run.id).limit(limit)
         return list(self.session.scalars(stmt))
 
+    def set_manifest(self, run_id: str, manifest: Mapping[str, Any]) -> Run:
+        run = self.get(run_id)
+        if run is None:
+            raise LookupError(f"run not found: {run_id}")
+        run.manifest = dict(manifest)
+        self.session.flush()
+        return run
+
     def update_status(self, run_id: str, status: RunStatus, *, error: str | None = None) -> Run:
         run = self.get(run_id)
         if run is None:
