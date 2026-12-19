@@ -144,6 +144,11 @@ class LLMClient:
         self._sleep = sleep
         self._rng = rng
 
+    @property
+    def critic_model(self) -> str:
+        """Model configured for the critic pass (falls back to the main model)."""
+        return self._settings.critic_model or self._settings.model
+
     def _check_budget(self, run_id: str | None) -> None:
         if run_id is None:
             return
