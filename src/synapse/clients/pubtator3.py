@@ -155,6 +155,9 @@ class PubTator3Client:
         )
         return cls(settings.pubtator, http=http)
 
+    def close(self) -> None:
+        self._http.close()
+
     def fetch_annotations(
         self,
         pmids: Sequence[str],

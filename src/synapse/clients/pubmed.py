@@ -149,6 +149,9 @@ class PubMedClient:
         )
         return cls(settings.pubmed, http=http)
 
+    def close(self) -> None:
+        self._http.close()
+
     def _common_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {"db": "pubmed"}
         if self._settings.tool:

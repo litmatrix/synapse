@@ -82,6 +82,9 @@ class EuropePMCClient:
         )
         return cls(settings.europepmc, http=http)
 
+    def close(self) -> None:
+        self._http.close()
+
     def citations(
         self,
         pmid: str,
