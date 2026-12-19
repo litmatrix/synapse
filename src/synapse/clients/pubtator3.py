@@ -32,6 +32,7 @@ class _MentionAccumulator:
     entity_type: EntityType
     count: int
     sample_text: str | None
+    surface_forms: list[str]
 
 
 def normalize_identifier(raw_type: str, identifier: str) -> str | None:
@@ -114,11 +115,14 @@ def parse_biocjson(payload: Any) -> dict[str, list[EntityMention]]:
                         entity_type=entity_type,
                         count=1,
                         sample_text=sample_text,
+                        surface_forms=[sample_text] if sample_text is not None else [],
                     )
                 else:
                     existing.count += 1
                     if existing.sample_text is None and sample_text is not None:
                         existing.sample_text = sample_text
+                    if sample_text is not None and sample_text not in existing.surface_forms:
+                        existing.surface_forms.append(sample_text)
         results[pmid] = [
             EntityMention(
                 entity_id=entity_id,
@@ -126,6 +130,7 @@ def parse_biocjson(payload: Any) -> dict[str, list[EntityMention]]:
                 entity_type=accumulator.entity_type,
                 mention_count=accumulator.count,
                 sample_text=accumulator.sample_text,
+                surface_forms=list(accumulator.surface_forms),
             )
             for entity_id, accumulator in sorted(aggregated.items())
         ]

@@ -69,6 +69,10 @@ def test_fetch_annotations_parses_fixture(fixtures_dir: Path) -> None:
     assert gpi.entity_type is EntityType.CHEMICAL
     assert gpi.mention_count == 4
     assert gpi.name == "Glycosylphosphatidylinositols"
+    assert gpi.sample_text == "glycosylphosphatidylinositol"
+    assert gpi.surface_forms == ["glycosylphosphatidylinositol", "GPI"]
+    assert gene.surface_forms == ["Pig-a"]
+    assert fish_oil.surface_forms == ["fish oil"]
     assert len(second) == 6
     # Species annotations (e.g. mouse, patients) are filtered out.
     assert not any(
@@ -145,6 +149,7 @@ def test_parse_biocjson_filters_and_deduplicates() -> None:
     assert mentions[0].entity_id == "MESH:D001241"
     assert mentions[0].mention_count == 2
     assert mentions[0].sample_text == "aspirin"
+    assert mentions[0].surface_forms == ["aspirin"]
 
 
 def test_fetch_annotations_chunks_pmids() -> None:
