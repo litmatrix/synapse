@@ -81,10 +81,23 @@ def build_direct_query(query_a: str, query_c: str) -> str:
 
 
 def date_bounds(constraints: RetrievalConstraints) -> tuple[str | None, str | None]:
-    """Return inclusive PubMed ``mindate``/``maxdate`` bounds for publication dates."""
-    mindate = f"{constraints.after_year}/01/01" if constraints.after_year is not None else None
+    """Return inclusive PubMed ``mindate``/``maxdate`` bounds for publication dates.
+
+    PubMed silently ignores date filtering when only one of ``mindate`` or
+    ``maxdate`` is supplied, so a single-sided cutoff is paired with a wide
+    default bound on the other side. No cutoff means no date parameters.
+    """
+    if constraints.after_year is None and constraints.before_year is None:
+        return None, None
+    mindate = (
+        f"{constraints.after_year}/01/01"
+        if constraints.after_year is not None
+        else f"{MIN_YEAR}/01/01"
+    )
     maxdate = (
-        f"{constraints.before_year - 1}/12/31" if constraints.before_year is not None else None
+        f"{constraints.before_year - 1}/12/31"
+        if constraints.before_year is not None
+        else f"{MAX_YEAR}/12/31"
     )
     return mindate, maxdate
 

@@ -158,12 +158,12 @@ def test_disjoint_retrieval_persists_corpus_and_manifest(engine: Engine) -> None
     assert manifest["missing_pmids"] == []
 
     assert len(calls["seen"][QA]) == 1
+    assert calls["seen"][QA][0]["mindate"] == "1800/01/01"
     assert calls["seen"][QA][0]["maxdate"] == "1985/12/31"
     assert calls["seen"][QA][0]["datetype"] == "pdat"
     assert calls["seen"][QA][0]["db"] == "pubmed"
     assert calls["seen"][QA][0]["retmode"] == "json"
     assert calls["seen"][QA][0]["tool"] == "synapse"
-    assert "mindate" not in calls["seen"][QA][0]
     assert calls["fetched"] == [["101", "102", "201", "202"]]
 
     factory = create_session_factory(engine)

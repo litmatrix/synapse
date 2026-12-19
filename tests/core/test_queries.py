@@ -65,10 +65,10 @@ def test_date_bounds() -> None:
     assert date_bounds(no_cutoff) == (None, None)
 
     before = RetrievalConstraints(before_year=1986)
-    assert date_bounds(before) == (None, "1985/12/31")
+    assert date_bounds(before) == ("1800/01/01", "1985/12/31")
 
     after = RetrievalConstraints(after_year=1980)
-    assert date_bounds(after) == ("1980/01/01", None)
+    assert date_bounds(after) == ("1980/01/01", "2200/12/31")
 
     window = RetrievalConstraints(after_year=1980, before_year=1986)
     assert date_bounds(window) == ("1980/01/01", "1985/12/31")
