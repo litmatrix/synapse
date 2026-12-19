@@ -9,9 +9,9 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early development. Configuration, the persistence layer, and
-> data-source clients are implemented; the retrieval, reasoning, and reporting
-> pipeline stages are not yet available.
+> Status: early development. Configuration, the persistence layer, data-source
+> clients, and Stage 1 retrieval/disjointness are implemented; entity
+> extraction, bridging, reasoning, and reporting are not yet available.
 
 ## Requirements
 
@@ -70,6 +70,22 @@ All clients share rate limiting, retry/backoff with `Retry-After` support, and
 raw-response persistence in the `http_cache` table. Semantic Scholar and
 OpenAlex were probed and deferred for the MVP; see
 `docs/spikes/data-sources.md` for the investigation and measured API limits.
+
+## Retrieval (Stage 1)
+
+`core/retrieval.py` turns an entity pair `(A, C)` into a repeatable corpus:
+
+- Queries use quoted title/abstract phrases with optional synonyms and MeSH
+  expansion; publication-year cutoffs are mapped to paired PubMed date bounds.
+- Breadth limits cap retrieved IDs and included papers deterministically by
+  sorting PMIDs before capping; truncation flags are recorded.
+- Direct A/C co-mention papers are excluded from both sides and persisted as
+  `EXCLUDED` run papers.
+- Overlap and bounded citation cross-link metrics determine a `disjoint`,
+  `semi_disjoint`, or `connected` status.
+- The full run manifest (queries, counts, limits, metrics, sorted PMIDs, and a
+  `corpus_hash`/`scope_key`) is stored in `runs.manifest`; normalized papers are
+  upserted into `papers` and run membership into `run_papers`.
 
 ## Database
 
@@ -130,6 +146,10 @@ src/synapse/
 │   ├── pubmed.py      # PubMed E-utilities client
 │   ├── pubtator3.py   # PubTator3 annotation client
 │   └── europepmc.py   # Europe PMC citations/references client
+├── core/
+│   ├── queries.py     # retrieval query builder and constraints
+│   ├── disjointness.py # overlap and citation cross-link metrics
+│   └── retrieval.py   # Stage 1 retrieval and manifest persistence
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
