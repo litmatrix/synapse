@@ -10,8 +10,9 @@ biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
 > Status: early development. Configuration, persistence, data-source clients,
-> Stage 1 retrieval/disjointness, and Stage 2 entity extraction are
-> implemented; bridging, reasoning, and reporting are not yet available.
+> Stage 1 retrieval/disjointness, Stage 2 entity extraction, and Stage 3
+> bridge scoring are implemented; causal reasoning and reporting are not yet
+> available.
 
 ## Requirements
 
@@ -103,6 +104,23 @@ OpenAlex were probed and deferred for the MVP; see
 - Precision spot-check results and caveats are documented in
   `docs/validation/entity-extraction-spotcheck.md`.
 
+## Bridge Scoring (Stage 3)
+
+`core/bridges.py` ranks candidate mediators shared by the run's A and C papers:
+
+- Builds the bipartite `A–B–C` topic graph and a paper–entity graph in
+  NetworkX, computing normalized A-paper-to-C-paper betweenness centrality.
+- Scores each candidate with geometric-mean normalized frequency, background-
+  aware PMI clamped to non-negative values, centrality, and a specificity
+  penalty based on annotated background document frequency.
+- Applies support thresholds, deterministic candidate caps, and tie-breaking by
+  support then entity ID; writes the top-K to `run_bridges` with counts,
+  component details, and sorted supporting PMIDs.
+- Derives novelty flags from Stage 1 direct co-occurrence and citation links
+  and records scoring constraints, counts, novelty, and corpus background stats
+  in `runs.manifest["bridge_scoring"]`.
+- Scoring formula version: `bridge-score-v1`.
+
 ## Database
 
 Synapse uses SQLAlchemy with SQLite for local runs (the same models can be
@@ -167,7 +185,8 @@ src/synapse/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── disjointness.py # overlap and citation cross-link metrics
 │   ├── retrieval.py   # Stage 1 retrieval and manifest persistence
-│   └── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
+│   ├── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
+│   └── bridges.py     # Stage 3 bridge graph construction and scoring
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
