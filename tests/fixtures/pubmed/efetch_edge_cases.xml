@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>90000001</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate>
+              <MedlineDate>1985 Nov-Dec</MedlineDate>
+            </PubDate>
+          </JournalIssue>
+          <Title>Journal of Historical Vignettes</Title>
+        </Journal>
+        <ArticleTitle>Fish oil and <i>blood</i> viscosity in Raynaud's syndrome</ArticleTitle>
+        <AuthorList>
+          <Author>
+            <LastName>Doe</LastName>
+            <ForeName>Jane</ForeName>
+            <Initials>J</Initials>
+          </Author>
+          <Author>
+            <CollectiveName>Synapse Consortium</CollectiveName>
+          </Author>
+        </AuthorList>
+        <PublicationTypeList>
+          <PublicationType>Journal Article</PublicationType>
+          <PublicationType>Review</PublicationType>
+        </PublicationTypeList>
+      </Article>
+      <MeshHeadingList>
+        <MeshHeading>
+          <DescriptorName>Blood Viscosity</DescriptorName>
+        </MeshHeading>
+        <MeshHeading>
+          <DescriptorName>Fish Oils</DescriptorName>
+        </MeshHeading>
+      </MeshHeadingList>
+    </MedlineCitation>
+    <PubmedData>
+      <ArticleIdList>
+        <ArticleId IdType="doi">10.1000/edge</ArticleId>
+        <ArticleId IdType="pmc">PMC999</ArticleId>
+      </ArticleIdList>
+    </PubmedData>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>90000002</PMID>
+      <Article>
+        <Journal>
+          <JournalIssue>
+            <PubDate>
+              <Year>2020</Year>
+            </PubDate>
+          </JournalIssue>
+          <Title>Structured Abstract Journal</Title>
+        </Journal>
+        <ArticleTitle>Structured abstract example</ArticleTitle>
+        <Abstract>
+          <AbstractText Label="BACKGROUND">Some background text.</AbstractText>
+          <AbstractText Label="RESULTS">Some results text.</AbstractText>
+        </Abstract>
+        <ELocationID EIdType="doi">10.1000/loc</ELocationID>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+</PubmedArticleSet>
