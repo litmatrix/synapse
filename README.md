@@ -9,9 +9,9 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early development. Configuration and the persistence layer are
-> implemented; the retrieval, reasoning, and reporting pipeline stages are not
-> yet available.
+> Status: early development. Configuration, the persistence layer, and
+> data-source clients are implemented; the retrieval, reasoning, and reporting
+> pipeline stages are not yet available.
 
 ## Requirements
 
@@ -52,7 +52,24 @@ uv run pytest
 ```
 
 Tests run offline by default. Tests marked `live` hit external APIs and are
-opt-in (`uv run pytest -m live`).
+opt-in (`uv run pytest -m live`). The live smoke suite makes one small request
+per source and is excluded from the default run and CI.
+
+## Data Sources
+
+- **PubMed E-utilities** (`clients/pubmed.py`): literature search and
+  metadata/abstract retrieval. Batched EFetch requests, date-cutoff filters,
+  and 3/10 requests-per-second spacing depending on API-key presence.
+- **PubTator3** (`clients/pubtator3.py`): normalized entity annotations for
+  PubMed PMIDs, with linked-entity aggregation, CURIE normalization, and
+  recursive batch splitting on missing-PMID errors.
+- **Europe PMC** (`clients/europepmc.py`): citation and reference lookups for
+  secondary disjointness checks.
+
+All clients share rate limiting, retry/backoff with `Retry-After` support, and
+raw-response persistence in the `http_cache` table. Semantic Scholar and
+OpenAlex were probed and deferred for the MVP; see
+`docs/spikes/data-sources.md` for the investigation and measured API limits.
 
 ## Database
 
@@ -101,11 +118,18 @@ See `.env.example` for the full list.
 ## Project Layout
 
 ```text
+docs/spikes/           # written data-source spike findings
 migrations/            # Alembic migration environment and revisions
 src/synapse/
 ├── __init__.py
 ├── config.py          # pydantic-settings configuration
 ├── cli.py             # Typer CLI entry point
+├── clients/
+│   ├── base.py        # cached HTTP client, rate limiter, retry/backoff
+│   ├── models.py      # client DTOs
+│   ├── pubmed.py      # PubMed E-utilities client
+│   ├── pubtator3.py   # PubTator3 annotation client
+│   └── europepmc.py   # Europe PMC citations/references client
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
