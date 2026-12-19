@@ -9,9 +9,9 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early development. Configuration, the persistence layer, data-source
-> clients, and Stage 1 retrieval/disjointness are implemented; entity
-> extraction, bridging, reasoning, and reporting are not yet available.
+> Status: early development. Configuration, persistence, data-source clients,
+> Stage 1 retrieval/disjointness, and Stage 2 entity extraction are
+> implemented; bridging, reasoning, and reporting are not yet available.
 
 ## Requirements
 
@@ -87,6 +87,22 @@ OpenAlex were probed and deferred for the MVP; see
   `corpus_hash`/`scope_key`) is stored in `runs.manifest`; normalized papers are
   upserted into `papers` and run membership into `run_papers`.
 
+## Entity Extraction (Stage 2)
+
+`core/extraction.py` annotates a run's included A/C papers from PubTator3:
+
+- Filters annotations to configurable allowed entity types (default: `GENE`,
+  `CHEMICAL`, `DISEASE`, `PATHWAY`) and validates `PREFIX:ID` identifiers;
+  skipped types and malformed identifiers are counted in the manifest.
+- Upserts canonical entities and aliases (canonical name plus every distinct
+  surface form retained by the PubTator3 client).
+- Populates aggregated `mentions` for each paper/entity pair and rebuilds
+  run-scoped `entity_cooccurrence` using the Stage 1 corpus scope key.
+- Records stage counts, missing annotations, and errors under
+  `runs.manifest["entity_extraction"]` without changing the Stage 1 manifest.
+- Precision spot-check results and caveats are documented in
+  `docs/validation/entity-extraction-spotcheck.md`.
+
 ## Database
 
 Synapse uses SQLAlchemy with SQLite for local runs (the same models can be
@@ -135,6 +151,7 @@ See `.env.example` for the full list.
 
 ```text
 docs/spikes/           # written data-source spike findings
+docs/validation/       # precision spot-check reports
 migrations/            # Alembic migration environment and revisions
 src/synapse/
 ├── __init__.py
@@ -149,7 +166,8 @@ src/synapse/
 ├── core/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── disjointness.py # overlap and citation cross-link metrics
-│   └── retrieval.py   # Stage 1 retrieval and manifest persistence
+│   ├── retrieval.py   # Stage 1 retrieval and manifest persistence
+│   └── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope

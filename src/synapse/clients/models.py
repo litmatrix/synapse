@@ -32,6 +32,7 @@ class EntityMention(BaseModel):
     entity_type: EntityType
     mention_count: int = 1
     sample_text: str | None = None
+    surface_forms: list[str] = Field(default_factory=list)
 
 
 class CitationRecord(BaseModel):
