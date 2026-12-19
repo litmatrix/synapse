@@ -25,18 +25,43 @@ class LLMSettings(BaseModel):
     max_tokens: int = 200_000
 
 
+class HttpSettings(BaseModel):
+    """Shared HTTP client settings."""
+
+    timeout_seconds: float = Field(default=30.0, gt=0)
+    max_retries: int = Field(default=4, ge=0)
+    backoff_base_seconds: float = Field(default=0.5, ge=0)
+
+
 class PubMedSettings(BaseModel):
     """NCBI E-utilities settings."""
 
     api_key: SecretStr | None = None
     email: str | None = None
-    requests_per_second: float = 3.0
+    tool: str = "synapse"
+    requests_per_second: float | None = Field(default=None, gt=0)
+
+    @property
+    def effective_requests_per_second(self) -> float:
+        """Return the configured rate or the NCBI limit implied by API-key presence."""
+        if self.requests_per_second is not None:
+            return self.requests_per_second
+        return 10.0 if self.api_key is not None else 3.0
 
 
 class PubTatorSettings(BaseModel):
     """PubTator3 annotation service settings."""
 
     base_url: str = "https://www.ncbi.nlm.nih.gov/research/pubtator3-api"
+    requests_per_second: float = Field(default=1.0, gt=0)
+
+
+class EuropePMCSettings(BaseModel):
+    """Europe PMC REST and annotations service settings."""
+
+    base_url: str = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+    annotations_base_url: str = "https://www.ebi.ac.uk/europepmc/annotations_api"
+    requests_per_second: float = Field(default=2.0, gt=0)
 
 
 class Settings(BaseSettings):
@@ -56,8 +81,10 @@ class Settings(BaseSettings):
 
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    http: HttpSettings = Field(default_factory=HttpSettings)
     pubmed: PubMedSettings = Field(default_factory=PubMedSettings)
     pubtator: PubTatorSettings = Field(default_factory=PubTatorSettings)
+    europepmc: EuropePMCSettings = Field(default_factory=EuropePMCSettings)
     raw_cache_dir: Path = Path("./data/raw")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 

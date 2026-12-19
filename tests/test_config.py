@@ -60,6 +60,48 @@ def test_env_example_matches_settings() -> None:
 
     assert settings.db.url == "sqlite:///./data/synapse.db"
     assert settings.llm.model == "gpt-4o-mini"
+    assert settings.http.timeout_seconds == 30.0
+    assert settings.pubtator.requests_per_second == 1.0
+    assert settings.europepmc.requests_per_second == 2.0
+
+
+def test_http_and_europepmc_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.http.timeout_seconds == 30.0
+    assert settings.http.max_retries == 4
+    assert settings.http.backoff_base_seconds == 0.5
+    assert settings.pubmed.tool == "synapse"
+    assert settings.pubtator.requests_per_second == 1.0
+    assert settings.europepmc.base_url == "https://www.ebi.ac.uk/europepmc/webservices/rest"
+    assert (
+        settings.europepmc.annotations_base_url == "https://www.ebi.ac.uk/europepmc/annotations_api"
+    )
+
+
+def test_pubmed_effective_rate() -> None:
+    assert Settings(_env_file=None).pubmed.effective_requests_per_second == 3.0
+
+    with_key = Settings(_env_file=None, pubmed={"api_key": "secret"})
+    assert with_key.pubmed.effective_requests_per_second == 10.0
+
+    overridden = Settings(
+        _env_file=None,
+        pubmed={"api_key": "secret", "requests_per_second": 2.0},
+    )
+    assert overridden.pubmed.effective_requests_per_second == 2.0
+
+
+def test_http_settings_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYNAPSE_HTTP__TIMEOUT_SECONDS", "12.5")
+    monkeypatch.setenv("SYNAPSE_HTTP__MAX_RETRIES", "1")
+    monkeypatch.setenv("SYNAPSE_EUROPEPMC__REQUESTS_PER_SECOND", "5")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.http.timeout_seconds == 12.5
+    assert settings.http.max_retries == 1
+    assert settings.europepmc.requests_per_second == 5.0
 
 
 def test_ensure_runtime_dirs(tmp_path: Path) -> None:
