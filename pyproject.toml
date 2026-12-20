@@ -85,5 +85,6 @@ dev = [
     "pytest-cov>=7.1.0",
     "respx>=0.23.1",
     "ruff>=0.17.8",
+    "streamlit>=1.68.0",
     "types-networkx>=3.7.0.20261218",
 ]

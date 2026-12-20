@@ -2305,6 +2305,7 @@ dev = [
     { name = "pytest-cov" },
     { name = "respx" },
     { name = "ruff" },
+    { name = "streamlit" },
     { name = "types-networkx" },
 ]
 
@@ -2339,6 +2340,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "respx", specifier = ">=0.23.1" },
     { name = "ruff", specifier = ">=0.17.8" },
+    { name = "streamlit", specifier = ">=1.68.0" },
     { name = "types-networkx", specifier = ">=3.7.0.20261218" },
 ]
 
