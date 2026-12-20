@@ -490,3 +490,33 @@ def test_no_run_id_logs_call_without_budget_guard(llm_engine: Engine) -> None:
         from synapse.db.models import LLMCall
 
         assert session.scalar(select(func.count()).select_from(LLMCall)) == 1
+
+
+def test_cost_budget_checked_before_provider_call(llm_engine: Engine) -> None:
+    run_id = _create_run(llm_engine)
+    completion = _FakeCompletion([_fake_response('{"value": 1}'), _fake_response('{"value": 2}')])
+    client = _llm(
+        llm_engine,
+        completion,
+        settings=LLMSettings(max_cost_usd=0.002),
+    )
+
+    first = client.complete_structured(
+        response_model=_Answer,
+        messages=[{"role": "user", "content": "hello"}],
+        run_id=run_id,
+        stage="synthesis",
+        prompt_template_version="synthesis-v1",
+    )
+    assert first.cost_usd == pytest.approx(0.002)
+
+    with pytest.raises(LLMBudgetExceededError, match="cost budget"):
+        client.complete_structured(
+            response_model=_Answer,
+            messages=[{"role": "user", "content": "hello"}],
+            run_id=run_id,
+            stage="critic",
+            prompt_template_version="critic-v1",
+        )
+
+    assert len(completion.calls) == 1
