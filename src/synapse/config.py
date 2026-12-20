@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     pubtator: PubTatorSettings = Field(default_factory=PubTatorSettings)
     europepmc: EuropePMCSettings = Field(default_factory=EuropePMCSettings)
     raw_cache_dir: Path = Path("./data/raw")
+    report_dir: Path = Path("./data/reports")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
 

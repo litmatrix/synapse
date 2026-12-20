@@ -348,3 +348,49 @@ def test_save_for_run_replaces_existing_hypotheses(
             prompt_template_version="v1",
             pipeline_version="0.1.0",
         )
+
+
+def test_update_final_output_updates_row_in_place(
+    hypothesis_repo: HypothesisRepository, run_repo: RunRepository
+) -> None:
+    run = run_repo.create_run("fish oil", "Raynaud's syndrome")
+    hypothesis = hypothesis_repo.save_for_run(
+        run_id=run.id,
+        hypothesis_text="Fish oil may improve Raynaud's syndrome.",
+        causal_chain=[{"step": 1, "pmids": ["101"]}],
+        model="gpt-4o-mini",
+        prompt_template_version="synthesis-v1",
+        pipeline_version="0.1.0",
+        dossier={"synthesis": {"hypothesis": "x"}},
+    )
+
+    updated = hypothesis_repo.update_final_output(
+        hypothesis.id,
+        confidence_score=72.5,
+        novelty_score=88.0,
+        novelty_status=NoveltyStatus.NOVEL,
+        experimental_protocol={"models": [{"name": "mouse"}]},
+        dossier={"schema_version": "dossier-v1"},
+    )
+
+    assert updated.id == hypothesis.id
+    loaded = hypothesis_repo.get(hypothesis.id)
+    assert loaded is updated
+    assert loaded.confidence_score == pytest.approx(72.5)
+    assert loaded.novelty_score == pytest.approx(88.0)
+    assert loaded.novelty_status is NoveltyStatus.NOVEL
+    assert loaded.experimental_protocol == {"models": [{"name": "mouse"}]}
+    assert loaded.dossier == {"schema_version": "dossier-v1"}
+    assert loaded.hypothesis_text == "Fish oil may improve Raynaud's syndrome."
+    assert loaded.model == "gpt-4o-mini"
+    assert loaded.prompt_template_version == "synthesis-v1"
+
+    with pytest.raises(LookupError):
+        hypothesis_repo.update_final_output(
+            "missing",
+            confidence_score=1.0,
+            novelty_score=1.0,
+            novelty_status=NoveltyStatus.KNOWN,
+            experimental_protocol={},
+            dossier={},
+        )
