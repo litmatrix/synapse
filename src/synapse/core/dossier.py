@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.llm import LLMClient, LLMResult
 from synapse.core.scoring import (
     ConfidenceBreakdown,
@@ -860,11 +861,17 @@ class DossierStage:
         llm: LLMClient,
         output_dir: Path,
         pipeline_version: str = "0.1.0",
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         self._engine = engine
         self._llm = llm
         self._output_dir = Path(output_dir)
         self._pipeline_version = pipeline_version
+        self._cancel_token = cancel_token
+
+    def _check_cancelled(self) -> None:
+        if self._cancel_token is not None:
+            self._cancel_token.raise_if_cancelled(stage="dossier")
 
     def _load_context(self, run_id: str, constraints: DossierConstraints) -> _DossierContext:
         with session_scope(self._engine) as session:
@@ -1123,7 +1130,7 @@ class DossierStage:
         try:
             context = self._load_context(run_id, resolved)
             return self._execute(run_id, context, resolved)
-        except ProtocolVerificationError:
+        except (ProtocolVerificationError, PipelineCancelledError):
             raise
         except Exception as exc:
             self._record_failure(run_id, str(exc))
@@ -1135,6 +1142,7 @@ class DossierStage:
         context: _DossierContext,
         constraints: DossierConstraints,
     ) -> DossierResult:
+        self._check_cancelled()
         allowed_pmids = _all_corpus(context.synthesis_context.verification)
         confidence = compute_confidence_score(
             paper_count_a=context.primary_bridge.paper_count_a,
@@ -1183,6 +1191,7 @@ class DossierStage:
         protocol: ExperimentalProtocol | None = None
         max_attempts = 1 + constraints.max_protocol_repair_attempts
         while protocol_attempts < max_attempts:
+            self._check_cancelled()
             protocol_result = self._llm.complete_structured(
                 response_model=ExperimentalProtocol,
                 messages=messages,
@@ -1319,6 +1328,7 @@ class DossierStage:
         dossier = Dossier.model_validate(dossier.model_dump(mode="json"))
         markdown = render_dossier_markdown(dossier)
 
+        self._check_cancelled()
         output_root = self._output_dir / run_id
         json_path = output_root / "dossier.json"
         markdown_path = output_root / "dossier.md"

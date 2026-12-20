@@ -15,6 +15,7 @@ from litellm import exceptions as litellm_exceptions
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.base import parse_retry_after
 from synapse.config import LLMSettings
 from synapse.db.engine import session_scope
@@ -135,6 +136,7 @@ class LLMClient:
         supports_schema_fn: Callable[[str], bool] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         rng: Callable[[], float] = random.random,
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         self._settings = settings
         self._engine = engine
@@ -143,6 +145,11 @@ class LLMClient:
         self._supports_schema_fn = supports_schema_fn or litellm.supports_response_schema
         self._sleep = sleep
         self._rng = rng
+        self._cancel_token = cancel_token
+
+    def set_cancel_token(self, cancel_token: CancellationToken | None) -> None:
+        """Attach or clear the cancellation token for an orchestrated run."""
+        self._cancel_token = cancel_token
 
     @property
     def critic_model(self) -> str:
@@ -274,6 +281,8 @@ class LLMClient:
         attempt = 0
 
         while True:
+            if self._cancel_token is not None:
+                self._cancel_token.raise_if_cancelled(stage=stage)
             self._check_budget(run_id)
             started = time.perf_counter()
             response_content = ""
@@ -362,6 +371,8 @@ class LLMClient:
                 attempt += 1
                 continue
 
+            except PipelineCancelledError:
+                raise
             except LLMStructuredOutputError:
                 raise
             except Exception as exc:

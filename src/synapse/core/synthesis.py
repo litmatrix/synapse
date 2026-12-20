@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.llm import LLMClient, LLMResult
 from synapse.db.base import RunPaperSide, utcnow
 from synapse.db.engine import session_scope
@@ -496,10 +497,16 @@ class SynthesisStage:
         engine: Engine,
         llm: LLMClient,
         pipeline_version: str = "0.1.0",
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         self._engine = engine
         self._llm = llm
         self._pipeline_version = pipeline_version
+        self._cancel_token = cancel_token
+
+    def _check_cancelled(self) -> None:
+        if self._cancel_token is not None:
+            self._cancel_token.raise_if_cancelled(stage="synthesis")
 
     def load_context(
         self,
@@ -716,7 +723,7 @@ class SynthesisStage:
         try:
             context = self.load_context(run_id, resolved)
             return self._execute(run_id, context, resolved)
-        except (SynthesisVerificationError, SynthesisRejectedError):
+        except (SynthesisVerificationError, SynthesisRejectedError, PipelineCancelledError):
             raise
         except Exception as exc:
             self._record_failure(run_id, str(exc))
@@ -728,6 +735,7 @@ class SynthesisStage:
         context: SynthesisContext,
         constraints: SynthesisConstraints,
     ) -> SynthesisResult:
+        self._check_cancelled()
         with session_scope(self._engine) as session:
             initial_call_ids = {call.id for call in LLMCallRepository(session).list_for_run(run_id)}
 
@@ -740,6 +748,7 @@ class SynthesisStage:
 
         max_attempts = 1 + constraints.max_repair_attempts
         while synthesis_attempts < max_attempts:
+            self._check_cancelled()
             synthesis_result = self._llm.complete_structured(
                 response_model=SynthesisOutput,
                 messages=messages,
@@ -785,6 +794,7 @@ class SynthesisStage:
                 report=verification,
             )
 
+        self._check_cancelled()
         critic_messages = build_critic_messages(context, output, constraints)
         critic_result = self._llm.complete_structured(
             response_model=CritiqueOutput,
@@ -873,6 +883,7 @@ class SynthesisStage:
             "evidence": stage_manifest["evidence"],
             "bridge": stage_manifest["bridge"],
         }
+        self._check_cancelled()
         with session_scope(self._engine) as session:
             hypothesis = HypothesisRepository(session).save_for_run(
                 run_id=run_id,

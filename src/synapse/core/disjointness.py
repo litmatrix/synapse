@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.base import SourceError
 from synapse.clients.europepmc import EuropePMCClient
 
@@ -111,6 +112,7 @@ def citation_metrics(
     limit: int,
     page_size: int = 100,
     max_pages: int = 1,
+    cancel_token: CancellationToken | None = None,
 ) -> CitationMetrics:
     """Check bounded citation links between retrieved corpora.
 
@@ -132,6 +134,8 @@ def citation_metrics(
 
     try:
         for pmid in sample.pmids:
+            if cancel_token is not None:
+                cancel_token.raise_if_cancelled(stage="retrieval")
             checked.append(pmid)
             citations = europepmc.citations(pmid, page_size=page_size, max_pages=max_pages)
             if len(citations) >= page_cap:
@@ -157,6 +161,8 @@ def citation_metrics(
                             "linked_pmid": record.pmid,
                         }
                     )
+    except PipelineCancelledError:
+        raise
     except SourceError as exc:
         unique_links = _dedupe_links(links)
         return CitationMetrics(

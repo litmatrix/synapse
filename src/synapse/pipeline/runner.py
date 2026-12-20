@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings
 from synapse.core.bridges import BridgeScoringStage
 from synapse.core.dossier import Dossier, DossierStage, render_dossier_markdown
@@ -247,7 +248,7 @@ class PipelineRunner:
                 raise LookupError(f"run not found: {run_id}")
             if run.status is RunStatus.COMPLETED:
                 raise ValueError(f"completed run cannot be resumed: {run_id}")
-            if run.status is RunStatus.FAILED:
+            if run.status in {RunStatus.FAILED, RunStatus.CANCELLED}:
                 repo.reopen_run(run_id)
             elif run.status is RunStatus.PENDING:
                 repo.update_status(run_id, RunStatus.RUNNING)
@@ -331,6 +332,17 @@ class PipelineRunner:
 
         self._update_pipeline(run_id, mutate)
 
+    def _mark_stage_cancelled(self, run_id: str, stage: str, error: str) -> None:
+        def mutate(pipeline: dict[str, Any]) -> None:
+            entry = pipeline["stages"][stage]
+            entry["status"] = "cancelled"
+            entry["finished_at"] = utcnow().isoformat()
+            entry["error"] = error[:2000]
+            if pipeline.get("current_stage") == stage:
+                pipeline["current_stage"] = None
+
+        self._update_pipeline(run_id, mutate)
+
     def _mark_stage_failed(self, run_id: str, stage: str, error: str) -> None:
         def mutate(pipeline: dict[str, Any]) -> None:
             entry = pipeline["stages"][stage]
@@ -377,6 +389,22 @@ class PipelineRunner:
                 return
             if run.status is RunStatus.RUNNING or run.status is RunStatus.PENDING:
                 repo.update_status(run_id, RunStatus.FAILED, error=error)
+
+    def _mark_pipeline_cancelled(self, run_id: str, error: str) -> None:
+        def mutate(pipeline: dict[str, Any]) -> None:
+            pipeline["status"] = "cancelled"
+            pipeline["current_stage"] = None
+            pipeline["finished_at"] = utcnow().isoformat()
+            pipeline["error"] = error[:2000]
+
+        self._update_pipeline(run_id, mutate)
+        with session_scope(self._engine) as session:
+            repo = RunRepository(session)
+            run = repo.get(run_id)
+            if run is None:
+                return
+            if run.status is RunStatus.RUNNING or run.status is RunStatus.PENDING:
+                repo.update_status(run_id, RunStatus.CANCELLED, error=error[:2000])
 
     def _materialize_dossier(self, run_id: str, output_dir: Path) -> tuple[Path, Path, str, str]:
         with session_scope(self._engine) as session:
@@ -499,6 +527,7 @@ class PipelineRunner:
         config: RunConfig,
         clients: PipelineClients,
         output_dir: Path,
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         if stage == "retrieval":
             RetrievalStage(
@@ -506,6 +535,7 @@ class PipelineRunner:
                 pubmed=clients.pubmed,
                 europepmc=clients.europepmc,
                 pipeline_version=config.pipeline_version,
+                cancel_token=cancel_token,
             ).run_in_run(
                 run_id,
                 config.entity_a_text,
@@ -519,17 +549,20 @@ class PipelineRunner:
                 engine=self._engine,
                 pubtator=clients.pubtator,
                 pipeline_version=config.pipeline_version,
+                cancel_token=cancel_token,
             ).run(run_id, constraints=config.extraction)
         elif stage == "bridge_scoring":
             BridgeScoringStage(
                 engine=self._engine,
                 pipeline_version=config.pipeline_version,
+                cancel_token=cancel_token,
             ).run(run_id, constraints=config.bridges)
         elif stage == "synthesis":
             SynthesisStage(
                 engine=self._engine,
                 llm=clients.llm,
                 pipeline_version=config.pipeline_version,
+                cancel_token=cancel_token,
             ).run(run_id, constraints=config.synthesis)
         elif stage == "dossier":
             DossierStage(
@@ -537,6 +570,7 @@ class PipelineRunner:
                 llm=clients.llm,
                 output_dir=output_dir,
                 pipeline_version=config.pipeline_version,
+                cancel_token=cancel_token,
             ).run(run_id, constraints=config.dossier)
         else:
             raise ValueError(f"unknown pipeline stage: {stage}")
@@ -548,24 +582,40 @@ class PipelineRunner:
         config: RunConfig,
         clients: PipelineClients,
         output_dir: Path,
+        cancel_token: CancellationToken | None = None,
     ) -> None:
+        set_cancel_token = getattr(clients.llm, "set_cancel_token", None)
+        if callable(set_cancel_token):
+            set_cancel_token(cancel_token)
         for stage in PIPELINE_STAGES:
             if self._stage_complete(run_id, stage):
                 self._log.info("stage %s skipped (already completed)", stage)
                 continue
-            self._mark_stage_running(run_id, stage)
+            stage_started = False
             started = time.monotonic()
             try:
+                if cancel_token is not None:
+                    cancel_token.raise_if_cancelled(run_id=run_id, stage=stage)
+                self._mark_stage_running(run_id, stage)
+                stage_started = True
                 self._run_stage(
                     stage,
                     run_id=run_id,
                     config=config,
                     clients=clients,
                     output_dir=output_dir,
+                    cancel_token=cancel_token,
                 )
                 if not self._artifact_valid(run_id, stage):
                     raise RuntimeError(f"{stage} completed without valid artifacts")
                 self._mark_stage_completed(run_id, stage)
+            except PipelineCancelledError as exc:
+                message = str(exc) or "cancelled by user"
+                if stage_started:
+                    self._mark_stage_cancelled(run_id, stage, message)
+                self._mark_pipeline_cancelled(run_id, message)
+                self._log.info("stage %s cancelled", stage)
+                raise PipelineCancelledError(message, run_id=run_id, stage=stage) from exc
             except Exception as exc:
                 self._mark_stage_failed(run_id, stage, str(exc))
                 self._mark_pipeline_failed(run_id, str(exc))
@@ -583,6 +633,7 @@ class PipelineRunner:
         *,
         resume_run_id: str | None = None,
         force: bool = False,
+        cancel_token: CancellationToken | None = None,
     ) -> PipelineResult:
         config_hash = config.fingerprint()
         output_dir = self._output_dir(config)
@@ -657,10 +708,11 @@ class PipelineRunner:
                 config=config,
                 clients=clients,
                 output_dir=output_dir,
+                cancel_token=cancel_token,
             )
             self._materialize_dossier(run_id, output_dir)
             self._mark_pipeline_completed(run_id)
-        except PipelineError:
+        except (PipelineError, PipelineCancelledError):
             raise
         except Exception as exc:
             self._mark_pipeline_failed(run_id, str(exc))

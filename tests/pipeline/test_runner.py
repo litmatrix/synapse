@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.llm import LLMClient
 from synapse.clients.models import (
     CitationRecord,
@@ -574,6 +575,52 @@ def test_runner_resumes_failed_stage_and_skips_completed(engine: Engine, tmp_pat
         calls = LLMCallRepository(session).list_for_run(failed_run_id)
         assert len(calls) == 4
         assert sum(1 for call in calls if call.error is not None) == 1
+
+
+def test_runner_cancellation_marks_run_cancelled_and_resumes(engine: Engine, tmp_path: Any) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    config = _config(tmp_path)
+    runner = _runner(engine, completion, tracker)
+    token = CancellationToken()
+    token.cancel()
+
+    with pytest.raises(PipelineCancelledError) as exc_info:
+        runner.run(config, cancel_token=token)
+
+    cancelled = exc_info.value
+    assert cancelled.run_id is not None
+    assert cancelled.stage == "retrieval"
+    run_id = cancelled.run_id
+    assert len(completion.calls) == 0
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(run_id)
+        assert run is not None
+        assert run.status is RunStatus.CANCELLED
+        assert run.error is not None
+        assert "cancelled" in run.error.lower()
+        pipeline = run.manifest["pipeline"]
+        assert pipeline["status"] == "cancelled"
+        assert pipeline["stages"]["retrieval"]["status"] == "pending"
+        assert LLMCallRepository(session).list_for_run(run_id) == []
+
+    resumed = runner.run(config)
+
+    assert resumed.resumed is True
+    assert resumed.run_id == run_id
+    assert resumed.stages == {
+        "retrieval": "completed",
+        "entity_extraction": "completed",
+        "bridge_scoring": "completed",
+        "synthesis": "completed",
+        "dossier": "completed",
+    }
+    assert len(completion.calls) == 3
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(run_id)
+        assert run is not None
+        assert run.status is RunStatus.COMPLETED
+        assert run.manifest["pipeline"]["status"] == "completed"
 
 
 def test_runner_budget_cap_and_resume_with_higher_budget(engine: Engine, tmp_path: Any) -> None:
