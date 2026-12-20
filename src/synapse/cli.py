@@ -18,6 +18,8 @@ from synapse.core.synthesis import SynthesisConstraints
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.repositories import RunRepository
+from synapse.eval.metrics import EvaluationReport
+from synapse.eval.runner import EvaluationBudget, EvaluationRunner
 from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
@@ -357,6 +359,89 @@ def run(
         summary_console.print(f"Pipeline failed at stage {exc.stage} (run {exc.run_id}): {exc}")
         summary_console.print(f"Resume with: synapse run --resume {exc.run_id}")
         raise typer.Exit(code=1) from exc
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def _print_evaluation_result(
+    report: EvaluationReport, json_path: Path, markdown_path: Path
+) -> None:
+    metrics = report.metrics
+    summary_console.print(
+        f"Evaluation: {metrics.completed_cases}/{metrics.total_cases} cases completed "
+        f"({metrics.failed_cases} failed, {sum(1 for c in report.cases if c.cached)} cached)"
+    )
+    summary_console.print(
+        f"Recovery@{report.k}: {metrics.recovery_at_k} | "
+        f"Concept recall@{report.k}: {metrics.mean_concept_recall_at_k} | "
+        f"First hit rank: {metrics.mean_first_hit_rank}"
+    )
+    summary_console.print(
+        f"Citation validity: {metrics.citation_validity} "
+        f"({metrics.citation_valid_count}/{metrics.citations_checked}) | "
+        f"Traceability: {metrics.traceability_rate}"
+    )
+    summary_console.print(
+        f"Novelty FP rate: {metrics.novelty_false_positive_rate} | "
+        f"Total cost USD: {metrics.total_cost_usd:.6f} | "
+        f"Incremental cost USD: {metrics.evaluation_incremental_cost_usd:.6f}"
+    )
+    for case in report.cases:
+        summary_console.print(
+            f"  {case.case_id}: {case.status} recovery={case.recovery_at_k} "
+            f"novelty={case.novelty_status} fp={case.novelty_false_positive} "
+            f"cached={case.cached}"
+        )
+    summary_console.print(f"Evaluation JSON: {json_path}")
+    summary_console.print(f"Evaluation Markdown: {markdown_path}")
+
+
+@app.command("eval")
+def evaluate(
+    output_dir: Path | None = typer.Option(None, "--output-dir"),  # noqa: B008
+    k: int = typer.Option(10, "--k", min=1),
+    case: list[str] | None = typer.Option(  # noqa: B008
+        None, "--case", help="Evaluate only this case id (repeatable)."
+    ),
+    fresh: bool = typer.Option(False, "--fresh", help="Force fresh runs for every case."),
+    max_llm_calls: int | None = typer.Option(None, "--max-llm-calls"),
+    max_llm_tokens: int | None = typer.Option(None, "--max-llm-tokens"),
+    max_cost_usd: float | None = typer.Option(None, "--max-cost-usd"),
+    model: str | None = typer.Option(None, "--model"),
+    critic_model: str | None = typer.Option(None, "--critic-model"),
+    verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
+) -> None:
+    """Run the Swanson benchmark evaluation and write JSON/Markdown reports."""
+    settings = get_settings()
+    configure_logging("DEBUG" if verbose else settings.log_level)
+    engine = None
+    try:
+        engine = create_db_engine(settings.db.url)
+        run_migrations(settings.db.url)
+        destination = output_dir if output_dir is not None else settings.report_dir / "evaluation"
+        budget = EvaluationBudget(
+            max_llm_calls=max_llm_calls,
+            max_llm_tokens=max_llm_tokens,
+            max_cost_usd=max_cost_usd,
+            model=model,
+            critic_model=critic_model,
+        )
+        runner = EvaluationRunner(
+            engine=engine,
+            settings=settings,
+            output_dir=destination,
+            k=k,
+        )
+        report = runner.run(case_ids=case, fresh=fresh, budget=budget)
+        json_path = destination / "evaluation_report.json"
+        markdown_path = destination / "evaluation_report.md"
+        _print_evaluation_result(report, json_path, markdown_path)
+        if report.metrics.failed_cases > 0:
+            raise typer.Exit(code=1)
     except (LookupError, ValueError, ValidationError) as exc:
         summary_console.print(f"Error: {exc}")
         raise typer.Exit(code=1) from exc
