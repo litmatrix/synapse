@@ -91,6 +91,28 @@ class HypothesisRepository:
     def get(self, hypothesis_id: str) -> Hypothesis | None:
         return self.session.get(Hypothesis, hypothesis_id)
 
+    def update_final_output(
+        self,
+        hypothesis_id: str,
+        *,
+        confidence_score: float,
+        novelty_score: float,
+        novelty_status: NoveltyStatus,
+        experimental_protocol: dict[str, Any],
+        dossier: dict[str, Any],
+    ) -> Hypothesis:
+        """Update the verified synthesis row in place with Stage 5 outputs."""
+        hypothesis = self.session.get(Hypothesis, hypothesis_id)
+        if hypothesis is None:
+            raise LookupError(f"hypothesis not found: {hypothesis_id}")
+        hypothesis.confidence_score = confidence_score
+        hypothesis.novelty_score = novelty_score
+        hypothesis.novelty_status = novelty_status
+        hypothesis.experimental_protocol = experimental_protocol
+        hypothesis.dossier = dossier
+        self.session.flush()
+        return hypothesis
+
     def list_for_run(self, run_id: str) -> list[Hypothesis]:
         stmt = (
             select(Hypothesis)

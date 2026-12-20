@@ -63,6 +63,7 @@ def test_env_example_matches_settings() -> None:
     assert settings.llm.max_output_tokens == 1500
     assert settings.llm.structured_output_mode == "auto"
     assert settings.http.timeout_seconds == 30.0
+    assert settings.report_dir == Path("./data/reports")
     assert settings.pubtator.requests_per_second == 1.0
     assert settings.europepmc.requests_per_second == 2.0
 
