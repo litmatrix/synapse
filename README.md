@@ -11,7 +11,8 @@ cited, testable mechanistic hypothesis.
 
 > Status: early development. All five pipeline stages are implemented and
 > orchestrated through the `synapse run` CLI with resumable run state, cached
-> reruns, budget caps, and JSON/Markdown dossiers; the dashboard is not yet
+> reruns, budget caps, and JSON/Markdown dossiers. A Swanson benchmark and
+> report harness is available through `synapse eval`; the dashboard is not yet
 > available.
 
 ## Requirements
@@ -54,6 +55,10 @@ uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 \
 # Resume an interrupted/failed run or force a fresh run for the same config
 uv run synapse run --resume <run-id>
 uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 --force
+
+# Run the Swanson benchmark evaluation (golden cases + negative control)
+uv run synapse eval --output-dir ./data/evaluation --k 5
+uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
 ```
 
 `synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
@@ -62,6 +67,26 @@ same dossier without calling external APIs or the LLM; a failed or interrupted
 run resumes from the first incomplete stage (budget caps can be raised on
 resume without changing the config fingerprint). Use `--verbose` for debug
 Rich logging.
+
+## Evaluation & Swanson Benchmark
+
+`core`/`eval` provides golden cases for fish oil → Raynaud's (pre-1986),
+magnesium → migraine (pre-1988), and an aspirin → headache direct-evidence
+negative control. `synapse eval` runs the full pipeline per case (reusing
+cached completed runs when configs match) and writes
+`evaluation_report.json` and `evaluation_report.md` containing:
+
+- recovery@k, first-hit rank, and golden-concept recall@k with per-case concept
+  coverage diagnostics;
+- citation validity and Dossier provenance traceability for every emitted PMID;
+- novelty false-positive rate on negative controls and raw disjointness metrics;
+- LLM call/token/cost totals plus evaluation-incremental cost;
+- metric definitions, case definitions, pipeline/prompt/rubric versions, and a
+  reproducibility hash that ignores timestamps and other volatile fields.
+
+Default `uv run pytest` runs unit/integration tests only. Run the offline
+benchmark suite with `uv run pytest -m "eval and not live"`; optional live
+benchmark tests are marked `eval` and `live`.
 
 ## Development
 
@@ -246,6 +271,11 @@ src/synapse/
 │   ├── pubtator3.py   # PubTator3 annotation client
 │   ├── europepmc.py   # Europe PMC citations/references client
 │   └── llm.py         # LiteLLM structured-output client with budgets/logging
+├── eval/
+│   ├── cases.py       # golden Swanson cases and negative control
+│   ├── metrics.py     # recovery, citation, novelty, cost metrics/report schema
+│   ├── runner.py      # benchmark evaluation over PipelineRunner
+│   └── report.py      # JSON/Markdown report writer
 ├── core/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── disjointness.py # overlap and citation cross-link metrics
