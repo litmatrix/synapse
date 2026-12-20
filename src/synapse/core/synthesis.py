@@ -148,7 +148,7 @@ class SynthesisResult:
 
 
 @dataclass(frozen=True)
-class _SynthesisContext:
+class SynthesisContext:
     manifest: dict[str, Any]
     run_id: str
     entity_a_text: str
@@ -385,7 +385,7 @@ def _format_evidence(evidence: Sequence[EvidencePaper], max_abstract_chars: int)
     return "\n\n".join(blocks)
 
 
-def _format_allowed_pmids(context: _SynthesisContext) -> str:
+def _format_allowed_pmids(context: SynthesisContext) -> str:
     a_pmids = sorted(context.verification.corpus_pmids_by_side.get("A", frozenset()))
     c_pmids = sorted(context.verification.corpus_pmids_by_side.get("C", frozenset()))
     return (
@@ -397,7 +397,7 @@ def _format_allowed_pmids(context: _SynthesisContext) -> str:
 
 
 def build_synthesis_messages(
-    context: _SynthesisContext,
+    context: SynthesisContext,
     constraints: SynthesisConstraints,
 ) -> list[dict[str, str]]:
     system = (
@@ -456,7 +456,7 @@ def build_repair_messages(
 
 
 def build_critic_messages(
-    context: _SynthesisContext,
+    context: SynthesisContext,
     output: SynthesisOutput,
     constraints: SynthesisConstraints,
 ) -> list[dict[str, str]]:
@@ -501,11 +501,11 @@ class SynthesisStage:
         self._llm = llm
         self._pipeline_version = pipeline_version
 
-    def _load_context(
+    def load_context(
         self,
         run_id: str,
         constraints: SynthesisConstraints,
-    ) -> _SynthesisContext:
+    ) -> SynthesisContext:
         with session_scope(self._engine) as session:
             run_repo = RunRepository(session)
             run = run_repo.get(run_id)
@@ -630,7 +630,7 @@ class SynthesisStage:
             paper_text_by_pmid=paper_text_by_pmid,
             known_pmids=frozenset(known_pmids),
         )
-        return _SynthesisContext(
+        return SynthesisContext(
             manifest=manifest,
             run_id=run_id,
             entity_a_text=run.entity_a_text,
@@ -684,7 +684,7 @@ class SynthesisStage:
 
     def _base_manifest(
         self,
-        context: _SynthesisContext,
+        context: SynthesisContext,
         constraints: SynthesisConstraints,
     ) -> dict[str, Any]:
         return {
@@ -714,7 +714,7 @@ class SynthesisStage:
     ) -> SynthesisResult:
         resolved = constraints or SynthesisConstraints()
         try:
-            context = self._load_context(run_id, resolved)
+            context = self.load_context(run_id, resolved)
             return self._execute(run_id, context, resolved)
         except (SynthesisVerificationError, SynthesisRejectedError):
             raise
@@ -725,7 +725,7 @@ class SynthesisStage:
     def _execute(
         self,
         run_id: str,
-        context: _SynthesisContext,
+        context: SynthesisContext,
         constraints: SynthesisConstraints,
     ) -> SynthesisResult:
         with session_scope(self._engine) as session:
