@@ -103,6 +103,19 @@ def test_failed_run_records_error(run_repo: RunRepository) -> None:
     assert run.finished_at is not None
 
 
+def test_cancelled_run_records_error_and_is_terminal(run_repo: RunRepository) -> None:
+    run = run_repo.create_run("fish oil", "Raynaud's syndrome")
+    run_repo.update_status(run.id, RunStatus.RUNNING)
+
+    run_repo.update_status(run.id, RunStatus.CANCELLED, error="Cancelled by user")
+
+    assert run.status is RunStatus.CANCELLED
+    assert run.error == "Cancelled by user"
+    assert run.finished_at is not None
+    with pytest.raises(ValueError):
+        run_repo.update_status(run.id, RunStatus.RUNNING)
+
+
 def test_add_run_papers_updates_sides(
     run_repo: RunRepository, make_paper: Callable[..., Paper]
 ) -> None:
