@@ -80,11 +80,17 @@ uv run streamlit run app/dashboard.py
 ```
 
 - Viewing existing dossiers requires no API keys or network access. Runs that
-  are incomplete or failed show their status, error, and per-stage state.
+  are incomplete, cancelled, or failed show their status, error, and per-stage
+  state.
 - The **Run New** tab accepts entities A and C, an optional publication-year
-  cutoff, and advanced retrieval/LLM budget limits. Submitting a configuration
-  that already completed reuses the cached run without external calls; a fresh
-  run requires the configured source and LLM providers.
+  cutoff (the year field is always editable and is used only when the cutoff
+  box is checked), and advanced retrieval/LLM budget limits. Submitting a
+  configuration that already completed reuses the cached run without external
+  calls; a fresh run requires the configured source and LLM providers.
+- Runs execute in a background job while the UI updates. **Stop pipeline**
+  requests cooperative cancellation, stops at the next safe pipeline boundary,
+  marks the run `cancelled`, and preserves completed stages so running the same
+  query again resumes from the first incomplete stage.
 - **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
   causal chain, experimental protocol, bridge network, citations, verification
   reports, models/prompt/rubric versions, and JSON/Markdown dossier downloads.
