@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -73,6 +74,16 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+_GEMINI_MAJOR_VERSION_RE = re.compile(r"^gemini-(\d+)(?:[.\-]|$)")
+
+
+def _omit_temperature_for_model(model: str) -> bool:
+    """Gemini 3+ deprecates temperature; leave sampling to provider defaults."""
+    model_id = model.rsplit("/", 1)[-1].strip().lower()
+    match = _GEMINI_MAJOR_VERSION_RE.match(model_id)
+    return match is not None and int(match.group(1)) >= 3
 
 
 def _extract_content(response: Any) -> tuple[str, Any]:
@@ -296,12 +307,13 @@ class LLMClient:
                 completion_kwargs: dict[str, Any] = {
                     "model": model,
                     "messages": messages,
-                    "temperature": self._settings.temperature,
                     "max_tokens": output_limit,
                     "timeout": self._settings.timeout_seconds,
                     "response_format": response_format,
                     "num_retries": 0,
                 }
+                if not _omit_temperature_for_model(model):
+                    completion_kwargs["temperature"] = self._settings.temperature
                 if self._settings.api_key is not None:
                     completion_kwargs["api_key"] = self._settings.api_key.get_secret_value()
                 if self._settings.api_base:

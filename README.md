@@ -302,7 +302,9 @@ SYNAPSE_LLM__API_KEY=your-gemini-api-key
 
 Recommended Gemini default: `gemini/gemini-3.1-flash-lite`.
 Keep the `gemini/` prefix: LiteLLM treats an unprefixed Gemini model as Vertex
-AI, which requires GCP credentials.
+AI, which requires GCP credentials. For Gemini 3+ models, Synapse omits
+`temperature` because Google/LiteLLM deprecate it; move sampling guidance into
+system instructions if needed.
 
 **OpenCode Go** (Go/Go Plus subscription API key from OpenCode Console):
 
