@@ -69,9 +69,10 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q -m 'not live'"
+addopts = "-q -m 'not live and not eval'"
 markers = [
     "live: tests that require network access to external APIs",
+    "eval: benchmark and evaluation tests (separate from unit tests)",
 ]
 
 [tool.coverage.run]
