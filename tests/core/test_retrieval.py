@@ -22,7 +22,7 @@ from synapse.core.queries import (
 )
 from synapse.core.retrieval import RetrievalStage
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus
-from synapse.db.engine import create_db_engine, create_session_factory
+from synapse.db.engine import create_db_engine, create_session_factory, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.repositories import PaperRepository, RunRepository
 from synapse.db.repositories.cache import HttpCacheRepository
@@ -441,3 +441,58 @@ def test_missing_fetched_pmid_is_recorded(engine: Engine) -> None:
     assert result.manifest["entity_a"]["included_pmids"] == ["101"]
     assert result.manifest["missing_pmids"] == ["102"]
     assert len(result.paper_ids_a) == 1
+
+
+def test_run_in_run_merges_manifest_and_preserves_status(engine: Engine) -> None:
+    with session_scope(engine) as session:
+        run_repo = RunRepository(session)
+        run = run_repo.create_run(
+            "fish oil",
+            "raynaud",
+            config_snapshot={"pipeline": "test", "model": "gpt-test"},
+            config_hash="hash-123",
+        )
+        run_repo.update_status(run.id, RunStatus.RUNNING)
+        run_repo.set_manifest(
+            run.id,
+            {
+                "pipeline": {"status": "running", "stages": {"retrieval": {"status": "pending"}}},
+                "run_config": {"entity_a": "fish oil"},
+            },
+        )
+        # A stale membership row should be replaced by the existing-run mode.
+        stale_paper = PaperRepository(session).upsert(
+            source=PaperSource.PUBMED, source_id="999", title="Stale", abstract=None
+        )
+        run_repo.add_papers(run.id, [stale_paper.id], RunPaperSide.A)
+        run_id = run.id
+
+    with respx.mock(assert_all_called=False) as mock:
+        _install_pubmed(mock, queries={QA: ["101"], QC: ["201"]})
+        result = _make_stage(engine).run_in_run(
+            run_id,
+            "fish oil",
+            "raynaud",
+            constraints=RetrievalConstraints(citation_check_limit=0),
+        )
+
+    assert result.manifest["pipeline"]["status"] == "running"
+    assert result.manifest["run_config"] == {"entity_a": "fish oil"}
+    assert result.manifest["corpus"]["pmids_a"] == ["101"]
+    assert result.manifest["corpus"]["pmids_c"] == ["201"]
+
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(run_id)
+        assert run is not None
+        assert run.status is RunStatus.RUNNING
+        assert run.config_hash == "hash-123"
+        assert run.config_snapshot == {"pipeline": "test", "model": "gpt-test"}
+        assert run.manifest["pipeline"]["status"] == "running"
+        assert run.manifest["corpus"]["pmids_a"] == ["101"]
+        runs = RunRepository(session)
+        assert runs.get_paper_ids(run_id, RunPaperSide.A) == result.paper_ids_a
+        assert runs.get_paper_ids(run_id, RunPaperSide.C) == result.paper_ids_c
+        assert stale_paper.id not in runs.get_paper_ids(run_id)
+
+    with pytest.raises(LookupError):
+        _make_stage(engine).run_in_run("missing", "fish oil", "raynaud")
