@@ -9,10 +9,10 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early development. Configuration, persistence, data-source clients,
-> Stage 1 retrieval/disjointness, Stage 2 entity extraction, Stage 3 bridge
-> scoring, and Stage 4 grounded synthesis are implemented; final validation
-> dossier and reporting are not yet available.
+> Status: early development. All five pipeline stages (retrieval, entity
+> extraction, bridge scoring, grounded synthesis, and dossier/scoring) are
+> implemented as library stages; unified CLI orchestration (`synapse run`) and
+> the dashboard are not yet available.
 
 ## Requirements
 
@@ -143,6 +143,27 @@ per-attempt provenance logging in `llm_calls`.
   `runs.manifest["synthesis"]`. Verified prompt versions: `synthesis-v1`,
   `critic-v1`.
 
+## Dossier & Scoring (Stage 5)
+
+`core/scoring.py` computes deterministic, versioned confidence and novelty
+scores with per-component breakdowns and inputs (`confidence-rubric-v1`,
+`novelty-rubric-v1`).
+
+`core/dossier.py` completes the hypothesis:
+
+- Generates a typed validation protocol via LiteLLM (`protocol-v1`) covering
+  models, cell lines, doses, controls, readouts, falsification criteria,
+  timeline, and limitations; every item links to causal-chain steps and cites
+  only verified run-corpus PMIDs, with a bounded repair loop.
+- Builds a schema-validated `Dossier` (`dossier-v1`) with scores, bridge
+  network, causal chain, protocol, citation traceability table, verification
+  and critic reports, and model/prompt/rubric provenance.
+- Renders deterministic Markdown from the validated dossier and writes
+  `dossier.json` + `dossier.md` to `SYNAPSE_REPORT_DIR/<run_id>/`.
+- Updates the existing hypothesis row in place with final scores, novelty
+  status, protocol, and dossier, and records artifact hashes/paths in
+  `runs.manifest["dossier"]`.
+
 ## Database
 
 Synapse uses SQLAlchemy with SQLite for local runs (the same models can be
@@ -183,6 +204,7 @@ Settings are loaded from environment variables and `.env` using the
 SYNAPSE_DB__URL=sqlite:///./data/synapse.db
 SYNAPSE_PUBMED__API_KEY=...
 SYNAPSE_LLM__MODEL=gpt-4o-mini
+SYNAPSE_REPORT_DIR=./data/reports
 ```
 
 See `.env.example` for the full list.
@@ -210,7 +232,9 @@ src/synapse/
 │   ├── retrieval.py   # Stage 1 retrieval and manifest persistence
 │   ├── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
 │   ├── bridges.py     # Stage 3 bridge graph construction and scoring
-│   └── synthesis.py   # Stage 4 grounded synthesis, verifier, and critic
+│   ├── synthesis.py   # Stage 4 grounded synthesis, verifier, and critic
+│   ├── scoring.py     # deterministic confidence/novelty rubrics
+│   └── dossier.py     # Stage 5 protocol, dossier schema, Markdown, pipeline
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
