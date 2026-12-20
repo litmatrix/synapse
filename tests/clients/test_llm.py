@@ -155,7 +155,7 @@ def test_provider_api_key_and_api_base_are_passed(llm_engine: Engine) -> None:
         llm_engine,
         completion,
         settings=LLMSettings(
-            model="gemini/gemini-2.5-flash",
+            model="gemini/gemini-3.1-flash-lite",
             api_key="gemini-secret",
             api_base="https://generativelanguage.googleapis.com",
         ),
@@ -171,7 +171,7 @@ def test_provider_api_key_and_api_base_are_passed(llm_engine: Engine) -> None:
 
     assert result.output.value == 4
     kwargs = completion.calls[0]
-    assert kwargs["model"] == "gemini/gemini-2.5-flash"
+    assert kwargs["model"] == "gemini/gemini-3.1-flash-lite"
     assert kwargs["api_key"] == "gemini-secret"
     assert kwargs["api_base"] == "https://generativelanguage.googleapis.com"
 

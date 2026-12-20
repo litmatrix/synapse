@@ -295,11 +295,12 @@ an explicit key to LiteLLM (including when the key is stored in `.env`).
 **Google Gemini** (Google AI Studio API key, not Vertex AI):
 
 ```bash
-SYNAPSE_LLM__MODEL=gemini/gemini-2.5-flash
+SYNAPSE_LLM__MODEL=gemini/gemini-3.1-flash-lite
 SYNAPSE_LLM__API_KEY=your-gemini-api-key
 # or: export GEMINI_API_KEY=your-gemini-api-key
 ```
 
+Recommended Gemini default: `gemini/gemini-3.1-flash-lite`.
 Keep the `gemini/` prefix: LiteLLM treats an unprefixed Gemini model as Vertex
 AI, which requires GCP credentials.
 
