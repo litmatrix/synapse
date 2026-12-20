@@ -12,8 +12,8 @@ cited, testable mechanistic hypothesis.
 > Status: early development. All five pipeline stages are implemented and
 > orchestrated through the `synapse run` CLI with resumable run state, cached
 > reruns, budget caps, and JSON/Markdown dossiers. A Swanson benchmark and
-> report harness is available through `synapse eval`; the dashboard is not yet
-> available.
+> report harness is available through `synapse eval`, and a thin Streamlit
+> dashboard displays stored runs, dossiers, bridges, and provenance.
 
 ## Requirements
 
@@ -68,6 +68,27 @@ run resumes from the first incomplete stage (budget caps can be raised on
 resume without changing the config fingerprint). Use `--verbose` for debug
 Rich logging.
 
+## Dashboard
+
+The Streamlit dashboard is a thin UI over `synapse.services`; it reads stored
+runs and validated dossiers directly from the database and renders no domain
+logic in the UI.
+
+```bash
+uv sync --extra ui        # install the Streamlit extra (also in the dev group)
+uv run streamlit run app/dashboard.py
+```
+
+- Viewing existing dossiers requires no API keys or network access. Runs that
+  are incomplete or failed show their status, error, and per-stage state.
+- The **Run New** tab accepts entities A and C, an optional publication-year
+  cutoff, and advanced retrieval/LLM budget limits. Submitting a configuration
+  that already completed reuses the cached run without external calls; a fresh
+  run requires the configured source and LLM providers.
+- **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
+  causal chain, experimental protocol, bridge network, citations, verification
+  reports, models/prompt/rubric versions, and JSON/Markdown dossier downloads.
+
 ## Evaluation & Swanson Benchmark
 
 `core`/`eval` provides golden cases for fish oil → Raynaud's (pre-1986),
@@ -99,7 +120,9 @@ uv run pytest
 
 Tests run offline by default. Tests marked `live` hit external APIs and are
 opt-in (`uv run pytest -m live`). The live smoke suite makes one small request
-per source and is excluded from the default run and CI.
+per source and is excluded from the default run and CI. Dashboard service and
+`streamlit.testing.v1.AppTest` tests run in the default suite using temporary
+SQLite databases and fake pipeline clients.
 
 ## Data Sources
 
@@ -290,12 +313,15 @@ src/synapse/
 │   ├── clients.py     # orchestrated client bundle (scoped cache, budgeted LLM)
 │   ├── runner.py      # resumable/cached stage orchestration
 │   └── logging.py     # Rich logging setup
+├── services/
+│   ├── __init__.py
+│   └── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
     ├── models.py      # SQLAlchemy ORM models
     ├── migrations.py  # programmatic Alembic helpers
     └── repositories/  # paper, entity, mention, co-occurrence, run, cache repos
-tests/                 # offline unit and integration tests
-app/                   # Streamlit dashboard (later)
+tests/                 # offline unit, integration, and dashboard AppTest suites
+app/dashboard.py       # thin Streamlit dashboard over synapse.services
 ```
