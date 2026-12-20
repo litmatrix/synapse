@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from synapse.db.repositories.cache import HttpCacheRepository
+from synapse.db.repositories.cache import HttpCacheStore
 
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_BACKOFF_SECONDS = 30.0
@@ -136,7 +136,7 @@ class CachedHttpClient:
         *,
         source: str,
         base_url: str,
-        cache: HttpCacheRepository | None = None,
+        cache: HttpCacheStore | None = None,
         rate_limiter: RateLimiter | None = None,
         timeout: float = 30.0,
         max_retries: int = 4,

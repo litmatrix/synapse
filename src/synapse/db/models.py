@@ -139,6 +139,7 @@ class Run(Base):
         ForeignKey("entities.entity_id", ondelete="SET NULL"), nullable=True
     )
     constraints: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    config_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[RunStatus] = mapped_column(
         enum_type(RunStatus, "run_status"), nullable=False, default=RunStatus.PENDING, index=True
     )

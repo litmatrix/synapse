@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import delete
 from sqlalchemy.engine import Engine
 
 from synapse.clients.europepmc import EuropePMCClient
@@ -28,6 +29,7 @@ from synapse.core.queries import (
 )
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus, utcnow
 from synapse.db.engine import session_scope
+from synapse.db.models import RunPaper
 from synapse.db.repositories import PaperRepository, RunRepository
 
 SEARCH_PAGE_SIZE = 500
@@ -177,6 +179,23 @@ class RetrievalStage:
         }
         return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
+    def _prepare_queries(
+        self,
+        *,
+        entity_a_text: str,
+        entity_c_text: str,
+        constraints: RetrievalConstraints,
+        query_a: QuerySpec | None,
+        query_c: QuerySpec | None,
+    ) -> tuple[str, str, str, str | None, str | None]:
+        resolved_query_a = query_a or QuerySpec(text=entity_a_text)
+        resolved_query_c = query_c or QuerySpec(text=entity_c_text)
+        query_a_str = build_entity_query(resolved_query_a, include_mesh=constraints.include_mesh)
+        query_c_str = build_entity_query(resolved_query_c, include_mesh=constraints.include_mesh)
+        direct_query = build_direct_query(query_a_str, query_c_str)
+        mindate, maxdate = date_bounds(constraints)
+        return query_a_str, query_c_str, direct_query, mindate, maxdate
+
     def run(
         self,
         entity_a: str,
@@ -188,21 +207,17 @@ class RetrievalStage:
         config_snapshot: Mapping[str, Any] | None = None,
     ) -> RetrievalResult:
         resolved_constraints = constraints or RetrievalConstraints()
-        resolved_query_a = query_a or QuerySpec(text=entity_a)
-        resolved_query_c = query_c or QuerySpec(text=entity_c)
         entity_a_text = entity_a.strip()
         entity_c_text = entity_c.strip()
         if not entity_a_text or not entity_c_text:
             raise ValueError("entity_a and entity_c must not be empty")
-
-        query_a_str = build_entity_query(
-            resolved_query_a, include_mesh=resolved_constraints.include_mesh
+        query_a_str, query_c_str, direct_query, mindate, maxdate = self._prepare_queries(
+            entity_a_text=entity_a_text,
+            entity_c_text=entity_c_text,
+            constraints=resolved_constraints,
+            query_a=query_a,
+            query_c=query_c,
         )
-        query_c_str = build_entity_query(
-            resolved_query_c, include_mesh=resolved_constraints.include_mesh
-        )
-        direct_query = build_direct_query(query_a_str, query_c_str)
-        mindate, maxdate = date_bounds(resolved_constraints)
 
         run_id = self._create_running_run(
             entity_a_text, entity_c_text, resolved_constraints, config_snapshot
@@ -218,10 +233,50 @@ class RetrievalStage:
                 constraints=resolved_constraints,
                 mindate=mindate,
                 maxdate=maxdate,
+                manage_status=True,
             )
         except Exception as exc:
             self._mark_failed(run_id, str(exc))
             raise
+
+    def run_in_run(
+        self,
+        run_id: str,
+        entity_a: str,
+        entity_c: str,
+        *,
+        constraints: RetrievalConstraints | None = None,
+        query_a: QuerySpec | None = None,
+        query_c: QuerySpec | None = None,
+    ) -> RetrievalResult:
+        """Run Stage 1 inside an orchestrator-owned run without changing status."""
+        resolved_constraints = constraints or RetrievalConstraints()
+        entity_a_text = entity_a.strip()
+        entity_c_text = entity_c.strip()
+        if not entity_a_text or not entity_c_text:
+            raise ValueError("entity_a and entity_c must not be empty")
+        with session_scope(self._engine) as session:
+            if RunRepository(session).get(run_id) is None:
+                raise LookupError(f"run not found: {run_id}")
+        query_a_str, query_c_str, direct_query, mindate, maxdate = self._prepare_queries(
+            entity_a_text=entity_a_text,
+            entity_c_text=entity_c_text,
+            constraints=resolved_constraints,
+            query_a=query_a,
+            query_c=query_c,
+        )
+        return self._execute(
+            run_id=run_id,
+            entity_a=entity_a_text,
+            entity_c=entity_c_text,
+            query_a=query_a_str,
+            query_c=query_c_str,
+            direct_query=direct_query,
+            constraints=resolved_constraints,
+            mindate=mindate,
+            maxdate=maxdate,
+            manage_status=False,
+        )
 
     def _execute(
         self,
@@ -235,6 +290,7 @@ class RetrievalStage:
         constraints: RetrievalConstraints,
         mindate: str | None,
         maxdate: str | None,
+        manage_status: bool = True,
     ) -> RetrievalResult:
         total_a, raw_a, search_truncated_a = self._search_pmids(
             query_a,
@@ -363,14 +419,23 @@ class RetrievalStage:
                 pmid_to_id[article.pmid] = paper.id
 
             run_repo = RunRepository(session)
+            run = run_repo.get(run_id)
+            if run is None:
+                raise LookupError(f"run not found: {run_id}")
+            existing_manifest = {} if manage_status else dict(run.manifest or {})
+            if not manage_status:
+                session.execute(delete(RunPaper).where(RunPaper.run_id == run_id))
+                session.flush()
             paper_ids_a = [pmid_to_id[pmid] for pmid in included_a if pmid in pmid_to_id]
             paper_ids_c = [pmid_to_id[pmid] for pmid in included_c if pmid in pmid_to_id]
             excluded_paper_ids = [pmid_to_id[pmid] for pmid in excluded_pmids if pmid in pmid_to_id]
             run_repo.add_papers(run_id, paper_ids_a, RunPaperSide.A)
             run_repo.add_papers(run_id, paper_ids_c, RunPaperSide.C)
             run_repo.add_papers(run_id, excluded_paper_ids, RunPaperSide.EXCLUDED)
+            manifest = {**existing_manifest, **manifest}
             run_repo.set_manifest(run_id, manifest)
-            run_repo.update_status(run_id, RunStatus.COMPLETED)
+            if manage_status:
+                run_repo.update_status(run_id, RunStatus.COMPLETED)
 
         return RetrievalResult(
             run_id=run_id,

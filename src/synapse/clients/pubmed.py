@@ -10,7 +10,7 @@ from typing import Any
 from synapse.clients.base import CachedHttpClient, RateLimiter, SourceError
 from synapse.clients.models import PubMedArticle, PubMedSearchResult
 from synapse.config import PubMedSettings, Settings
-from synapse.db.repositories.cache import HttpCacheRepository
+from synapse.db.repositories.cache import HttpCacheStore
 
 PUBMED_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 DEFAULT_FETCH_CHUNK_SIZE = 200
@@ -136,7 +136,7 @@ class PubMedClient:
         cls,
         settings: Settings,
         *,
-        cache: HttpCacheRepository | None = None,
+        cache: HttpCacheStore | None = None,
     ) -> PubMedClient:
         http = CachedHttpClient(
             source="pubmed",

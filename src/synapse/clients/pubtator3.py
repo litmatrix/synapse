@@ -15,7 +15,7 @@ from synapse.clients.base import (
 from synapse.clients.models import EntityMention
 from synapse.config import PubTatorSettings, Settings
 from synapse.db.base import EntityType
-from synapse.db.repositories.cache import HttpCacheRepository
+from synapse.db.repositories.cache import HttpCacheStore
 
 DEFAULT_CHUNK_SIZE = 100
 _TYPE_MAP: dict[str, EntityType] = {
@@ -147,7 +147,7 @@ class PubTator3Client:
         cls,
         settings: Settings,
         *,
-        cache: HttpCacheRepository | None = None,
+        cache: HttpCacheStore | None = None,
     ) -> PubTator3Client:
         http = CachedHttpClient(
             source="pubtator3",

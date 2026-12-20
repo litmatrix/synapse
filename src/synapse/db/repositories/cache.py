@@ -6,12 +6,14 @@ import hashlib
 import json
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import func, select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from synapse.db.base import utcnow
+from synapse.db.engine import session_scope
 from synapse.db.models import HttpCache, LLMCall
 
 _SECRET_PARAM_NAMES = frozenset(
@@ -147,6 +149,92 @@ class HttpCacheRepository:
             etag=etag,
             last_modified=last_modified,
         )
+
+
+class HttpCacheStore(Protocol):
+    """Storage interface used by the cached HTTP client."""
+
+    def get_response(
+        self,
+        *,
+        source: str,
+        method: str,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+    ) -> HttpCache | None: ...
+
+    def put_response(
+        self,
+        *,
+        source: str,
+        method: str,
+        url: str,
+        body: bytes | str,
+        params: Mapping[str, Any] | None = None,
+        status_code: int | None = None,
+        content_type: str | None = None,
+        fetched_at: datetime | None = None,
+        expires_at: datetime | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
+    ) -> HttpCache: ...
+
+
+class ScopedHttpCache:
+    """HTTP cache store that commits each read/write in its own short transaction."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def get(self, request_key: str) -> HttpCache | None:
+        with session_scope(self._engine) as session:
+            return HttpCacheRepository(session).get(request_key)
+
+    def get_response(
+        self,
+        *,
+        source: str,
+        method: str,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+    ) -> HttpCache | None:
+        with session_scope(self._engine) as session:
+            return HttpCacheRepository(session).get_response(
+                source=source,
+                method=method,
+                url=url,
+                params=params,
+            )
+
+    def put_response(
+        self,
+        *,
+        source: str,
+        method: str,
+        url: str,
+        body: bytes | str,
+        params: Mapping[str, Any] | None = None,
+        status_code: int | None = None,
+        content_type: str | None = None,
+        fetched_at: datetime | None = None,
+        expires_at: datetime | None = None,
+        etag: str | None = None,
+        last_modified: str | None = None,
+    ) -> HttpCache:
+        with session_scope(self._engine) as session:
+            return HttpCacheRepository(session).put_response(
+                source=source,
+                method=method,
+                url=url,
+                body=body,
+                params=params,
+                status_code=status_code,
+                content_type=content_type,
+                fetched_at=fetched_at,
+                expires_at=expires_at,
+                etag=etag,
+                last_modified=last_modified,
+            )
 
 
 class LLMCallRepository:

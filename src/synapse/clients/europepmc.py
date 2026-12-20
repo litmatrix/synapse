@@ -8,7 +8,7 @@ from urllib.parse import quote
 from synapse.clients.base import CachedHttpClient, RateLimiter, SourceError
 from synapse.clients.models import CitationRecord
 from synapse.config import EuropePMCSettings, Settings
-from synapse.db.repositories.cache import HttpCacheRepository
+from synapse.db.repositories.cache import HttpCacheStore
 
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MAX_PAGES = 10
@@ -69,7 +69,7 @@ class EuropePMCClient:
         cls,
         settings: Settings,
         *,
-        cache: HttpCacheRepository | None = None,
+        cache: HttpCacheStore | None = None,
     ) -> EuropePMCClient:
         http = CachedHttpClient(
             source="europepmc",

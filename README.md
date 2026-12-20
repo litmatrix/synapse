@@ -9,10 +9,10 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early development. All five pipeline stages (retrieval, entity
-> extraction, bridge scoring, grounded synthesis, and dossier/scoring) are
-> implemented as library stages; unified CLI orchestration (`synapse run`) and
-> the dashboard are not yet available.
+> Status: early development. All five pipeline stages are implemented and
+> orchestrated through the `synapse run` CLI with resumable run state, cached
+> reruns, budget caps, and JSON/Markdown dossiers; the dashboard is not yet
+> available.
 
 ## Requirements
 
@@ -41,7 +41,27 @@ uv sync --extra analysis  # pandas/numpy/scipy
 uv run synapse --help
 uv run synapse --version
 uv run synapse config      # show resolved settings with secrets redacted
+
+# Full pipeline run (retrieval -> extraction -> bridges -> synthesis -> dossier)
+uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986
+
+# Budgets, output location, and explicit JSON/Markdown paths
+uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 \
+  --max-llm-calls 20 --max-cost-usd 1.0 \
+  --output-dir ./data/reports \
+  --json-out ./out.json --markdown-out ./out.md
+
+# Resume an interrupted/failed run or force a fresh run for the same config
+uv run synapse run --resume <run-id>
+uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 --force
 ```
+
+`synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
+Re-running the same scientific config reuses a completed run and rewrites the
+same dossier without calling external APIs or the LLM; a failed or interrupted
+run resumes from the first incomplete stage (budget caps can be raised on
+resume without changing the config fingerprint). Use `--verbose` for debug
+Rich logging.
 
 ## Development
 
@@ -235,6 +255,11 @@ src/synapse/
 │   ├── synthesis.py   # Stage 4 grounded synthesis, verifier, and critic
 │   ├── scoring.py     # deterministic confidence/novelty rubrics
 │   └── dossier.py     # Stage 5 protocol, dossier schema, Markdown, pipeline
+├── pipeline/
+│   ├── config.py      # RunConfig and canonical config fingerprint
+│   ├── clients.py     # orchestrated client bundle (scoped cache, budgeted LLM)
+│   ├── runner.py      # resumable/cached stage orchestration
+│   └── logging.py     # Rich logging setup
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope

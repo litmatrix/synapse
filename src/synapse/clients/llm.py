@@ -156,6 +156,7 @@ class LLMClient:
             repo = LLMCallRepository(session)
             call_count = repo.count_for_run(run_id)
             token_count = repo.total_tokens(run_id)
+            cost_total = repo.total_cost(run_id)
         if call_count >= self._settings.max_calls:
             raise LLMBudgetExceededError(
                 f"LLM call budget exceeded for run {run_id}: "
@@ -165,6 +166,11 @@ class LLMClient:
             raise LLMBudgetExceededError(
                 f"LLM token budget exceeded for run {run_id}: "
                 f"{token_count} >= {self._settings.max_tokens}"
+            )
+        if self._settings.max_cost_usd is not None and cost_total >= self._settings.max_cost_usd:
+            raise LLMBudgetExceededError(
+                f"LLM cost budget exceeded for run {run_id}: "
+                f"{cost_total:.6f} >= {self._settings.max_cost_usd:.6f} USD"
             )
 
     def _retry_delay(self, attempt: int, retry_after: str | None) -> float:
