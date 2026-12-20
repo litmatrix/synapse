@@ -278,10 +278,45 @@ Settings are loaded from environment variables and `.env` using the
 SYNAPSE_DB__URL=sqlite:///./data/synapse.db
 SYNAPSE_PUBMED__API_KEY=...
 SYNAPSE_LLM__MODEL=gpt-4o-mini
+SYNAPSE_LLM__API_KEY=...        # optional: keep the provider key in .env
 SYNAPSE_REPORT_DIR=./data/reports
 ```
 
 See `.env.example` for the full list.
+
+### LLM Providers
+
+Synapse calls models through LiteLLM, so provider selection is controlled by
+`SYNAPSE_LLM__MODEL` and the provider credential. You can either export the
+provider's standard environment variable or set `SYNAPSE_LLM__API_KEY` to pass
+an explicit key to LiteLLM (including when the key is stored in `.env`).
+`SYNAPSE_LLM__API_BASE` is optional for OpenAI-compatible endpoints.
+
+**Google Gemini** (Google AI Studio API key, not Vertex AI):
+
+```bash
+SYNAPSE_LLM__MODEL=gemini/gemini-2.5-flash
+SYNAPSE_LLM__API_KEY=your-gemini-api-key
+# or: export GEMINI_API_KEY=your-gemini-api-key
+```
+
+Keep the `gemini/` prefix: LiteLLM treats an unprefixed Gemini model as Vertex
+AI, which requires GCP credentials.
+
+**OpenCode Go** (Go/Go Plus subscription API key from OpenCode Console):
+
+```bash
+SYNAPSE_LLM__MODEL=opencode_go/deepseek-v4.1-flash
+SYNAPSE_LLM__API_KEY=your-opencode-api-key
+# or: export OPENCODE_API_KEY=your-opencode-api-key
+```
+
+Use the `opencode_go/` prefix with model IDs from the OpenCode Go catalog, for
+example `opencode_go/deepseek-v4.1-flash` or `opencode_go/glm-5.3-flash`. A
+subscription login inside the OpenCode coding app does not authenticate
+LiteLLM; use an API key from the OpenCode Console. `OPENCODE_GO_API_KEY` is
+also supported by LiteLLM. Leave `SYNAPSE_LLM__CRITIC_MODEL` unset to reuse the
+same model for the critic pass.
 
 ## Project Layout
 
