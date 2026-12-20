@@ -394,3 +394,39 @@ def test_update_final_output_updates_row_in_place(
             experimental_protocol={},
             dossier={},
         )
+
+
+def test_config_hash_lookup_orders_newest_first(session: Session, run_repo: RunRepository) -> None:
+    older = run_repo.create_run("fish oil", "raynaud", config_hash="abc")
+    newer = run_repo.create_run("fish oil", "raynaud", config_hash="abc")
+    other = run_repo.create_run("curcumin", "migraine", config_hash="xyz")
+    older.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    newer.created_at = datetime(2021, 1, 1, tzinfo=UTC)
+    session.flush()
+
+    found = run_repo.find_by_config_hash("abc")
+    assert [run.id for run in found] == [newer.id, older.id]
+    assert older.config_hash == "abc"
+    assert other.config_hash == "xyz"
+    assert run_repo.find_by_config_hash("missing") == []
+
+
+def test_reopen_run_allows_resume(run_repo: RunRepository) -> None:
+    run = run_repo.create_run("fish oil", "raynaud")
+    run_repo.update_status(run.id, RunStatus.FAILED, error="provider down")
+    assert run.status is RunStatus.FAILED
+    assert run.finished_at is not None
+
+    reopened = run_repo.reopen_run(run.id)
+
+    assert reopened is run
+    assert run.status is RunStatus.RUNNING
+    assert run.error is None
+    assert run.finished_at is None
+    assert run.started_at is not None
+
+    run_repo.update_status(run.id, RunStatus.COMPLETED)
+    with pytest.raises(ValueError):
+        run_repo.reopen_run(run.id)
+    with pytest.raises(LookupError):
+        run_repo.reopen_run("missing")

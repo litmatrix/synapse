@@ -35,6 +35,7 @@ class RunRepository:
         entity_a_id: str | None = None,
         entity_c_id: str | None = None,
         run_id: str | None = None,
+        config_hash: str | None = None,
     ) -> Run:
         run = Run(
             id=run_id or str(uuid4()),
@@ -43,6 +44,7 @@ class RunRepository:
             entity_a_id=entity_a_id,
             entity_c_id=entity_c_id,
             constraints=dict(constraints or {}),
+            config_hash=config_hash,
             status=RunStatus.PENDING,
             pipeline_version=pipeline_version,
             config_snapshot=dict(config_snapshot or {}),
@@ -58,6 +60,30 @@ class RunRepository:
     def list_runs(self, limit: int = 50) -> list[Run]:
         stmt = select(Run).order_by(Run.created_at.desc(), Run.id).limit(limit)
         return list(self.session.scalars(stmt))
+
+    def find_by_config_hash(self, config_hash: str) -> list[Run]:
+        stmt = (
+            select(Run)
+            .where(Run.config_hash == config_hash)
+            .order_by(Run.created_at.desc(), Run.id.desc())
+        )
+        return list(self.session.scalars(stmt))
+
+    def reopen_run(self, run_id: str) -> Run:
+        """Mark a non-completed run as running again for resume."""
+        run = self.get(run_id)
+        if run is None:
+            raise LookupError(f"run not found: {run_id}")
+        if run.status is RunStatus.COMPLETED:
+            raise ValueError(f"completed run cannot be reopened: {run_id}")
+        now = utcnow()
+        run.status = RunStatus.RUNNING
+        if run.started_at is None:
+            run.started_at = now
+        run.finished_at = None
+        run.error = None
+        self.session.flush()
+        return run
 
     def set_manifest(self, run_id: str, manifest: Mapping[str, Any]) -> Run:
         run = self.get(run_id)
