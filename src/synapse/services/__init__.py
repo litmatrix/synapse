@@ -3,6 +3,7 @@
 from synapse.services.dashboard import (
     DashboardService,
     RunDetail,
+    RunJobStatus,
     RunLaunchResult,
     RunListItem,
     RunRequest,
@@ -12,6 +13,7 @@ from synapse.services.dashboard import (
 __all__ = [
     "DashboardService",
     "RunDetail",
+    "RunJobStatus",
     "RunLaunchResult",
     "RunListItem",
     "RunRequest",

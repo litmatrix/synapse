@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -156,9 +156,15 @@ class _DashboardPubTator:
 
 
 class _DashboardCompletion:
-    def __init__(self, *, fail_keyword: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail_keyword: str | None = None,
+        before_call: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
         self.calls: list[dict[str, object]] = []
         self.fail_keyword = fail_keyword
+        self.before_call = before_call
 
     @staticmethod
     def _content(messages: list[dict[str, object]]) -> str:
@@ -195,6 +201,8 @@ class _DashboardCompletion:
         )
 
         self.calls.append(kwargs)
+        if self.before_call is not None:
+            self.before_call(kwargs)
         response_format = kwargs.get("response_format")
         content = self._content(kwargs.get("messages", []))  # type: ignore[arg-type]
         if not isinstance(response_format, type):
@@ -364,10 +372,18 @@ class _DashboardBundle:
 class PipelineFakes:
     """Deterministic fake pipeline clients and call trackers for dashboard tests."""
 
-    def __init__(self, *, fail_keyword: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        fail_keyword: str | None = None,
+        before_completion_call: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
         from synapse.clients.llm import LLMClient
 
-        self.completion = _DashboardCompletion(fail_keyword=fail_keyword)
+        self.completion = _DashboardCompletion(
+            fail_keyword=fail_keyword,
+            before_call=before_completion_call,
+        )
         self.tracker = _DashboardTracker()
         completion = self.completion
         tracker = self.tracker
@@ -396,7 +412,14 @@ class PipelineFakes:
 
 @pytest.fixture
 def pipeline_fakes():
-    def build(*, fail_keyword: str | None = None) -> PipelineFakes:
-        return PipelineFakes(fail_keyword=fail_keyword)
+    def build(
+        *,
+        fail_keyword: str | None = None,
+        before_completion_call: Callable[[dict[str, object]], None] | None = None,
+    ) -> PipelineFakes:
+        return PipelineFakes(
+            fail_keyword=fail_keyword,
+            before_completion_call=before_completion_call,
+        )
 
     return build

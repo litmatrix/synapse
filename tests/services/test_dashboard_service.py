@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -190,6 +191,83 @@ def test_failed_pipeline_returns_structured_failure(
     assert service.get_latest_completed() is None
     with pytest.raises(ValueError):
         service.get_dossier_json(outcome.run_id)
+
+
+def test_background_job_cancellation_and_resume(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = False
+
+    def before_call(kwargs: dict[str, object]) -> None:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            entered.set()
+            assert release.wait(timeout=5)
+
+    fakes = pipeline_fakes(before_completion_call=before_call)
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1986)
+
+    job = service.start_run(request)
+    assert job.job_id
+    assert job.state in {"running", "completed"}
+    assert entered.wait(timeout=5)
+
+    cancelling = service.cancel_job(job.job_id)
+    assert cancelling is not None
+    assert cancelling.state == "running"
+    assert cancelling.cancel_requested is True
+    release.set()
+
+    final = service.wait_for_job(job.job_id, timeout=10)
+    assert final is not None
+    assert final.state == "cancelled"
+    assert final.cancel_requested is True
+    assert final.run_id is not None
+    assert final.detail is not None
+    assert final.detail.summary.status == "cancelled"
+    assert final.detail.stages["retrieval"] == "completed"
+    assert final.detail.stages["entity_extraction"] == "completed"
+    assert final.detail.stages["bridge_scoring"] == "completed"
+    assert final.detail.stages["synthesis"] == "cancelled"
+    assert final.detail.dossier is None
+    assert service.get_job("missing") is None
+
+    resumed_job = service.start_run(request)
+    resumed = service.wait_for_job(resumed_job.job_id, timeout=10)
+    assert resumed is not None
+    assert resumed.state == "completed"
+    assert resumed.run_id == final.run_id
+    assert resumed.detail is not None and resumed.detail.dossier is not None
+    assert resumed.detail.summary.status == "completed"
+
+
+def test_start_run_reuses_cached_completed_run(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1986)
+
+    first_job = service.start_run(request)
+    first = service.wait_for_job(first_job.job_id, timeout=10)
+    assert first is not None
+    assert first.state == "completed"
+    assert first.cached is False
+    calls = len(fakes.completion.calls)
+    builds = fakes.tracker.client_builds
+
+    second_job = service.start_run(request)
+    second = service.wait_for_job(second_job.job_id, timeout=10)
+    assert second is not None
+    assert second.state == "completed"
+    assert second.cached is True
+    assert second.run_id == first.run_id
+    assert len(fakes.completion.calls) == calls
+    assert fakes.tracker.client_builds == builds
 
 
 def test_invalid_request_and_corrupt_dossier_are_reported(

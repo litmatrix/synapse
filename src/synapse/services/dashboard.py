@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import threading
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings, ensure_runtime_dirs, get_settings
 from synapse.core.dossier import Dossier, render_dossier_markdown
 from synapse.core.queries import RetrievalConstraints
@@ -84,8 +88,60 @@ class RunLaunchResult(_StrictModel):
     success: bool
     run_id: str | None = None
     cached: bool = False
+    cancelled: bool = False
     error: str | None = None
     detail: RunDetail | None = None
+
+
+JobState = Literal["running", "completed", "failed", "cancelled"]
+
+
+class RunJobStatus(_StrictModel):
+    """Snapshot of a background dashboard pipeline job."""
+
+    job_id: str
+    state: JobState
+    cancel_requested: bool = False
+    run_id: str | None = None
+    cached: bool = False
+    error: str | None = None
+    detail: RunDetail | None = None
+
+
+@dataclass
+class _BackgroundJob:
+    job_id: str
+    token: CancellationToken
+    done: threading.Event = field(default_factory=threading.Event)
+    state: JobState = "running"
+    result: RunLaunchResult | None = None
+
+
+_JOBS: dict[str, _BackgroundJob] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def _job_status_locked(job: _BackgroundJob) -> RunJobStatus:
+    result = job.result
+    return RunJobStatus(
+        job_id=job.job_id,
+        state=job.state,
+        cancel_requested=job.token.is_cancelled,
+        run_id=result.run_id if result is not None else None,
+        cached=result.cached if result is not None else False,
+        error=result.error if result is not None else None,
+        detail=result.detail if result is not None else None,
+    )
+
+
+def _prune_terminal_jobs_locked() -> None:
+    if len(_JOBS) < 100:
+        return
+    terminal = [
+        job_id for job_id, job in _JOBS.items() if job.state != "running" and job.done.is_set()
+    ]
+    while len(_JOBS) >= 100 and terminal:
+        _JOBS.pop(terminal.pop(0), None)
 
 
 def _manifest_sections(manifest: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -259,29 +315,108 @@ class DashboardService:
             output_dir=self._settings.report_dir,
         )
 
-    def run_pipeline(self, request: RunRequest) -> RunLaunchResult:
+    def _safe_detail(self, run_id: str | None) -> RunDetail | None:
+        if run_id is None:
+            return None
+        with contextlib.suppress(LookupError):
+            return self.get_run(run_id)
+        return None
+
+    def _execute_config(
+        self,
+        config: RunConfig,
+        cancel_token: CancellationToken | None,
+    ) -> RunLaunchResult:
         try:
-            config = self._build_config(request)
-            result = self._get_runner().run(config)
-            detail = self.get_run(result.run_id)
+            result = self._get_runner().run(config, cancel_token=cancel_token)
             return RunLaunchResult(
                 success=True,
                 run_id=result.run_id,
                 cached=result.cached,
-                detail=detail,
+                detail=self.get_run(result.run_id),
+            )
+        except PipelineCancelledError as exc:
+            return RunLaunchResult(
+                success=False,
+                run_id=exc.run_id,
+                cancelled=True,
+                error=str(exc) or "cancelled by user",
+                detail=self._safe_detail(exc.run_id),
             )
         except PipelineError as exc:
-            failure_detail: RunDetail | None = None
-            with contextlib.suppress(LookupError):
-                failure_detail = self.get_run(exc.run_id)
             return RunLaunchResult(
                 success=False,
                 run_id=exc.run_id,
                 error=str(exc),
-                detail=failure_detail,
+                detail=self._safe_detail(exc.run_id),
             )
         except (LookupError, ValueError) as exc:
             return RunLaunchResult(success=False, error=str(exc))
+
+    def run_pipeline(self, request: RunRequest) -> RunLaunchResult:
+        try:
+            config = self._build_config(request)
+        except (LookupError, ValueError) as exc:
+            return RunLaunchResult(success=False, error=str(exc))
+        return self._execute_config(config, None)
+
+    def _run_job(self, job: _BackgroundJob, config: RunConfig) -> None:
+        outcome = self._execute_config(config, job.token)
+        if outcome.cancelled:
+            state: JobState = "cancelled"
+        elif outcome.success:
+            state = "completed"
+        else:
+            state = "failed"
+        with _JOBS_LOCK:
+            job.result = outcome
+            job.state = state
+            job.done.set()
+
+    def start_run(self, request: RunRequest) -> RunJobStatus:
+        try:
+            config = self._build_config(request)
+        except (LookupError, ValueError) as exc:
+            return RunJobStatus(job_id="", state="failed", error=str(exc))
+        job_id = str(uuid4())
+        job = _BackgroundJob(job_id=job_id, token=CancellationToken())
+        with _JOBS_LOCK:
+            _prune_terminal_jobs_locked()
+            _JOBS[job_id] = job
+        thread = threading.Thread(
+            target=self._run_job,
+            args=(job, config),
+            name=f"synapse-run-{job_id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        with _JOBS_LOCK:
+            return _job_status_locked(job)
+
+    def get_job(self, job_id: str) -> RunJobStatus | None:
+        with _JOBS_LOCK:
+            job = _JOBS.get(job_id)
+            if job is None:
+                return None
+            return _job_status_locked(job)
+
+    def cancel_job(self, job_id: str) -> RunJobStatus | None:
+        with _JOBS_LOCK:
+            job = _JOBS.get(job_id)
+            if job is None:
+                return None
+            if job.state == "running":
+                job.token.cancel()
+            return _job_status_locked(job)
+
+    def wait_for_job(self, job_id: str, timeout: float | None = None) -> RunJobStatus | None:
+        with _JOBS_LOCK:
+            job = _JOBS.get(job_id)
+        if job is None:
+            return None
+        job.done.wait(timeout)
+        with _JOBS_LOCK:
+            return _job_status_locked(job)
 
 
 def create_dashboard_service(settings: Settings | None = None) -> DashboardService:
