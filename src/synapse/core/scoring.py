@@ -1,0 +1,279 @@
+"""Deterministic confidence and novelty scoring rubrics for Stage 5."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from synapse.core.synthesis import ChainStep, CritiqueOutput
+from synapse.db.base import NoveltyStatus
+
+CONFIDENCE_RUBRIC_VERSION: Literal["confidence-rubric-v1"] = "confidence-rubric-v1"
+NOVELTY_RUBRIC_VERSION: Literal["novelty-rubric-v1"] = "novelty-rubric-v1"
+CONFIDENCE_WEIGHTS: dict[str, float] = {
+    "evidence_support": 0.30,
+    "chain_citation": 0.20,
+    "verification": 0.15,
+    "mechanistic_completeness": 0.15,
+    "critic_assessment": 0.20,
+}
+NOVELTY_WEIGHTS: dict[str, float] = {
+    "direct_absence": 0.50,
+    "citation_absence": 0.30,
+    "bridge_specificity": 0.20,
+}
+_CRITIC_BASE: dict[str, float] = {"accept": 1.0, "revise": 0.5, "reject": 0.0}
+_ISSUE_PENALTIES: dict[str, float] = {"high": 0.25, "medium": 0.10, "low": 0.02}
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ScoreComponent(_StrictModel):
+    name: str
+    value: float = Field(ge=0.0, le=1.0)
+    weight: float = Field(ge=0.0, le=1.0)
+    contribution: float
+    inputs: dict[str, Any]
+    explanation: str
+
+
+class ConfidenceBreakdown(_StrictModel):
+    score: float = Field(ge=0.0, le=100.0)
+    rubric_version: Literal["confidence-rubric-v1"] = "confidence-rubric-v1"
+    components: list[ScoreComponent]
+
+
+class NoveltyBreakdown(_StrictModel):
+    score: float = Field(ge=0.0, le=100.0)
+    status: NoveltyStatus
+    rubric_version: Literal["novelty-rubric-v1"] = "novelty-rubric-v1"
+    components: list[ScoreComponent]
+    thresholds: dict[str, float]
+
+
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+def _finalize(
+    raw_components: list[tuple[str, float, dict[str, Any], str]],
+    weights: dict[str, float],
+) -> tuple[list[ScoreComponent], float]:
+    components: list[ScoreComponent] = []
+    total = 0.0
+    for name, raw_value, inputs, explanation in raw_components:
+        value = _clamp01(raw_value)
+        weight = weights[name]
+        contribution = weight * value * 100.0
+        total += contribution
+        components.append(
+            ScoreComponent(
+                name=name,
+                value=value,
+                weight=weight,
+                contribution=contribution,
+                inputs=inputs,
+                explanation=explanation,
+            )
+        )
+    return components, round(min(100.0, max(0.0, total)), 1)
+
+
+def compute_confidence_score(
+    *,
+    paper_count_a: int,
+    paper_count_c: int,
+    chain: Sequence[ChainStep],
+    verification_passed: bool,
+    critic: CritiqueOutput,
+    verified_pmids: Collection[str] | None = None,
+) -> ConfidenceBreakdown:
+    """Compute the confidence-rubric-v1 breakdown from verified synthesis inputs."""
+    allowed_pmids: set[str] | None = set(verified_pmids) if verified_pmids is not None else None
+
+    def _allowed(pmid: str) -> bool:
+        return allowed_pmids is None or pmid in allowed_pmids
+
+    support_a = min(1.0, max(0, paper_count_a) / 3.0)
+    support_c = min(1.0, max(0, paper_count_c) / 3.0)
+    evidence_support = (support_a + support_c) / 2.0
+
+    cited_pmids = {pmid for step in chain for pmid in step.pmids if _allowed(pmid)}
+    citation_breadth = min(1.0, len(cited_pmids) / 4.0)
+    if chain:
+        steps_with_valid_pmid = sum(
+            1 for step in chain if any(_allowed(pmid) for pmid in step.pmids)
+        ) / len(chain)
+    else:
+        steps_with_valid_pmid = 0.0
+    chain_citation = 0.5 * citation_breadth + 0.5 * steps_with_valid_pmid
+
+    verification = 1.0 if verification_passed else 0.0
+
+    if chain:
+        roles = {step.role for step in chain}
+        role_coverage = 1.0 if {"A_to_B", "B_to_C"} <= roles else 0.0
+        direction_coverage = sum(1 for step in chain if step.direction != "unknown") / len(chain)
+        quote_coverage = sum(1 for step in chain if step.evidence_quotes) / len(chain)
+    else:
+        role_coverage = 0.0
+        direction_coverage = 0.0
+        quote_coverage = 0.0
+    mechanistic_completeness = 0.4 * role_coverage + 0.3 * direction_coverage + 0.3 * quote_coverage
+
+    base = _CRITIC_BASE.get(critic.verdict, 0.0)
+    issue_counts = {
+        "high": sum(1 for issue in critic.issues if issue.severity == "high"),
+        "medium": sum(1 for issue in critic.issues if issue.severity == "medium"),
+        "low": sum(1 for issue in critic.issues if issue.severity == "low"),
+    }
+    penalty = sum(count * _ISSUE_PENALTIES[severity] for severity, count in issue_counts.items())
+    critic_assessment = max(0.0, base - penalty)
+
+    raw_components: list[tuple[str, float, dict[str, Any], str]] = [
+        (
+            "evidence_support",
+            evidence_support,
+            {
+                "paper_count_a": paper_count_a,
+                "paper_count_c": paper_count_c,
+                "support_a": support_a,
+                "support_c": support_c,
+            },
+            "Mean of min(1, a/3) and min(1, c/3) for the primary bridge.",
+        ),
+        (
+            "chain_citation",
+            chain_citation,
+            {
+                "distinct_verified_pmids": len(cited_pmids),
+                "steps_with_valid_pmid": steps_with_valid_pmid,
+                "step_count": len(chain),
+            },
+            "Half citation breadth (distinct PMIDs/4) plus half valid-step coverage.",
+        ),
+        (
+            "verification",
+            verification,
+            {"verification_passed": verification_passed},
+            "Binary credit for passed synthesis and critic citation verification.",
+        ),
+        (
+            "mechanistic_completeness",
+            mechanistic_completeness,
+            {
+                "role_coverage": role_coverage,
+                "direction_coverage": direction_coverage,
+                "quote_coverage": quote_coverage,
+            },
+            "Role, explicit-direction, and evidence-quote coverage across chain steps.",
+        ),
+        (
+            "critic_assessment",
+            critic_assessment,
+            {
+                "verdict": critic.verdict,
+                "critic_reported_confidence": critic.confidence,
+                "issue_counts": issue_counts,
+                "penalty": penalty,
+            },
+            "Critic verdict base minus severity-weighted issue penalties.",
+        ),
+    ]
+    components, score = _finalize(raw_components, CONFIDENCE_WEIGHTS)
+    return ConfidenceBreakdown(
+        score=score,
+        rubric_version=CONFIDENCE_RUBRIC_VERSION,
+        components=components,
+    )
+
+
+def compute_novelty_score(
+    *,
+    direct_cooccurrence_count: int,
+    direct_ratio: float,
+    overlap_count: int,
+    max_direct_overlap_ratio: float,
+    citation_cross_link_count: int,
+    citation_checked_count: int,
+    citation_error: str | None,
+    specificity_penalty: float,
+    novel_threshold: float = 70.0,
+    semi_novel_threshold: float = 40.0,
+) -> NoveltyBreakdown:
+    """Compute the novelty-rubric-v1 breakdown and status from Stage 1/3 evidence."""
+    if direct_cooccurrence_count == 0:
+        direct_absence = 1.0 if overlap_count == 0 else 0.75
+    elif max_direct_overlap_ratio > 0 and direct_ratio <= max_direct_overlap_ratio:
+        direct_absence = max(0.0, 0.5 * (1.0 - direct_ratio / max_direct_overlap_ratio))
+    else:
+        direct_absence = 0.0
+
+    if citation_error is not None:
+        citation_absence = 0.0
+    elif citation_cross_link_count == 0:
+        citation_absence = 1.0
+    else:
+        citation_absence = max(
+            0.0,
+            1.0 - min(1.0, citation_cross_link_count / max(1, citation_checked_count)),
+        )
+    bridge_specificity = _clamp01(specificity_penalty)
+
+    raw_components: list[tuple[str, float, dict[str, Any], str]] = [
+        (
+            "direct_absence",
+            direct_absence,
+            {
+                "direct_cooccurrence_count": direct_cooccurrence_count,
+                "direct_ratio": direct_ratio,
+                "overlap_count": overlap_count,
+                "max_direct_overlap_ratio": max_direct_overlap_ratio,
+            },
+            "Absence of direct A-C co-mentions; partial credit only within tolerance.",
+        ),
+        (
+            "citation_absence",
+            citation_absence,
+            {
+                "citation_cross_link_count": citation_cross_link_count,
+                "citation_checked_count": citation_checked_count,
+                "citation_error": citation_error,
+            },
+            "Absence of observed A-C citation links (zero when citation check failed).",
+        ),
+        (
+            "bridge_specificity",
+            bridge_specificity,
+            {"specificity_penalty": specificity_penalty},
+            "T5 specificity penalty for the primary bridge entity.",
+        ),
+    ]
+    components, score = _finalize(raw_components, NOVELTY_WEIGHTS)
+
+    if (
+        score >= novel_threshold
+        and direct_cooccurrence_count == 0
+        and citation_cross_link_count == 0
+        and citation_error is None
+    ):
+        status = NoveltyStatus.NOVEL
+    elif score >= semi_novel_threshold:
+        status = NoveltyStatus.SEMI_NOVEL
+    else:
+        status = NoveltyStatus.KNOWN
+
+    return NoveltyBreakdown(
+        score=score,
+        status=status,
+        rubric_version=NOVELTY_RUBRIC_VERSION,
+        components=components,
+        thresholds={
+            "novel": novel_threshold,
+            "semi_novel": semi_novel_threshold,
+        },
+    )
