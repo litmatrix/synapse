@@ -18,6 +18,7 @@ from synapse.clients.base import (
 )
 from synapse.db.models import HttpCache
 from synapse.db.repositories import HttpCacheRepository
+from synapse.db.repositories.cache import ScopedHttpCache
 
 BASE_URL = "https://api.test"
 
@@ -209,3 +210,38 @@ def test_parse_retry_after() -> None:
     assert parse_retry_after(None) is None
     assert parse_retry_after("Thu, 01 Jan 2026 00:00:10 GMT", now=lambda: now) == 10.0
     assert parse_retry_after("Thu, 01 Jan 2025 00:00:00 GMT", now=lambda: now) == 0.0
+
+
+def test_scoped_http_cache_commits_each_operation_without_lock(
+    llm_engine: Any,
+) -> None:
+    from sqlalchemy.engine import Engine
+
+    from synapse.db.engine import session_scope
+    from synapse.db.repositories import RunRepository
+
+    assert isinstance(llm_engine, Engine)
+    scoped = ScopedHttpCache(llm_engine)
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.get(f"{BASE_URL}/scoped").mock(
+            return_value=httpx.Response(200, content=b'{"ok": true}')
+        )
+        http = CachedHttpClient(source="test", base_url=BASE_URL, cache=scoped)
+        first = http.get("/scoped", params={"q": "fish"})
+        assert first.from_cache is False
+        assert route.call_count == 1
+
+        # The response is already committed and visible to a fresh session.
+        with session_scope(llm_engine) as session:
+            assert session.scalar(select(func.count()).select_from(HttpCache)) == 1
+            # A stage-style write in another transaction must not hit a cache lock.
+            run = RunRepository(session).create_run("fish oil", "raynaud")
+            assert run.id
+
+        second_http = CachedHttpClient(
+            source="test", base_url=BASE_URL, cache=ScopedHttpCache(llm_engine)
+        )
+        second = second_http.get("/scoped", params={"q": "fish"})
+        assert second.from_cache is True
+        assert second.content == first.content
+        assert route.call_count == 1
