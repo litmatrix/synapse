@@ -15,6 +15,28 @@ cited, testable mechanistic hypothesis.
 > report harness is available through `synapse eval`, and a thin Streamlit
 > dashboard displays stored runs, dossiers, bridges, and provenance.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    User["CLI · Dashboard"] --> Runner["Pipeline runner<br/>cache · resume · cancel"]
+    Config["Settings + Run config"] --> Runner
+
+    subgraph Pipeline["5-stage pipeline"]
+        direction LR
+        S1["Retrieve"] --> S2["Extract"] --> S3["Score bridges"] --> S4["Synthesize"] --> S5["Dossier"]
+    end
+
+    Runner --> Pipeline
+    Pipeline --> Sources["Literature APIs<br/>PubMed · PubTator3 · Europe PMC"]
+    Pipeline --> LLM["LLM provider<br/>via LiteLLM"]
+    Pipeline --> DB[("Database")]
+    Pipeline --> Files["Dossier files<br/>JSON · Markdown"]
+```
+
+See [docs/architecture.md](docs/architecture.md) for the detailed architecture
+diagram and stage-by-stage walkthrough.
+
 ## Requirements
 
 - Python 3.11 (managed by [`uv`](https://docs.astral.sh/uv/))
@@ -329,6 +351,7 @@ same model for the critic pass.
 ## Project Layout
 
 ```text
+docs/architecture.md   # detailed architecture diagram and run walkthrough
 docs/spikes/           # written data-source spike findings
 docs/validation/       # precision spot-check reports
 migrations/            # Alembic migration environment and revisions

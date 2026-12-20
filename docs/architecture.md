@@ -1,0 +1,180 @@
+# Synapse Architecture
+
+Synapse takes a literature-based discovery query `(entity A, entity C)` and runs
+a five-stage pipeline: retrieve A and C literatures separately, extract
+entities, rank bridging mediators B, synthesize a cited A → B → C hypothesis
+with an independent critic, and generate a scored validation dossier.
+
+## Detailed architecture
+
+```mermaid
+flowchart TB
+    subgraph Interfaces["Interfaces"]
+        CLI["synapse CLI<br/>config · run · eval"]
+        UI["Streamlit dashboard<br/>app/dashboard.py"]
+        EVAL["EvaluationRunner<br/>synapse eval"]
+    end
+
+    subgraph Config["Configuration"]
+        ENV[".env + environment<br/>SYNAPSE_* settings"]
+        RC["RunConfig<br/>scientific inputs + budgets<br/>config fingerprint"]
+    end
+
+    subgraph AppLayer["Application layer"]
+        SVC["DashboardService<br/>reads · validation<br/>background jobs · cancellation"]
+        RUN["PipelineRunner<br/>cache · resume<br/>stage orchestration"]
+    end
+
+    subgraph Clients["Source clients"]
+        HTTP["PubMed · PubTator3 · Europe PMC<br/>rate limits · retries · HTTP cache"]
+        LLMC["LLMClient / LiteLLM<br/>structured outputs · budgets<br/>retries · call logs"]
+    end
+
+    subgraph Stages["Five-stage pipeline"]
+        S1["1 Retrieval<br/>A/C corpora · exclusions<br/>disjointness · citations"]
+        S2["2 Entity extraction<br/>entities · aliases · mentions<br/>co-occurrence"]
+        S3["3 Bridge scoring<br/>frequency · PMI · centrality<br/>specificity · top-K"]
+        S4["4 Grounded synthesis<br/>verified causal chain<br/>+ critic"]
+        S5["5 Dossier<br/>scores · protocol<br/>citations · provenance"]
+    end
+
+    subgraph Storage["Persistence"]
+        DB[("SQLite / PostgreSQL<br/>papers · entities · mentions · cooccurrence<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
+        ART["Report artifacts<br/>SYNAPSE_REPORT_DIR/run_id/<br/>dossier.json · dossier.md"]
+        REPORT["Evaluation report<br/>evaluation_report.json/.md"]
+    end
+
+    subgraph External["External services"]
+        PUBMED["PubMed E-utilities"]
+        PUBT["PubTator3"]
+        EPMC["Europe PMC"]
+        LLMP["LiteLLM provider<br/>OpenAI · Gemini · OpenCode Go · ..."]
+    end
+
+    ENV --> CLI
+    ENV --> UI
+    ENV --> EVAL
+    UI --> SVC
+    SVC -->|read runs and dossiers| DB
+    SVC -->|start / cancel job| RUN
+    RUN --> RC
+    CLI --> RUN
+    EVAL --> RUN
+    EVAL --> REPORT
+
+    RUN --> S1
+    S1 --> S2
+    S2 --> S3
+    S3 --> S4
+    S4 --> S5
+
+    S1 --> HTTP
+    S2 --> HTTP
+    S4 --> LLMC
+    S5 --> LLMC
+    HTTP <-->|cache responses| DB
+    HTTP --> PUBMED
+    HTTP --> PUBT
+    HTTP --> EPMC
+    LLMC --> LLMP
+    LLMC -->|call provenance| DB
+
+    S1 -->|manifest · papers| DB
+    S2 -->|manifest · entities/mentions| DB
+    S3 -->|manifest · bridges| DB
+    S4 -->|hypothesis| DB
+    S5 -->|final dossier| DB
+    RUN -->|run + stage status| DB
+    S5 --> ART
+```
+
+## How a run works
+
+### 1. Configuration and run identity
+
+Settings come from `SYNAPSE_*` environment variables and `.env`. A `RunConfig`
+captures entities, retrieval limits, bridge/synthesis/dossier constraints,
+model names, and output directory. `RunConfig.fingerprint()` hashes the
+scientific inputs, model/critic model, pipeline version, and prompt/rubric
+versions; budgets and output path are excluded.
+
+`PipelineRunner` looks for an existing run with the same config hash:
+
+- **Completed and valid** → reuse the cached run, rewrite dossier artifacts,
+  and skip all external calls.
+- **Failed, cancelled, or incomplete** → resume from the first incomplete
+  stage.
+- **`--force`** → create a new run.
+
+Stage state, attempts, errors, timestamps, manifests, and run status are
+persisted in the database.
+
+### 2. Clients
+
+PubMed, PubTator3, and Europe PMC clients use shared HTTP caching, rate
+limiting, retries, and backoff. `LLMClient` wraps LiteLLM for structured
+Pydantic outputs, retries, call/token/cost budgets, cancellation checks, and
+`llm_calls` provenance. Configuration can point at OpenAI, Gemini, OpenCode Go,
+or another LiteLLM-compatible provider.
+
+### 3. Stage 1 — Retrieval
+
+Queries PubMed for A-side and C-side papers plus a direct A∩C query. Applies
+publication-year cutoffs, deterministic caps, and records truncation flags.
+Direct A/C co-mention papers are excluded from both corpora. Metadata and
+abstracts are fetched, bounded cross-citations are checked via Europe PMC, and
+overlap/disjointness metrics are computed. Normalized papers, run membership,
+corpus scope key/hash, and the retrieval manifest are persisted.
+
+### 4. Stage 2 — Entity Extraction
+
+PubTator3 annotates included papers. Stage 2 filters entity types and malformed
+identifiers, upserts entities, aliases, and mentions, and rebuilds scope-keyed
+co-occurrence.
+
+### 5. Stage 3 — Bridge Scoring
+
+Builds A/C topic and paper-entity graphs. Candidate bridge entities are scored
+using frequency, background-aware PMI, specificity penalty, and graph
+centrality. Candidates are filtered and ranked deterministically; top-K bridges
+are stored in `run_bridges` with supporting PMIDs, and novelty flags are derived
+from Stage 1 disjointness.
+
+### 6. Stage 4 — Grounded Synthesis
+
+Selects supporting evidence per side for the top bridge and asks the LLM for a
+typed hypothesis, causal chain, mechanisms, PMIDs, confidence, and quotes.
+Programmatic verification checks structure, corpus/side membership, bridge
+mentions, and quote grounding, with a repair loop when needed. An independent
+critic pass runs afterward and its references are verified. The hypothesis and
+synthesis/critic/verification provenance are persisted.
+
+### 7. Stage 5 — Scoring, Protocol, and Dossier
+
+Computes deterministic confidence and novelty scores with component breakdowns.
+Generates a typed experimental protocol via the LLM and verifies linked chain
+steps, readouts, and PMIDs. Builds a citation traceability table mapping every
+emitted PMID to where it was used and creates a validated `dossier-v1`
+containing hypothesis, bridge network, scores, protocol, citations, provenance,
+and warnings. Writes `dossier.json` and `dossier.md` under
+`SYNAPSE_REPORT_DIR/<run_id>/`, then updates the hypothesis row in place with
+final scores, novelty status, protocol, and dossier.
+
+### 8. Dashboard and cancellation
+
+`app/dashboard.py` imports only Streamlit and `synapse.services`.
+`DashboardService` owns all database reads, dossier validation, config
+construction, and pipeline launching. Viewing existing dossiers requires no
+API keys or network.
+
+New runs execute as background jobs; the UI polls status and exposes a **Stop
+pipeline** action. Stop requests cooperative cancellation at the next safe
+checkpoint; the run becomes `cancelled` and completed stages are preserved for
+resume.
+
+### 9. Evaluation
+
+`synapse eval` runs golden Swanson cases through `PipelineRunner`, collects
+metrics such as recovery@k, concept recall, citation validity, novelty false
+positives, and cost, then writes `evaluation_report.json` and
+`evaluation_report.md`.
