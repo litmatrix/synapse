@@ -21,6 +21,8 @@ class LLMSettings(BaseModel):
 
     model: str = "gpt-4o-mini"
     critic_model: str | None = None
+    api_key: SecretStr | None = None
+    api_base: str | None = None
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_calls: int = Field(default=50, ge=1)
     max_tokens: int = Field(default=200_000, ge=1)

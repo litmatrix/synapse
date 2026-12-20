@@ -293,15 +293,20 @@ class LLMClient:
             response_model_name = model
 
             try:
-                response = self._completion_fn(
-                    model=model,
-                    messages=messages,
-                    temperature=self._settings.temperature,
-                    max_tokens=output_limit,
-                    timeout=self._settings.timeout_seconds,
-                    response_format=response_format,
-                    num_retries=0,
-                )
+                completion_kwargs: dict[str, Any] = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": self._settings.temperature,
+                    "max_tokens": output_limit,
+                    "timeout": self._settings.timeout_seconds,
+                    "response_format": response_format,
+                    "num_retries": 0,
+                }
+                if self._settings.api_key is not None:
+                    completion_kwargs["api_key"] = self._settings.api_key.get_secret_value()
+                if self._settings.api_base:
+                    completion_kwargs["api_base"] = self._settings.api_base
+                response = self._completion_fn(**completion_kwargs)
                 latency_ms = int(round((time.perf_counter() - started) * 1000))
                 response_model_name = str(_get(response, "model") or model)
                 provider = _extract_provider(response, response_model_name)

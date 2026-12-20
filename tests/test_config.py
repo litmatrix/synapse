@@ -48,10 +48,12 @@ def test_unknown_setting_rejected() -> None:
 
 def test_secrets_are_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SYNAPSE_PUBMED__API_KEY", "super-secret")
+    monkeypatch.setenv("SYNAPSE_LLM__API_KEY", "llm-secret")
 
     dumped = json.dumps(Settings(_env_file=None).model_dump(mode="json"))
 
     assert "super-secret" not in dumped
+    assert "llm-secret" not in dumped
     assert "**********" in dumped
 
 
@@ -81,6 +83,8 @@ def test_http_and_europepmc_defaults() -> None:
     assert settings.llm.backoff_base_seconds == 1.0
     assert settings.llm.max_output_tokens == 1500
     assert settings.llm.critic_model is None
+    assert settings.llm.api_key is None
+    assert settings.llm.api_base is None
     assert settings.llm.max_cost_usd is None
     assert settings.llm.structured_output_mode == "auto"
     assert settings.europepmc.base_url == "https://www.ebi.ac.uk/europepmc/webservices/rest"
@@ -104,6 +108,8 @@ def test_pubmed_effective_rate() -> None:
 
 def test_llm_settings_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SYNAPSE_LLM__CRITIC_MODEL", "claude-critic")
+    monkeypatch.setenv("SYNAPSE_LLM__API_KEY", "provider-secret")
+    monkeypatch.setenv("SYNAPSE_LLM__API_BASE", "https://llm.example.test/v1")
     monkeypatch.setenv("SYNAPSE_LLM__STRUCTURED_OUTPUT_MODE", "json_object")
     monkeypatch.setenv("SYNAPSE_LLM__MAX_RETRIES", "0")
     monkeypatch.setenv("SYNAPSE_LLM__MAX_COST_USD", "0.5")
@@ -111,6 +117,9 @@ def test_llm_settings_override(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(_env_file=None)
 
     assert settings.llm.critic_model == "claude-critic"
+    assert settings.llm.api_key is not None
+    assert settings.llm.api_key.get_secret_value() == "provider-secret"
+    assert settings.llm.api_base == "https://llm.example.test/v1"
     assert settings.llm.structured_output_mode == "json_object"
     assert settings.llm.max_retries == 0
     assert settings.llm.max_cost_usd == 0.5
