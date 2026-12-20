@@ -140,3 +140,17 @@ def test_snapshot_and_effective_llm_settings() -> None:
 
     unchanged = RunConfig(entity_a_text="a", entity_c_text="c").effective_llm_settings(base)
     assert unchanged == base
+
+
+def test_fingerprint_survives_snapshot_roundtrip() -> None:
+    original = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        retrieval=RetrievalConstraints(before_year=1986),
+        llm={"model": "custom-model", "max_calls": 7},
+    )
+    snapshot = original.to_snapshot()
+    reloaded = RunConfig.model_validate(snapshot["config"])
+
+    assert reloaded.fingerprint() == original.fingerprint()
+    assert reloaded.fingerprint() == snapshot["config_hash"]
