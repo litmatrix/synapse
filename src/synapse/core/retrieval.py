@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import delete
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.europepmc import EuropePMCClient
 from synapse.clients.pubmed import PubMedClient
 from synapse.core.disjointness import (
@@ -77,11 +78,17 @@ class RetrievalStage:
         pubmed: PubMedClient,
         europepmc: EuropePMCClient | None = None,
         pipeline_version: str = "0.1.0",
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         self._engine = engine
         self._pubmed = pubmed
         self._europepmc = europepmc
         self._pipeline_version = pipeline_version
+        self._cancel_token = cancel_token
+
+    def _check_cancelled(self) -> None:
+        if self._cancel_token is not None:
+            self._cancel_token.raise_if_cancelled(stage="retrieval")
 
     def _create_running_run(
         self,
@@ -119,11 +126,13 @@ class RetrievalStage:
         limit: int,
     ) -> tuple[int, list[str], bool]:
         """Return total count, deterministically sorted PMIDs, and truncation flag."""
+        self._check_cancelled()
         if limit <= 0:
             total = self._pubmed.count(query, mindate=mindate, maxdate=maxdate)
             return total, [], total > 0
 
         first_size = min(SEARCH_PAGE_SIZE, limit)
+        self._check_cancelled()
         first = self._pubmed.search(
             query,
             mindate=mindate,
@@ -136,6 +145,7 @@ class RetrievalStage:
         target = min(total, limit)
         start = first_size
         while start < target and len(collected) < target:
+            self._check_cancelled()
             request_size = min(SEARCH_PAGE_SIZE, target - start)
             page = self._pubmed.search(
                 query,
@@ -235,6 +245,8 @@ class RetrievalStage:
                 maxdate=maxdate,
                 manage_status=True,
             )
+        except PipelineCancelledError:
+            raise
         except Exception as exc:
             self._mark_failed(run_id, str(exc))
             raise
@@ -292,24 +304,28 @@ class RetrievalStage:
         maxdate: str | None,
         manage_status: bool = True,
     ) -> RetrievalResult:
+        self._check_cancelled()
         total_a, raw_a, search_truncated_a = self._search_pmids(
             query_a,
             mindate=mindate,
             maxdate=maxdate,
             limit=constraints.max_search_ids,
         )
+        self._check_cancelled()
         total_c, raw_c, search_truncated_c = self._search_pmids(
             query_c,
             mindate=mindate,
             maxdate=maxdate,
             limit=constraints.max_search_ids,
         )
+        self._check_cancelled()
         direct_count, direct_pmids, direct_truncated = self._search_pmids(
             direct_query,
             mindate=mindate,
             maxdate=maxdate,
             limit=constraints.max_direct_ids,
         )
+        self._check_cancelled()
 
         overlap = overlap_metrics(raw_a, raw_c)
         excluded_ids = set(direct_pmids) | (set(raw_a) & set(raw_c))
@@ -321,7 +337,9 @@ class RetrievalStage:
         candidate_c = clean_c[: constraints.max_papers_per_side]
 
         fetch_pmids = list(dict.fromkeys([*candidate_a, *candidate_c, *direct_pmids]))
+        self._check_cancelled()
         articles = self._pubmed.fetch(fetch_pmids) if fetch_pmids else []
+        self._check_cancelled()
         articles_by_pmid = {article.pmid: article for article in articles}
         included_a = [pmid for pmid in candidate_a if pmid in articles_by_pmid]
         included_c = [pmid for pmid in candidate_c if pmid in articles_by_pmid]
@@ -336,12 +354,15 @@ class RetrievalStage:
             total_c=total_c,
             max_direct_overlap_ratio=constraints.max_direct_overlap_ratio,
         )
+        self._check_cancelled()
         citation = citation_metrics(
             self._europepmc,
             included_a,
             included_c,
             limit=constraints.citation_check_limit,
+            cancel_token=self._cancel_token,
         )
+        self._check_cancelled()
         corpus_hash = self._corpus_hash(
             query_a=query_a,
             query_c=query_c,

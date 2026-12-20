@@ -12,8 +12,8 @@ cited, testable mechanistic hypothesis.
 > Status: early development. All five pipeline stages are implemented and
 > orchestrated through the `synapse run` CLI with resumable run state, cached
 > reruns, budget caps, and JSON/Markdown dossiers. A Swanson benchmark and
-> report harness is available through `synapse eval`; the dashboard is not yet
-> available.
+> report harness is available through `synapse eval`, and a thin Streamlit
+> dashboard displays stored runs, dossiers, bridges, and provenance.
 
 ## Requirements
 
@@ -68,6 +68,38 @@ run resumes from the first incomplete stage (budget caps can be raised on
 resume without changing the config fingerprint). Use `--verbose` for debug
 Rich logging.
 
+## Dashboard
+
+The Streamlit dashboard is a thin UI over `synapse.services`; it reads stored
+runs and validated dossiers directly from the database and renders no domain
+logic in the UI.
+
+```bash
+uv sync --extra ui        # install the Streamlit extra (also in the dev group)
+uv run streamlit run app/dashboard.py
+```
+
+The dashboard runs headless via `.streamlit/config.toml`: it does not launch or
+close a browser. Open the URL printed in the terminal (usually
+`http://localhost:8501`) manually in whichever browser you prefer, and stop the
+server with Ctrl+C in the shell.
+
+- Viewing existing dossiers requires no API keys or network access. Runs that
+  are incomplete, cancelled, or failed show their status, error, and per-stage
+  state.
+- The **Run New** tab accepts entities A and C, an optional publication-year
+  cutoff (the year field is always editable and is used only when the cutoff
+  box is checked), and advanced retrieval/LLM budget limits. Submitting a
+  configuration that already completed reuses the cached run without external
+  calls; a fresh run requires the configured source and LLM providers.
+- Runs execute in a background job while the UI updates. **Stop pipeline**
+  requests cooperative cancellation, stops at the next safe pipeline boundary,
+  marks the run `cancelled`, and preserves completed stages so running the same
+  query again resumes from the first incomplete stage.
+- **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
+  causal chain, experimental protocol, bridge network, citations, verification
+  reports, models/prompt/rubric versions, and JSON/Markdown dossier downloads.
+
 ## Evaluation & Swanson Benchmark
 
 `core`/`eval` provides golden cases for fish oil → Raynaud's (pre-1986),
@@ -99,7 +131,9 @@ uv run pytest
 
 Tests run offline by default. Tests marked `live` hit external APIs and are
 opt-in (`uv run pytest -m live`). The live smoke suite makes one small request
-per source and is excluded from the default run and CI.
+per source and is excluded from the default run and CI. Dashboard service and
+`streamlit.testing.v1.AppTest` tests run in the default suite using temporary
+SQLite databases and fake pipeline clients.
 
 ## Data Sources
 
@@ -249,10 +283,48 @@ Settings are loaded from environment variables and `.env` using the
 SYNAPSE_DB__URL=sqlite:///./data/synapse.db
 SYNAPSE_PUBMED__API_KEY=...
 SYNAPSE_LLM__MODEL=gpt-4o-mini
+SYNAPSE_LLM__API_KEY=...        # optional: keep the provider key in .env
 SYNAPSE_REPORT_DIR=./data/reports
 ```
 
 See `.env.example` for the full list.
+
+### LLM Providers
+
+Synapse calls models through LiteLLM, so provider selection is controlled by
+`SYNAPSE_LLM__MODEL` and the provider credential. You can either export the
+provider's standard environment variable or set `SYNAPSE_LLM__API_KEY` to pass
+an explicit key to LiteLLM (including when the key is stored in `.env`).
+`SYNAPSE_LLM__API_BASE` is optional for OpenAI-compatible endpoints.
+
+**Google Gemini** (Google AI Studio API key, not Vertex AI):
+
+```bash
+SYNAPSE_LLM__MODEL=gemini/gemini-3.1-flash-lite
+SYNAPSE_LLM__API_KEY=your-gemini-api-key
+# or: export GEMINI_API_KEY=your-gemini-api-key
+```
+
+Recommended Gemini default: `gemini/gemini-3.1-flash-lite`.
+Keep the `gemini/` prefix: LiteLLM treats an unprefixed Gemini model as Vertex
+AI, which requires GCP credentials. For Gemini 3+ models, Synapse omits
+`temperature` because Google/LiteLLM deprecate it; move sampling guidance into
+system instructions if needed.
+
+**OpenCode Go** (Go/Go Plus subscription API key from OpenCode Console):
+
+```bash
+SYNAPSE_LLM__MODEL=opencode_go/deepseek-v4.1-flash
+SYNAPSE_LLM__API_KEY=your-opencode-api-key
+# or: export OPENCODE_API_KEY=your-opencode-api-key
+```
+
+Use the `opencode_go/` prefix with model IDs from the OpenCode Go catalog, for
+example `opencode_go/deepseek-v4.1-flash` or `opencode_go/glm-5.3-flash`. A
+subscription login inside the OpenCode coding app does not authenticate
+LiteLLM; use an API key from the OpenCode Console. `OPENCODE_GO_API_KEY` is
+also supported by LiteLLM. Leave `SYNAPSE_LLM__CRITIC_MODEL` unset to reuse the
+same model for the critic pass.
 
 ## Project Layout
 
@@ -290,12 +362,15 @@ src/synapse/
 │   ├── clients.py     # orchestrated client bundle (scoped cache, budgeted LLM)
 │   ├── runner.py      # resumable/cached stage orchestration
 │   └── logging.py     # Rich logging setup
+├── services/
+│   ├── __init__.py
+│   └── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
     ├── models.py      # SQLAlchemy ORM models
     ├── migrations.py  # programmatic Alembic helpers
     └── repositories/  # paper, entity, mention, co-occurrence, run, cache repos
-tests/                 # offline unit and integration tests
-app/                   # Streamlit dashboard (later)
+tests/                 # offline unit, integration, and dashboard AppTest suites
+app/dashboard.py       # thin Streamlit dashboard over synapse.services
 ```

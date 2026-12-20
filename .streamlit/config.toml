@@ -1,0 +1,4 @@
+# Run the dashboard server without launching or managing a browser.
+# Open the URL printed in the terminal manually in your preferred browser.
+[server]
+headless = true

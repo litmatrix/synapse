@@ -13,10 +13,11 @@ from synapse.db.base import RunPaperSide, RunStatus, utcnow
 from synapse.db.models import Run, RunPaper
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
-    RunStatus.PENDING: frozenset({RunStatus.RUNNING, RunStatus.FAILED}),
-    RunStatus.RUNNING: frozenset({RunStatus.COMPLETED, RunStatus.FAILED}),
+    RunStatus.PENDING: frozenset({RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CANCELLED}),
+    RunStatus.RUNNING: frozenset({RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}),
     RunStatus.COMPLETED: frozenset(),
     RunStatus.FAILED: frozenset(),
+    RunStatus.CANCELLED: frozenset(),
 }
 
 
@@ -104,7 +105,7 @@ class RunRepository:
         run.status = status
         if status is RunStatus.RUNNING:
             run.started_at = now
-        elif status in {RunStatus.COMPLETED, RunStatus.FAILED}:
+        elif status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}:
             run.finished_at = now
         if error is not None:
             run.error = error

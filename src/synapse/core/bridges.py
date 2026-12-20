@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.core.extraction import DEFAULT_ALLOWED_ENTITY_TYPES
 from synapse.db.base import EntityType, RunPaperSide, utcnow
 from synapse.db.engine import session_scope
@@ -237,9 +238,20 @@ class _BridgeContext:
 class BridgeScoringStage:
     """Score A-B-C bridge candidates for a run and persist ranked results."""
 
-    def __init__(self, *, engine: Engine, pipeline_version: str = "0.1.0") -> None:
+    def __init__(
+        self,
+        *,
+        engine: Engine,
+        pipeline_version: str = "0.1.0",
+        cancel_token: CancellationToken | None = None,
+    ) -> None:
         self._engine = engine
         self._pipeline_version = pipeline_version
+        self._cancel_token = cancel_token
+
+    def _check_cancelled(self) -> None:
+        if self._cancel_token is not None:
+            self._cancel_token.raise_if_cancelled(stage="bridge_scoring")
 
     def _load_context(self, run_id: str) -> _BridgeContext:
         with session_scope(self._engine) as session:
@@ -320,7 +332,10 @@ class BridgeScoringStage:
         resolved = constraints or BridgeConstraints()
         context = self._load_context(run_id)
         try:
+            self._check_cancelled()
             return self._execute(run_id, context, resolved)
+        except PipelineCancelledError:
+            raise
         except Exception as exc:
             self._record_failure(run_id, str(exc))
             raise
@@ -331,6 +346,7 @@ class BridgeScoringStage:
         context: _BridgeContext,
         constraints: BridgeConstraints,
     ) -> BridgeResult:
+        self._check_cancelled()
         paper_ids = [*context.paper_ids_a, *context.paper_ids_c]
         with session_scope(self._engine) as session:
             papers_a_by_entity: dict[str, list[tuple[int, str]]] = {}

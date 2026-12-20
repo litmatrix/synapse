@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from litellm import exceptions as litellm_exceptions
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.base import parse_retry_after
 from synapse.config import LLMSettings
 from synapse.db.engine import session_scope
@@ -72,6 +74,16 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+_GEMINI_MAJOR_VERSION_RE = re.compile(r"^gemini-(\d+)(?:[.\-]|$)")
+
+
+def _omit_temperature_for_model(model: str) -> bool:
+    """Gemini 3+ deprecates temperature; leave sampling to provider defaults."""
+    model_id = model.rsplit("/", 1)[-1].strip().lower()
+    match = _GEMINI_MAJOR_VERSION_RE.match(model_id)
+    return match is not None and int(match.group(1)) >= 3
 
 
 def _extract_content(response: Any) -> tuple[str, Any]:
@@ -135,6 +147,7 @@ class LLMClient:
         supports_schema_fn: Callable[[str], bool] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         rng: Callable[[], float] = random.random,
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         self._settings = settings
         self._engine = engine
@@ -143,6 +156,11 @@ class LLMClient:
         self._supports_schema_fn = supports_schema_fn or litellm.supports_response_schema
         self._sleep = sleep
         self._rng = rng
+        self._cancel_token = cancel_token
+
+    def set_cancel_token(self, cancel_token: CancellationToken | None) -> None:
+        """Attach or clear the cancellation token for an orchestrated run."""
+        self._cancel_token = cancel_token
 
     @property
     def critic_model(self) -> str:
@@ -274,6 +292,8 @@ class LLMClient:
         attempt = 0
 
         while True:
+            if self._cancel_token is not None:
+                self._cancel_token.raise_if_cancelled(stage=stage)
             self._check_budget(run_id)
             started = time.perf_counter()
             response_content = ""
@@ -284,15 +304,21 @@ class LLMClient:
             response_model_name = model
 
             try:
-                response = self._completion_fn(
-                    model=model,
-                    messages=messages,
-                    temperature=self._settings.temperature,
-                    max_tokens=output_limit,
-                    timeout=self._settings.timeout_seconds,
-                    response_format=response_format,
-                    num_retries=0,
-                )
+                completion_kwargs: dict[str, Any] = {
+                    "model": model,
+                    "messages": messages,
+                    "max_tokens": output_limit,
+                    "timeout": self._settings.timeout_seconds,
+                    "response_format": response_format,
+                    "num_retries": 0,
+                }
+                if not _omit_temperature_for_model(model):
+                    completion_kwargs["temperature"] = self._settings.temperature
+                if self._settings.api_key is not None:
+                    completion_kwargs["api_key"] = self._settings.api_key.get_secret_value()
+                if self._settings.api_base:
+                    completion_kwargs["api_base"] = self._settings.api_base
+                response = self._completion_fn(**completion_kwargs)
                 latency_ms = int(round((time.perf_counter() - started) * 1000))
                 response_model_name = str(_get(response, "model") or model)
                 provider = _extract_provider(response, response_model_name)
@@ -362,6 +388,8 @@ class LLMClient:
                 attempt += 1
                 continue
 
+            except PipelineCancelledError:
+                raise
             except LLMStructuredOutputError:
                 raise
             except Exception as exc:

@@ -1,0 +1,317 @@
+"""Tests for the Streamlit-free dashboard application service."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.engine import Engine
+
+from synapse.config import Settings
+from synapse.core.dossier import Dossier
+from synapse.db.engine import session_scope
+from synapse.db.repositories import HypothesisRepository
+from synapse.services import (
+    DashboardService,
+    RunRequest,
+    create_dashboard_service,
+)
+
+
+def _settings(tmp_path: Path, engine: Engine) -> Settings:
+    return Settings(
+        _env_file=None,
+        db={"url": str(engine.url)},  # type: ignore[arg-type]
+        report_dir=tmp_path / "reports",
+    )
+
+
+def _service(
+    tmp_path: Path,
+    engine: Engine,
+    fakes: Any,
+) -> DashboardService:
+    return DashboardService(
+        engine=engine,
+        settings=_settings(tmp_path, engine),
+        clients_factory=fakes.factory,
+    )
+
+
+def test_run_pipeline_completed_dossier_and_reads(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1986)
+
+    outcome = service.run_pipeline(request)
+
+    assert outcome.success is True
+    assert outcome.cached is False
+    assert outcome.run_id is not None
+    assert outcome.error is None
+    assert outcome.detail is not None
+    assert outcome.detail.dossier is not None
+    assert outcome.detail.dossier.hypothesis.statement
+    assert outcome.detail.stages == {
+        "retrieval": "completed",
+        "entity_extraction": "completed",
+        "bridge_scoring": "completed",
+        "synthesis": "completed",
+        "dossier": "completed",
+    }
+    assert fakes.tracker.client_builds == 1
+    assert len(fakes.completion.calls) == 3
+
+    build_count = fakes.tracker.client_builds
+    calls = len(fakes.completion.calls)
+    runs = service.list_runs()
+    assert len(runs) == 1
+    item = runs[0]
+    assert item.run_id == outcome.run_id
+    assert item.entity_a == "fish oil"
+    assert item.entity_c == "raynaud"
+    assert item.status == "completed"
+    assert item.has_dossier is True
+    assert item.error is None
+    assert item.confidence_score is not None
+    assert item.novelty_score is not None
+    assert item.novelty_status in {"novel", "semi_novel", "known"}
+
+    detail = service.get_run(outcome.run_id)
+    assert detail.dossier == outcome.detail.dossier
+    assert detail.dossier_error is None
+    assert detail.dossier_json_path is not None and Path(detail.dossier_json_path).is_file()
+    assert detail.dossier_markdown_path is not None
+    assert Path(detail.dossier_markdown_path).is_file()
+
+    latest = service.get_latest_completed()
+    assert latest is not None
+    assert latest.summary.run_id == outcome.run_id
+
+    json_text = service.get_dossier_json(outcome.run_id)
+    markdown_text = service.get_dossier_markdown(outcome.run_id)
+    assert json_text == Path(detail.dossier_json_path).read_text(encoding="utf-8")
+    assert markdown_text == Path(detail.dossier_markdown_path).read_text(encoding="utf-8")
+    assert json_text.startswith("{")
+    assert "# Synapse Hypothesis Dossier" in markdown_text
+    assert Dossier.model_validate_json(json_text) == detail.dossier
+
+    # Fall back to the stored dossier when materialized artifacts are missing.
+    Path(detail.dossier_json_path).unlink()
+    Path(detail.dossier_markdown_path).unlink()
+    fallback_json = service.get_dossier_json(outcome.run_id)
+    fallback_markdown = service.get_dossier_markdown(outcome.run_id)
+    assert Dossier.model_validate_json(fallback_json) == detail.dossier
+    assert fallback_markdown == markdown_text
+
+    assert fakes.tracker.client_builds == build_count
+    assert len(fakes.completion.calls) == calls
+
+
+def test_read_paths_never_build_clients(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    seeding = _service(tmp_path, engine, fakes)
+    outcome = seeding.run_pipeline(RunRequest(entity_a="fish oil", entity_c="raynaud"))
+    assert outcome.success and outcome.run_id is not None
+
+    def fail_factory(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("read path must not build pipeline clients")
+
+    read_service = DashboardService(
+        engine=engine,
+        settings=_settings(tmp_path, engine),
+        clients_factory=fail_factory,
+    )
+
+    assert len(read_service.list_runs()) == 1
+    detail = read_service.get_run(outcome.run_id)
+    assert detail.dossier is not None
+    assert read_service.get_latest_completed() is not None
+    assert read_service.get_dossier_json(outcome.run_id)
+    assert read_service.get_dossier_markdown(outcome.run_id)
+
+
+def test_cached_request_reuses_completed_run(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1986)
+
+    first = service.run_pipeline(request)
+    builds = fakes.tracker.client_builds
+    calls = len(fakes.completion.calls)
+    second = service.run_pipeline(request)
+
+    assert first.success is True
+    assert second.success is True
+    assert second.cached is True
+    assert second.run_id == first.run_id
+    assert second.detail is not None and second.detail.dossier is not None
+    assert fakes.tracker.client_builds == builds
+    assert len(fakes.completion.calls) == calls
+    assert len(service.list_runs()) == 1
+
+
+def test_failed_pipeline_returns_structured_failure(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes(fail_keyword="fish oil")
+    service = _service(tmp_path, engine, fakes)
+
+    outcome = service.run_pipeline(RunRequest(entity_a="fish oil", entity_c="raynaud"))
+
+    assert outcome.success is False
+    assert outcome.cached is False
+    assert outcome.run_id is not None
+    assert outcome.error is not None
+    assert "synthesis" in outcome.error
+    assert "provider down" in outcome.error
+    assert outcome.detail is not None
+    detail = outcome.detail
+    assert detail.summary.status == "failed"
+    assert detail.summary.has_dossier is False
+    assert detail.summary.error is not None
+    assert detail.stages["synthesis"] == "failed"
+    assert detail.dossier is None
+    assert detail.dossier_error is not None
+
+    listed = service.list_runs()
+    assert len(listed) == 1
+    assert listed[0].status == "failed"
+    assert listed[0].has_dossier is False
+    assert listed[0].error is not None
+    assert service.get_latest_completed() is None
+    with pytest.raises(ValueError):
+        service.get_dossier_json(outcome.run_id)
+
+
+def test_background_job_cancellation_and_resume(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = False
+
+    def before_call(kwargs: dict[str, object]) -> None:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            entered.set()
+            assert release.wait(timeout=5)
+
+    fakes = pipeline_fakes(before_completion_call=before_call)
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1986)
+
+    job = service.start_run(request)
+    assert job.job_id
+    assert job.state in {"running", "completed"}
+    assert entered.wait(timeout=5)
+
+    cancelling = service.cancel_job(job.job_id)
+    assert cancelling is not None
+    assert cancelling.state == "running"
+    assert cancelling.cancel_requested is True
+    release.set()
+
+    final = service.wait_for_job(job.job_id, timeout=10)
+    assert final is not None
+    assert final.state == "cancelled"
+    assert final.cancel_requested is True
+    assert final.run_id is not None
+    assert final.detail is not None
+    assert final.detail.summary.status == "cancelled"
+    assert final.detail.stages["retrieval"] == "completed"
+    assert final.detail.stages["entity_extraction"] == "completed"
+    assert final.detail.stages["bridge_scoring"] == "completed"
+    assert final.detail.stages["synthesis"] == "cancelled"
+    assert final.detail.dossier is None
+    assert service.get_job("missing") is None
+
+    resumed_job = service.start_run(request)
+    resumed = service.wait_for_job(resumed_job.job_id, timeout=10)
+    assert resumed is not None
+    assert resumed.state == "completed"
+    assert resumed.run_id == final.run_id
+    assert resumed.detail is not None and resumed.detail.dossier is not None
+    assert resumed.detail.summary.status == "completed"
+
+
+def test_start_run_reuses_cached_completed_run(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1986)
+
+    first_job = service.start_run(request)
+    first = service.wait_for_job(first_job.job_id, timeout=10)
+    assert first is not None
+    assert first.state == "completed"
+    assert first.cached is False
+    calls = len(fakes.completion.calls)
+    builds = fakes.tracker.client_builds
+
+    second_job = service.start_run(request)
+    second = service.wait_for_job(second_job.job_id, timeout=10)
+    assert second is not None
+    assert second.state == "completed"
+    assert second.cached is True
+    assert second.run_id == first.run_id
+    assert len(fakes.completion.calls) == calls
+    assert fakes.tracker.client_builds == builds
+
+
+def test_invalid_request_and_corrupt_dossier_are_reported(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    with pytest.raises(ValidationError):
+        RunRequest(entity_a="   ", entity_c="raynaud")
+    with pytest.raises(ValidationError):
+        RunRequest(entity_a="fish oil", entity_c="raynaud", max_llm_calls=0)
+
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+
+    invalid = service.run_pipeline(
+        RunRequest(entity_a="fish oil", entity_c="raynaud", before_year=1000)
+    )
+    assert invalid.success is False
+    assert invalid.run_id is None
+    assert invalid.error is not None
+    assert fakes.tracker.client_builds == 0
+
+    outcome = service.run_pipeline(RunRequest(entity_a="fish oil", entity_c="raynaud"))
+    assert outcome.success and outcome.run_id is not None
+    with session_scope(engine) as session:
+        hypothesis = HypothesisRepository(session).list_for_run(outcome.run_id)[-1]
+        hypothesis.dossier = {"schema_version": "dossier-v1", "broken": True}
+
+    detail = service.get_run(outcome.run_id)
+    assert detail.summary.has_dossier is True
+    assert detail.dossier is None
+    assert detail.dossier_error is not None
+    assert "could not be validated" in detail.dossier_error
+    with pytest.raises(ValueError):
+        service.get_dossier_markdown(outcome.run_id)
+
+    with pytest.raises(LookupError):
+        service.get_run("missing-run")
+
+
+def test_factory_creates_migrated_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYNAPSE_DB__URL", f"sqlite:///{tmp_path / 'factory.db'}")
+    monkeypatch.setenv("SYNAPSE_REPORT_DIR", str(tmp_path / "reports"))
+
+    service = create_dashboard_service(Settings(_env_file=None))
+
+    assert service.list_runs() == []
+    assert service.get_latest_completed() is None

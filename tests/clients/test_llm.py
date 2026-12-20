@@ -127,6 +127,8 @@ def test_complete_structured_success_and_logs_call(llm_engine: Engine) -> None:
     assert call_kwargs["timeout"] == pytest.approx(60.0)
     assert call_kwargs["response_format"] is _Answer
     assert call_kwargs["num_retries"] == 0
+    assert "api_key" not in call_kwargs
+    assert "api_base" not in call_kwargs
 
     with session_scope(llm_engine) as session:
         calls = LLMCallRepository(session).list_for_run(run_id)
@@ -144,6 +146,74 @@ def test_complete_structured_success_and_logs_call(llm_engine: Engine) -> None:
         assert call.cost_usd == pytest.approx(0.002)
         assert call.error is None
         assert call.latency_ms >= 0
+
+
+def test_provider_api_key_and_api_base_are_passed(llm_engine: Engine) -> None:
+    run_id = _create_run(llm_engine)
+    completion = _FakeCompletion([_fake_response('{"value": 4}')])
+    client = _llm(
+        llm_engine,
+        completion,
+        settings=LLMSettings(
+            model="gemini/gemini-3.1-flash-lite",
+            api_key="gemini-secret",
+            api_base="https://generativelanguage.googleapis.com",
+        ),
+    )
+
+    result = client.complete_structured(
+        response_model=_Answer,
+        messages=[{"role": "user", "content": "hello"}],
+        run_id=run_id,
+        stage="synthesis",
+        prompt_template_version="synthesis-v1",
+    )
+
+    assert result.output.value == 4
+    kwargs = completion.calls[0]
+    assert kwargs["model"] == "gemini/gemini-3.1-flash-lite"
+    assert kwargs["api_key"] == "gemini-secret"
+    assert kwargs["api_base"] == "https://generativelanguage.googleapis.com"
+    assert "temperature" not in kwargs
+
+
+def test_gemini_3_plus_models_omit_deprecated_temperature(llm_engine: Engine) -> None:
+    run_id = _create_run(llm_engine)
+    for model in ("gemini/gemini-3.1-flash-lite", "opencode_go/gemini-4-argon"):
+        completion = _FakeCompletion([_fake_response('{"value": 5}')])
+        client = _llm(llm_engine, completion, settings=LLMSettings(model=model))
+
+        result = client.complete_structured(
+            response_model=_Answer,
+            messages=[{"role": "user", "content": "hello"}],
+            run_id=run_id,
+            stage="synthesis",
+            prompt_template_version="synthesis-v1",
+        )
+
+        assert result.output.value == 5
+        assert completion.calls[0]["model"] == model
+        assert "temperature" not in completion.calls[0]
+
+
+def test_gemini_2_models_keep_configured_temperature(llm_engine: Engine) -> None:
+    run_id = _create_run(llm_engine)
+    completion = _FakeCompletion([_fake_response('{"value": 6}')])
+    client = _llm(
+        llm_engine,
+        completion,
+        settings=LLMSettings(model="gemini/gemini-2.5-flash"),
+    )
+
+    client.complete_structured(
+        response_model=_Answer,
+        messages=[{"role": "user", "content": "hello"}],
+        run_id=run_id,
+        stage="synthesis",
+        prompt_template_version="synthesis-v1",
+    )
+
+    assert completion.calls[0]["temperature"] == pytest.approx(0.2)
 
 
 def test_complete_structured_uses_override_and_parsed_object(llm_engine: Engine) -> None:

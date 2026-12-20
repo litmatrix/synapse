@@ -59,7 +59,7 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
     assert triggers >= EXPECTED_TRIGGERS
-    assert version == "0003"
+    assert version == "0004"
 
 
 def test_downgrade_and_reupgrade(db_url: str) -> None:

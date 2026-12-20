@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Engine
 
+from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.models import EntityMention
 from synapse.clients.pubtator3 import PubTator3Client
 from synapse.db.base import EntityType, MentionSource, PaperSource, RunPaperSide, utcnow
@@ -74,10 +75,16 @@ class EntityExtractionStage:
         engine: Engine,
         pubtator: PubTator3Client,
         pipeline_version: str = "0.1.0",
+        cancel_token: CancellationToken | None = None,
     ) -> None:
         self._engine = engine
         self._pubtator = pubtator
         self._pipeline_version = pipeline_version
+        self._cancel_token = cancel_token
+
+    def _check_cancelled(self) -> None:
+        if self._cancel_token is not None:
+            self._cancel_token.raise_if_cancelled(stage="entity_extraction")
 
     def _load_context(self, run_id: str) -> _RunExtractionContext:
         with session_scope(self._engine) as session:
@@ -142,12 +149,16 @@ class EntityExtractionStage:
         resolved = constraints or ExtractionConstraints()
         context = self._load_context(run_id)
         try:
+            self._check_cancelled()
             annotations = (
                 self._pubtator.fetch_annotations(context.requested_pmids)
                 if context.requested_pmids
                 else {}
             )
+            self._check_cancelled()
             return self._persist(run_id, context, annotations, resolved)
+        except PipelineCancelledError:
+            raise
         except Exception as exc:
             self._record_failure(run_id, str(exc))
             raise
@@ -159,6 +170,7 @@ class EntityExtractionStage:
         annotations: dict[str, list[EntityMention]],
         constraints: ExtractionConstraints,
     ) -> ExtractionResult:
+        self._check_cancelled()
         raw_mentions = 0
         kept: list[tuple[int, EntityMention]] = []
         skipped_by_type: Counter[str] = Counter()
