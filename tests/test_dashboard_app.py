@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +74,16 @@ def _dataframe_text(at: AppTest) -> str:
 
 def _info_text(at: AppTest) -> str:
     return "\n".join(element.value for element in at.info)
+
+
+def _run_until(at: AppTest, predicate: Any, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+        at.run()
+    assert predicate()
 
 
 def test_dashboard_renders_completed_dossier_from_db(
@@ -148,6 +160,10 @@ def test_dashboard_form_reuses_cached_completed_run(
     at.text_input(key="new_entity_c").input("raynaud")
     submit = next(button for button in at.button if button.label == "Run pipeline")
     submit.click().run()
+    _run_until(
+        at,
+        lambda: any(success.value == "Reused cached completed run." for success in at.success),
+    )
 
     assert not at.exception
     assert [success.value for success in at.success] == ["Reused cached completed run."]
@@ -174,6 +190,12 @@ def test_dashboard_runs_new_pipeline_from_form(
     at.text_input(key="new_entity_c").input("raynaud")
     submit = next(button for button in at.button if button.label == "Run pipeline")
     submit.click().run()
+    _run_until(
+        at,
+        lambda: any(
+            success.value == "Run completed and dossier generated." for success in at.success
+        ),
+    )
 
     assert not at.exception
     assert [success.value for success in at.success] == ["Run completed and dossier generated."]
@@ -183,6 +205,78 @@ def test_dashboard_runs_new_pipeline_from_form(
     assert at.selectbox[0].value
     assert "101/201 pathway through MESH:D013931 may be causal." in _markdown_text(at)
     assert "Paper 101" in _dataframe_text(at)
+
+
+def test_dashboard_year_cutoff_input_is_editable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_env(tmp_path, monkeypatch)
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    year = at.number_input(key="new_before_year")
+    assert year.value == 1986
+    assert year.disabled is False
+
+    at.checkbox(key="new_use_before_year").check().run()
+
+    assert not at.exception
+    year = at.number_input(key="new_before_year")
+    assert year.disabled is False
+    assert year.value == 1986
+
+
+def test_dashboard_can_stop_background_pipeline_gracefully(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    _configure_env(tmp_path, monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = False
+
+    def before_call(kwargs: dict[str, object]) -> None:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            entered.set()
+            assert release.wait(timeout=5)
+
+    fakes = pipeline_fakes(before_completion_call=before_call)
+    monkeypatch.setattr(runner_module, "build_pipeline_clients", fakes.factory)
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    at.text_input(key="new_entity_a").input("fish oil")
+    at.text_input(key="new_entity_c").input("raynaud")
+    submit = next(button for button in at.button if button.label == "Run pipeline")
+    submit.click().run()
+    try:
+        assert entered.wait(timeout=5)
+        _run_until(at, lambda: any(button.label == "Stop pipeline" for button in at.button))
+        assert "Pipeline is running in the background." in _info_text(at)
+
+        stop = next(button for button in at.button if button.label == "Stop pipeline")
+        stop.click().run()
+
+        assert not at.exception
+        assert "Stopping pipeline gracefully" in _info_text(at)
+    finally:
+        release.set()
+
+    _run_until(
+        at,
+        lambda: any("Run cancelled gracefully" in warning.value for warning in at.warning),
+    )
+
+    assert not at.exception
+    assert not at.error
+    assert any(button.label == "Run pipeline" for button in at.button)
+    selected_id = at.selectbox[0].value
+    assert "cancelled" in at.selectbox[0].format_func(selected_id).lower()
+    frames = _dataframe_text(at)
+    assert "synthesis" in frames
+    assert "cancelled" in frames
 
 
 def test_dashboard_shows_failed_run_status_without_crashing(

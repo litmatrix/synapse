@@ -28,7 +28,10 @@ def _render_run_header(detail: RunDetail) -> None:
     st.subheader(f"{summary.entity_a} → {summary.entity_c}")
     st.caption(f"Run `{summary.run_id}` · status `{summary.status}`")
     if summary.error:
-        st.error(summary.error)
+        if summary.status == "cancelled":
+            st.warning(summary.error)
+        else:
+            st.error(summary.error)
 
 
 def _render_dossier(detail: RunDetail) -> None:
@@ -411,7 +414,47 @@ def _run_label(item: RunListItem) -> str:
     return f"{item.entity_a} → {item.entity_c} · {item.status} · {item.run_id[:8]}{marker}"
 
 
+@st.fragment(run_every=1.0)
+def _render_active_job(service: DashboardService, job_id: str) -> None:
+    job = service.get_job(job_id)
+    if job is None:
+        st.session_state.pop("active_job_id", None)
+        st.warning("The running pipeline job is no longer tracked.")
+        return
+    if job.state == "running":
+        if job.cancel_requested:
+            st.info("Stopping pipeline gracefully after the current operation...")
+            st.button("Stopping...", disabled=True, key="stop_pipeline_pending")
+        else:
+            st.info("Pipeline is running in the background.")
+            if st.button("Stop pipeline", key="stop_pipeline_button"):
+                service.cancel_job(job_id)
+                st.rerun()
+        return
+
+    st.session_state.pop("active_job_id", None)
+    if job.run_id is not None:
+        st.session_state["pending_run_id"] = job.run_id
+    if job.state == "completed":
+        st.session_state["flash_message"] = (
+            "Reused cached completed run." if job.cached else "Run completed and dossier generated."
+        )
+    elif job.state == "cancelled":
+        st.session_state["flash_warning"] = (
+            "Run cancelled gracefully. Completed stages were saved and will be reused "
+            "if you run the same query again."
+        )
+    else:
+        st.session_state["flash_error"] = job.error or "Run failed."
+    st.rerun()
+
+
 def _render_run_form(service: DashboardService) -> None:
+    active_job_id = st.session_state.get("active_job_id")
+    if active_job_id:
+        st.subheader("Run in progress")
+        _render_active_job(service, active_job_id)
+        return
     st.subheader("Run a new discovery")
     with st.form("new_run_form"):
         entity_a = st.text_input("Entity A (intervention)", key="new_entity_a")
@@ -419,13 +462,13 @@ def _render_run_form(service: DashboardService) -> None:
         use_before_year = st.checkbox(
             "Apply publication year cutoff", value=False, key="new_use_before_year"
         )
+        st.caption("The before-year value is used only when this box is checked.")
         before_year = st.number_input(
             "Before year (exclusive)",
             min_value=1800,
             max_value=2200,
             value=1986,
             step=1,
-            disabled=not use_before_year,
             key="new_before_year",
         )
         with st.expander("Advanced limits"):
@@ -471,20 +514,12 @@ def _render_run_form(service: DashboardService) -> None:
         st.error(str(exc))
         return
 
-    with st.spinner("Running pipeline..."):
-        outcome = service.run_pipeline(request)
-    if outcome.success and outcome.run_id is not None:
-        st.session_state["pending_run_id"] = outcome.run_id
-        st.session_state["flash_message"] = (
-            "Reused cached completed run."
-            if outcome.cached
-            else "Run completed and dossier generated."
-        )
+    job = service.start_run(request)
+    if job.job_id:
+        st.session_state["active_job_id"] = job.job_id
         st.rerun()
         return
-    st.error(outcome.error or "Run failed.")
-    if outcome.run_id is not None:
-        st.info(f"Run ID: {outcome.run_id}")
+    st.error(job.error or "Run failed.")
 
 
 st.title("Synapse")
@@ -499,6 +534,12 @@ except Exception as exc:
 flash_message = st.session_state.pop("flash_message", None)
 if flash_message:
     st.success(flash_message)
+flash_warning = st.session_state.pop("flash_warning", None)
+if flash_warning:
+    st.warning(flash_warning)
+flash_error = st.session_state.pop("flash_error", None)
+if flash_error:
+    st.error(flash_error)
 
 st.sidebar.header("Runs")
 if st.sidebar.button("Refresh runs", key="refresh_runs"):
