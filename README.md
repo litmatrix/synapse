@@ -79,6 +79,11 @@ uv sync --extra ui        # install the Streamlit extra (also in the dev group)
 uv run streamlit run app/dashboard.py
 ```
 
+The dashboard runs headless via `.streamlit/config.toml`: it does not launch or
+close a browser. Open the URL printed in the terminal (usually
+`http://localhost:8501`) manually in whichever browser you prefer, and stop the
+server with Ctrl+C in the shell.
+
 - Viewing existing dossiers requires no API keys or network access. Runs that
   are incomplete, cancelled, or failed show their status, error, and per-stage
   state.
