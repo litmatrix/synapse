@@ -42,6 +42,7 @@ from synapse.core.synthesis import (
     EvidenceQuote,
     SynthesisOutput,
     VerificationContext,
+    VerificationError,
     VerificationReport,
 )
 from synapse.db.base import (
@@ -64,6 +65,7 @@ from synapse.db.repositories import (
     PaperRepository,
     RunRepository,
 )
+from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 
 BRIDGE = "MESH:B1"
 
@@ -629,6 +631,89 @@ def test_build_warnings_includes_retrieval_and_unchecked_direct_evidence() -> No
         "seed_unresolved:A:doi:10.1000/missing",
         "seed_outside_date_bounds:C:201",
     ]
+
+
+def test_dossier_stage_uses_custom_domain_validation_and_scoring(
+    engine: Engine, tmp_path: Any
+) -> None:
+    run_id, _ = _seed_dossier_run(engine)
+    template = BIOMEDICAL_PROFILE.validation.model_copy(
+        update={
+            "id": "custom-protocol",
+            "version": "custom-protocol-v2",
+            "system_prompt": "Custom protocol system instructions.",
+            "task_instructions": "Custom protocol task instructions.",
+            "repair_instructions": "Custom repair instructions.",
+        }
+    )
+    scoring = BIOMEDICAL_PROFILE.scoring.model_copy(
+        update={
+            "confidence_rubric_version": "custom-confidence-v2",
+            "novelty_rubric_version": "custom-novelty-v2",
+            "confidence_weights": {
+                "evidence_support": 0.10,
+                "chain_citation": 0.10,
+                "verification": 0.10,
+                "mechanistic_completeness": 0.10,
+                "critic_assessment": 0.60,
+            },
+            "novelty_weights": {
+                "direct_absence": 0.20,
+                "citation_absence": 0.20,
+                "bridge_specificity": 0.60,
+            },
+            "bridge_scoring_version": "custom-bridge-score-v2",
+        }
+    )
+    profile = BIOMEDICAL_PROFILE.model_copy(
+        update={
+            "name": "custom-domain",
+            "version": "2",
+            "concepts": BIOMEDICAL_PROFILE.concepts.model_copy(
+                update={"id": "custom-concepts", "version": "2"}
+            ),
+            "claims": BIOMEDICAL_PROFILE.claims.model_copy(
+                update={"id": "custom-claims", "version": "2"}
+            ),
+            "validation": template,
+            "scoring": scoring,
+        }
+    )
+    completion = _FakeCompletion([_fake_response(_valid_protocol())])
+    stage = DossierStage(
+        engine=engine,
+        llm=_llm(engine, completion),
+        output_dir=tmp_path / "reports",
+        domain_profile=profile,
+    )
+
+    result = stage.run(run_id)
+
+    assert result.dossier.provenance.prompt_versions.protocol == "custom-protocol-v2"
+    assert result.dossier.provenance.domain_profile == "custom-domain"
+    assert result.dossier.provenance.domain_profile_version == "2"
+    assert result.dossier.provenance.concept_schema == "custom-concepts:2"
+    assert result.dossier.provenance.claim_schema == "custom-claims:2"
+    assert result.dossier.scores.confidence.rubric_version == "custom-confidence-v2"
+    assert result.dossier.scores.novelty.rubric_version == "custom-novelty-v2"
+    assert result.dossier.provenance.rubrics.bridge_scoring == "bridge-score-v1"
+    call = completion.calls[0]
+    assert call["messages"][0]["content"] == "Custom protocol system instructions."
+    assert "Custom protocol task instructions." in call["messages"][1]["content"]
+    assert call["model"] == "synth-model"
+    assert result.dossier.provenance.stage_statuses["dossier"] == "completed"
+
+    repair = build_protocol_repair_messages(
+        [{"role": "system", "content": "system"}],
+        '{"bad": true}',
+        VerificationReport(
+            passed=False,
+            checked_pmids=[],
+            errors=[VerificationError(code="bad", message="broken")],
+        ),
+        validation_template=template,
+    )
+    assert repair[-1]["content"].endswith("Custom repair instructions.")
 
 
 def test_dossier_stage_happy_path(engine: Engine, tmp_path: Any) -> None:
