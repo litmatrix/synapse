@@ -324,6 +324,82 @@ def test_seed_and_hybrid_requests_build_expected_configs(
     assert invalid.error is not None
 
 
+def test_background_job_progress_reports_stages_events_and_usage(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = False
+
+    def before_call(kwargs: dict[str, object]) -> None:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            entered.set()
+            assert release.wait(timeout=5)
+
+    fakes = pipeline_fakes(before_completion_call=before_call)
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(entity_a="fish oil", entity_c="raynaud")
+
+    job = service.start_run(request)
+    assert job.job_id
+    assert entered.wait(timeout=5)
+    status = None
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = service.get_job(job.job_id)
+        assert status is not None
+        if (
+            status.progress is not None
+            and status.progress.completed_stages == 3
+            and status.progress.current_stage == "synthesis"
+        ):
+            break
+        time.sleep(0.05)
+    assert status is not None and status.progress is not None
+    progress = status.progress
+    assert progress.run_id == status.run_id
+    assert progress.status == "running"
+    assert progress.retrieval_mode == "entity_pair"
+    assert progress.current_stage == "synthesis"
+    assert progress.completed_stages == 3
+    assert progress.total_stages == 5
+    assert progress.progress_ratio == pytest.approx(0.6)
+    assert progress.elapsed_seconds is not None
+    assert progress.llm_budget_calls == 8
+    assert progress.llm_budget_cost_usd == pytest.approx(1.0)
+    stage_by_name = {stage.name: stage for stage in progress.stages}
+    assert stage_by_name["retrieval"].status == "completed"
+    assert stage_by_name["retrieval"].summary is not None
+    assert "A 2 papers" in stage_by_name["retrieval"].summary
+    assert stage_by_name["entity_extraction"].status == "completed"
+    assert "papers annotated" in (stage_by_name["entity_extraction"].summary or "")
+    assert stage_by_name["bridge_scoring"].status == "completed"
+    assert "bridges stored" in (stage_by_name["bridge_scoring"].summary or "")
+    assert stage_by_name["synthesis"].status == "running"
+    assert stage_by_name["dossier"].status == "pending"
+    assert any(event.kind == "run_created" for event in progress.events)
+    assert any(event.kind == "stage_completed" for event in progress.events)
+    assert any("Bridge scoring completed" in event.message for event in progress.events)
+
+    release.set()
+    final = service.wait_for_job(job.job_id, timeout=10)
+    assert final is not None
+    assert final.state == "completed"
+    assert final.progress is not None
+    assert final.progress.status == "completed"
+    assert final.progress.completed_stages == 5
+    assert final.progress.progress_ratio == pytest.approx(1.0)
+    assert final.progress.llm_calls == 3
+    assert final.progress.llm_cost_usd == pytest.approx(0.006)
+    assert any(event.kind == "run_completed" for event in final.progress.events)
+    assert final.progress.stages[-1].summary is not None
+    assert "Confidence" in final.progress.stages[-1].summary
+
+
 def test_invalid_request_and_corrupt_dossier_are_reported(
     tmp_path: Path, engine: Engine, pipeline_fakes: Any
 ) -> None:
