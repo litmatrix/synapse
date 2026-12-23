@@ -42,6 +42,24 @@ class HttpSettings(BaseModel):
     backoff_base_seconds: float = Field(default=0.5, ge=0)
 
 
+class IngestionSettings(BaseModel):
+    """Local document upload, parsing, chunking, and corpus limits."""
+
+    upload_dir: Path = Path("./data/uploads")
+    max_upload_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
+    ocr_min_chars: int = Field(default=40, ge=0)
+    chunk_chars: int = Field(default=1200, ge=100)
+    chunk_overlap: int = Field(default=200, ge=0)
+    max_chunks_per_document: int = Field(default=200, ge=1)
+    max_batches_per_document: int = Field(default=20, ge=1)
+    extraction_batch_chars: int = Field(default=6000, ge=500)
+    extraction_batch_chunks: int = Field(default=8, ge=1)
+    max_evidence_chunks: int = Field(default=8, ge=1)
+    max_bridges: int = Field(default=10, ge=1)
+    max_hypotheses: int = Field(default=3, ge=1)
+    max_synthesis_chars: int = Field(default=5000, ge=500)
+
+
 class PubMedSettings(BaseModel):
     """NCBI E-utilities settings."""
 
@@ -91,6 +109,7 @@ class Settings(BaseSettings):
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
+    ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     pubmed: PubMedSettings = Field(default_factory=PubMedSettings)
     pubtator: PubTatorSettings = Field(default_factory=PubTatorSettings)
     europepmc: EuropePMCSettings = Field(default_factory=EuropePMCSettings)
@@ -108,6 +127,7 @@ def get_settings() -> Settings:
 def ensure_runtime_dirs(settings: Settings) -> None:
     """Create directories required for local runtime state."""
     settings.raw_cache_dir.mkdir(parents=True, exist_ok=True)
+    settings.ingestion.upload_dir.mkdir(parents=True, exist_ok=True)
     if settings.db.url.startswith("sqlite:///"):
         db_path = Path(settings.db.url.removeprefix("sqlite:///"))
         db_path.parent.mkdir(parents=True, exist_ok=True)
