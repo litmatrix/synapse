@@ -14,6 +14,12 @@ from synapse.config import get_settings
 from synapse.core.bridges import BridgeConstraints
 from synapse.core.dossier import DossierConstraints
 from synapse.core.queries import RetrievalConstraints
+from synapse.core.seeds import (
+    RetrievalMode,
+    SeedExpansionConstraints,
+    SeedPaper,
+    parse_seed_expansion_directions,
+)
 from synapse.core.synthesis import SynthesisConstraints
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
@@ -63,10 +69,33 @@ def _optional_updates(**values: Any) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
 
 
+def _resolve_retrieval_mode(
+    value: str | None,
+    *,
+    entity_a: str | None,
+    entity_c: str | None,
+    seed_a: list[str] | None,
+    seed_c: list[str] | None,
+) -> RetrievalMode:
+    if value is not None:
+        return RetrievalMode(value.strip().casefold().replace("-", "_"))
+    has_seeds = bool(seed_a or seed_c)
+    has_entities = bool(entity_a and entity_c)
+    if has_seeds:
+        return RetrievalMode.HYBRID if has_entities else RetrievalMode.SEED_PAPERS
+    return RetrievalMode.ENTITY_PAIR
+
+
 def _build_run_config(
     *,
-    entity_a: str,
-    entity_c: str,
+    entity_a: str | None,
+    entity_c: str | None,
+    retrieval_mode: str | None,
+    seed_a: list[str] | None,
+    seed_c: list[str] | None,
+    seed_expansion: str | None,
+    seed_max_hops: int | None,
+    seed_results_per_seed: int | None,
     a_synonyms: list[str] | None,
     c_synonyms: list[str] | None,
     before_year: int | None,
@@ -92,6 +121,21 @@ def _build_run_config(
     max_cost_usd: float | None,
     output_dir: Path | None,
 ) -> RunConfig:
+    resolved_mode = _resolve_retrieval_mode(
+        retrieval_mode,
+        entity_a=entity_a,
+        entity_c=entity_c,
+        seed_a=seed_a,
+        seed_c=seed_c,
+    )
+    expansion_updates: dict[str, Any] = {}
+    if seed_expansion is not None:
+        expansion_updates["directions"] = parse_seed_expansion_directions(seed_expansion)
+    if seed_max_hops is not None:
+        expansion_updates["max_hops"] = seed_max_hops
+    if seed_results_per_seed is not None:
+        expansion_updates["max_results_per_seed"] = seed_results_per_seed
+    seed_expansion_constraints = SeedExpansionConstraints(**expansion_updates)
     retrieval = RetrievalConstraints(
         **_optional_updates(
             before_year=before_year,
@@ -126,8 +170,12 @@ def _build_run_config(
         )
     )
     return RunConfig(
-        entity_a_text=entity_a,
-        entity_c_text=entity_c,
+        entity_a_text=entity_a or "",
+        entity_c_text=entity_c or "",
+        retrieval_mode=resolved_mode,
+        seed_papers_a=tuple(SeedPaper.from_text(item) for item in (seed_a or ())),
+        seed_papers_c=tuple(SeedPaper.from_text(item) for item in (seed_c or ())),
+        seed_expansion=seed_expansion_constraints,
         a_synonyms=tuple(a_synonyms or ()),
         c_synonyms=tuple(c_synonyms or ()),
         retrieval=retrieval,
@@ -222,6 +270,24 @@ def _print_result(result: PipelineResult) -> None:
 def run(
     a: str | None = typer.Option(None, "--a", help="Source entity A (intervention)."),
     c: str | None = typer.Option(None, "--c", help="Target entity C (endpoint/disease)."),
+    retrieval_mode: str | None = typer.Option(
+        None,
+        "--retrieval-mode",
+        help="Retrieval mode: entity-pair, seed-papers, or hybrid.",
+    ),
+    seed_a: list[str] | None = typer.Option(  # noqa: B008
+        None, "--seed-a", help="Seed paper for side A (PMID or DOI, repeatable)."
+    ),
+    seed_c: list[str] | None = typer.Option(  # noqa: B008
+        None, "--seed-c", help="Seed paper for side C (PMID or DOI, repeatable)."
+    ),
+    seed_expansion: str | None = typer.Option(
+        None,
+        "--seed-expansion",
+        help="Seed expansion direction: both, references, citations, or none.",
+    ),
+    seed_max_hops: int | None = typer.Option(None, "--seed-max-hops"),
+    seed_results_per_seed: int | None = typer.Option(None, "--seed-results-per-seed"),
     before_year: int | None = typer.Option(
         None, "--before-year", help="Exclusive publication year cutoff."
     ),
@@ -272,14 +338,26 @@ def run(
         if resume is not None and force:
             raise ValueError("--resume and --force cannot be combined")
         if resume is not None:
-            if a is not None or c is not None:
-                if a is None or c is None:
+            has_new_config = any(
+                value is not None for value in (a, c, retrieval_mode, seed_a, seed_c)
+            )
+            if has_new_config:
+                has_seed_or_mode = any(
+                    value is not None for value in (retrieval_mode, seed_a, seed_c)
+                )
+                if not has_seed_or_mode and (a is None or c is None):
                     raise ValueError(
                         "--resume with new scientific config requires both --a and --c"
                     )
                 run_config = _build_run_config(
                     entity_a=a,
                     entity_c=c,
+                    retrieval_mode=retrieval_mode,
+                    seed_a=seed_a,
+                    seed_c=seed_c,
+                    seed_expansion=seed_expansion,
+                    seed_max_hops=seed_max_hops,
+                    seed_results_per_seed=seed_results_per_seed,
                     a_synonyms=a_synonym,
                     c_synonyms=c_synonym,
                     before_year=before_year,
@@ -315,11 +393,20 @@ def run(
                     max_cost_usd=max_cost_usd,
                 )
         else:
-            if a is None or c is None:
-                raise ValueError("--a and --c are required unless --resume is used")
+            has_seeds = bool(seed_a or seed_c)
+            if not has_seeds and (a is None or c is None):
+                raise ValueError(
+                    "--a and --c are required unless --resume or seed options are used"
+                )
             run_config = _build_run_config(
                 entity_a=a,
                 entity_c=c,
+                retrieval_mode=retrieval_mode,
+                seed_a=seed_a,
+                seed_c=seed_c,
+                seed_expansion=seed_expansion,
+                seed_max_hops=seed_max_hops,
+                seed_results_per_seed=seed_results_per_seed,
                 a_synonyms=a_synonym,
                 c_synonyms=c_synonym,
                 before_year=before_year,
