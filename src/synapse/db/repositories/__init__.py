@@ -8,6 +8,7 @@ from synapse.db.repositories.cache import (
     compute_prompt_hash,
 )
 from synapse.db.repositories.cooccurrence import CooccurrenceRepository
+from synapse.db.repositories.documents import DocumentRepository
 from synapse.db.repositories.entities import EntityRepository
 from synapse.db.repositories.hypotheses import HypothesisRepository
 from synapse.db.repositories.mentions import MentionRepository
@@ -18,6 +19,7 @@ __all__ = [
     "BridgeRecord",
     "BridgeRepository",
     "CooccurrenceRepository",
+    "DocumentRepository",
     "EntityRepository",
     "HttpCacheRepository",
     "HypothesisRepository",
