@@ -14,6 +14,7 @@ from synapse.core.scoring import (
 )
 from synapse.domains.base import ConceptSchema, ConceptTypeSpec, ScoringProfile
 from synapse.domains.biomedical import BIOMEDICAL_PROFILE
+from synapse.domains.engineering import ENGINEERING_PROFILE
 from synapse.domains.registry import (
     available_domain_profiles,
     get_domain_profile,
@@ -61,6 +62,21 @@ def test_biomedical_profile_matches_existing_biomedical_behavior() -> None:
     assert profile.scoring.novelty_rubric_version == NOVELTY_RUBRIC_VERSION
     assert profile.scoring.novelty_weights == NOVELTY_WEIGHTS
     assert profile.scoring.bridge_scoring_version == SCORING_VERSION
+
+
+def test_engineering_profile_is_registered() -> None:
+    profile = get_domain_profile("engineering")
+
+    assert profile is ENGINEERING_PROFILE
+    assert "engineering" in available_domain_profiles()
+    assert profile.sources == ("upload",)
+    assert profile.default_extractor == "llm"
+    assert profile.citation_source is None
+    assert {"SYSTEM", "COMPONENT", "MATERIAL", "FAILURE_MODE"} <= profile.concepts.type_names
+    assert {"causes", "improves", "requires", "unknown"} <= profile.claims.relation_names
+    assert profile.validation.id == "engineering-validation-plan"
+    assert profile.validation.version == "engineering-validation-v1"
+    assert profile.scoring.confidence_rubric_version == "engineering-confidence-rubric-v1"
 
 
 def test_unknown_domain_profile_is_rejected() -> None:
