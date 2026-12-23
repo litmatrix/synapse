@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from synapse.config import LLMSettings
 from synapse.core.queries import RetrievalConstraints
+from synapse.core.seeds import RetrievalMode, SeedExpansionConstraints, SeedPaper
 from synapse.pipeline.config import RunConfig, code_versions
 
 
@@ -154,3 +155,118 @@ def test_fingerprint_survives_snapshot_roundtrip() -> None:
 
     assert reloaded.fingerprint() == original.fingerprint()
     assert reloaded.fingerprint() == snapshot["config_hash"]
+
+
+def test_entity_pair_fingerprint_is_unchanged_by_seed_fields() -> None:
+    config = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        a_synonyms=["fish oils"],
+        c_synonyms=["raynaud's disease"],
+        retrieval=RetrievalConstraints(before_year=1986),
+    )
+
+    assert config.retrieval_mode is RetrievalMode.ENTITY_PAIR
+    assert config.seed_papers_a == ()
+    assert config.seed_papers_c == ()
+    assert config.seed_expansion == SeedExpansionConstraints()
+    assert (
+        config.fingerprint() == "88da7fd9276e593d6b9db804f273a8af632f146b2cb9025ced8b2ea5b0ffcbbe"
+    )
+
+
+def test_seed_and_hybrid_mode_validation() -> None:
+    seed_a = SeedPaper(kind="pmid", value="101")
+    seed_c = SeedPaper(kind="doi", value="10.1000/c")
+
+    with pytest.raises(ValidationError):
+        RunConfig(entity_a_text="fish oil", entity_c_text="raynaud", seed_papers_a=[seed_a])
+    with pytest.raises(ValidationError):
+        RunConfig(
+            retrieval_mode=RetrievalMode.SEED_PAPERS,
+            seed_papers_a=[seed_a],
+        )
+    with pytest.raises(ValidationError):
+        RunConfig(
+            entity_a_text="fish oil",
+            entity_c_text="raynaud",
+            retrieval_mode=RetrievalMode.SEED_PAPERS,
+        )
+    with pytest.raises(ValidationError):
+        RunConfig(
+            entity_a_text="fish oil",
+            entity_c_text="raynaud",
+            retrieval_mode=RetrievalMode.HYBRID,
+        )
+    with pytest.raises(ValidationError):
+        RunConfig(
+            entity_a_text=" ",
+            retrieval_mode=RetrievalMode.HYBRID,
+            seed_papers_a=[seed_a],
+        )
+    with pytest.raises(ValidationError):
+        RunConfig(
+            retrieval_mode=RetrievalMode.SEED_PAPERS,
+            seed_papers_a=[seed_a],
+            seed_papers_c=[seed_a],
+        )
+
+    seed_only = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=["101"],
+        seed_papers_c=["10.1000/C"],
+    )
+    assert seed_only.entity_a_text == "Seed literature A"
+    assert seed_only.entity_c_text == "Seed literature C"
+    assert seed_only.seed_papers_a == (seed_a,)
+    assert seed_only.seed_papers_c == (seed_c,)
+
+    hybrid = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        retrieval_mode=RetrievalMode.HYBRID,
+        seed_papers_a=["101"],
+    )
+    assert hybrid.seed_papers_a == (seed_a,)
+    assert hybrid.seed_papers_c == ()
+
+
+def test_seed_mode_fingerprints_and_snapshot_roundtrip() -> None:
+    base = RunConfig(entity_a_text="fish oil", entity_c_text="raynaud")
+    seed_only = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=[SeedPaper(kind="pmid", value="101")],
+        seed_papers_c=[SeedPaper(kind="pmid", value="201")],
+    )
+    seed_only_reordered = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=["PMID:101", "101"],
+        seed_papers_c=["201"],
+    )
+    hybrid = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        retrieval_mode=RetrievalMode.HYBRID,
+        seed_papers_a=["101"],
+        seed_papers_c=["201"],
+    )
+    hybrid_no_expansion = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        retrieval_mode=RetrievalMode.HYBRID,
+        seed_papers_a=["101"],
+        seed_papers_c=["201"],
+        seed_expansion=SeedExpansionConstraints(directions=frozenset()),
+    )
+
+    assert seed_only.fingerprint() == seed_only_reordered.fingerprint()
+    assert len({base.fingerprint(), seed_only.fingerprint(), hybrid.fingerprint()}) == 3
+    assert hybrid_no_expansion.fingerprint() != hybrid.fingerprint()
+
+    snapshot = hybrid.to_snapshot()
+    reloaded = RunConfig.model_validate(snapshot["config"])
+
+    assert reloaded == hybrid
+    assert reloaded.fingerprint() == hybrid.fingerprint()
+    assert snapshot["config"]["retrieval_mode"] == "hybrid"
+    assert snapshot["config"]["seed_papers_a"] == [{"kind": "pmid", "value": "101"}]

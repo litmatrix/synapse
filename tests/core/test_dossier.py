@@ -615,6 +615,22 @@ def test_build_warnings_reflects_manifest_and_critic() -> None:
     assert build_warnings({}, _critique(), protocol_repairs=0) == []
 
 
+def test_build_warnings_includes_retrieval_and_unchecked_direct_evidence() -> None:
+    manifest = {
+        "disjointness": {"direct_cooccurrence_count": 0, "direct_cooccurrence_checked": False},
+        "retrieval_warnings": [
+            "seed_unresolved:A:doi:10.1000/missing",
+            "seed_outside_date_bounds:C:201",
+        ],
+    }
+    warnings = build_warnings(manifest, _critique(), protocol_repairs=0)
+    assert warnings == [
+        "direct_cooccurrence_unchecked",
+        "seed_unresolved:A:doi:10.1000/missing",
+        "seed_outside_date_bounds:C:201",
+    ]
+
+
 def test_dossier_stage_happy_path(engine: Engine, tmp_path: Any) -> None:
     run_id, hypothesis_id = _seed_dossier_run(engine)
     completion = _FakeCompletion([_fake_response(_valid_protocol())])

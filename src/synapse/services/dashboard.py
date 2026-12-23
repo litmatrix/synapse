@@ -9,19 +9,25 @@ from __future__ import annotations
 import contextlib
 import copy
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings, ensure_runtime_dirs, get_settings
 from synapse.core.dossier import Dossier, render_dossier_markdown
 from synapse.core.queries import RetrievalConstraints
+from synapse.core.seeds import (
+    RetrievalMode,
+    SeedExpansionConstraints,
+    parse_seed_expansion_directions,
+    parse_seed_lines,
+)
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.models import Hypothesis, Run
@@ -40,8 +46,14 @@ class _StrictModel(BaseModel):
 class RunRequest(_StrictModel):
     """User-supplied inputs for launching a pipeline run."""
 
-    entity_a: str = Field(min_length=1)
-    entity_c: str = Field(min_length=1)
+    entity_a: str = ""
+    entity_c: str = ""
+    retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR
+    seed_a_text: str = ""
+    seed_c_text: str = ""
+    seed_expansion: Literal["both", "references", "citations", "none"] = "both"
+    seed_max_hops: int = Field(default=1, ge=1, le=3)
+    seed_results_per_seed: int = Field(default=25, ge=1, le=500)
     before_year: int | None = None
     max_papers_per_side: int = Field(default=200, ge=1)
     max_llm_calls: int = Field(default=8, ge=1)
@@ -50,10 +62,17 @@ class RunRequest(_StrictModel):
     @field_validator("entity_a", "entity_c")
     @classmethod
     def _strip_entity(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("entity text must not be empty")
-        return stripped
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _validate_entity_inputs(self) -> RunRequest:
+        if self.retrieval_mode is RetrievalMode.ENTITY_PAIR and (
+            not self.entity_a or not self.entity_c
+        ):
+            raise ValueError("entity_a and entity_c must not be empty")
+        if self.retrieval_mode is RetrievalMode.HYBRID and (not self.entity_a or not self.entity_c):
+            raise ValueError("hybrid retrieval mode requires entity_a and entity_c labels")
+        return self
 
 
 class RunListItem(_StrictModel):
@@ -69,6 +88,16 @@ class RunListItem(_StrictModel):
     novelty_status: str | None = None
     has_dossier: bool = False
     error: str | None = None
+    retrieval_mode: str = "entity_pair"
+    seed_count: int = 0
+
+
+class SeedResolution(_StrictModel):
+    """Resolved seed-paper entry exposed to the dashboard."""
+
+    input: str
+    resolved_pmid: str | None = None
+    status: str
 
 
 class RunDetail(_StrictModel):
@@ -80,6 +109,10 @@ class RunDetail(_StrictModel):
     dossier_error: str | None = None
     dossier_json_path: str | None = None
     dossier_markdown_path: str | None = None
+    retrieval_mode: str = "entity_pair"
+    seeds: dict[str, list[SeedResolution]] = Field(default_factory=dict)
+    expansion: dict[str, Any] = Field(default_factory=dict)
+    retrieval_warnings: list[str] = Field(default_factory=list)
 
 
 class RunLaunchResult(_StrictModel):
@@ -166,6 +199,16 @@ def _build_list_item(
         if hypothesis is not None and hypothesis.novelty_status is not None
         else None
     )
+    snapshot = run.config_snapshot if isinstance(run.config_snapshot, Mapping) else {}
+    raw_config = snapshot.get("config") if isinstance(snapshot, Mapping) else None
+    config_data = raw_config if isinstance(raw_config, Mapping) else {}
+    raw_mode = config_data.get("retrieval_mode")
+    retrieval_mode = str(raw_mode) if isinstance(raw_mode, str) and raw_mode else "entity_pair"
+    seed_count = 0
+    for key in ("seed_papers_a", "seed_papers_c"):
+        seeds = config_data.get(key)
+        if isinstance(seeds, list):
+            seed_count += len(seeds)
     return RunListItem(
         run_id=run.id,
         entity_a=run.entity_a_text,
@@ -177,6 +220,8 @@ def _build_list_item(
         novelty_status=novelty_status,
         has_dossier=has_dossier,
         error=error,
+        retrieval_mode=retrieval_mode,
+        seed_count=seed_count,
     )
 
 
@@ -256,6 +301,43 @@ class DashboardService:
             artifact_paths = artifacts if isinstance(artifacts, dict) else {}
             json_path = artifact_paths.get("json_path")
             markdown_path = artifact_paths.get("markdown_path")
+
+            raw_mode = manifest.get("retrieval_mode")
+            retrieval_mode = (
+                str(raw_mode) if isinstance(raw_mode, str) and raw_mode else summary.retrieval_mode
+            )
+            raw_seeds = manifest.get("seeds")
+            seed_map = raw_seeds if isinstance(raw_seeds, dict) else {}
+            seeds: dict[str, list[SeedResolution]] = {}
+            for side in ("A", "C"):
+                entries = seed_map.get(side)
+                if not isinstance(entries, list):
+                    continue
+                resolutions: list[SeedResolution] = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    input_value = entry.get("input")
+                    status_value = entry.get("status")
+                    resolved = entry.get("resolved_pmid")
+                    if not isinstance(input_value, str) or not isinstance(status_value, str):
+                        continue
+                    resolutions.append(
+                        SeedResolution(
+                            input=input_value,
+                            resolved_pmid=resolved if isinstance(resolved, str) else None,
+                            status=status_value,
+                        )
+                    )
+                seeds[side] = resolutions
+            raw_expansion = manifest.get("expansion")
+            expansion = copy.deepcopy(raw_expansion) if isinstance(raw_expansion, dict) else {}
+            raw_warnings = manifest.get("retrieval_warnings")
+            retrieval_warnings = (
+                [str(item) for item in raw_warnings if isinstance(item, str)]
+                if isinstance(raw_warnings, list)
+                else []
+            )
             return RunDetail(
                 summary=summary,
                 stages=stages,
@@ -263,6 +345,10 @@ class DashboardService:
                 dossier_error=dossier_error,
                 dossier_json_path=json_path if isinstance(json_path, str) else None,
                 dossier_markdown_path=markdown_path if isinstance(markdown_path, str) else None,
+                retrieval_mode=retrieval_mode,
+                seeds=seeds,
+                expansion=expansion,
+                retrieval_warnings=retrieval_warnings,
             )
 
     def get_latest_completed(self) -> RunDetail | None:
@@ -304,9 +390,20 @@ class DashboardService:
             before_year=request.before_year,
             max_papers_per_side=request.max_papers_per_side,
         )
+        seeds_a = parse_seed_lines(request.seed_a_text)
+        seeds_c = parse_seed_lines(request.seed_c_text)
+        expansion = SeedExpansionConstraints(
+            directions=parse_seed_expansion_directions(request.seed_expansion),
+            max_hops=request.seed_max_hops,
+            max_results_per_seed=request.seed_results_per_seed,
+        )
         return RunConfig(
             entity_a_text=request.entity_a,
             entity_c_text=request.entity_c,
+            retrieval_mode=request.retrieval_mode,
+            seed_papers_a=seeds_a,
+            seed_papers_c=seeds_c,
+            seed_expansion=expansion,
             retrieval=retrieval,
             llm=LLMRunOverrides(
                 max_calls=request.max_llm_calls,

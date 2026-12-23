@@ -171,3 +171,28 @@ def test_citations_blank_pmid_makes_no_request() -> None:
 def test_invalid_pagination_arguments(page_size: int, max_pages: int) -> None:
     with pytest.raises(ValueError):
         _client().citations("1", page_size=page_size, max_pages=max_pages)
+
+
+def test_limit_caps_records_and_page_size() -> None:
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.get(f"{BASE_URL}/MED/123/citations").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "hitCount": 4,
+                    "citationList": {
+                        "citation": [{"source": "MED", "id": str(100 + i)} for i in range(4)]
+                    },
+                },
+            )
+        )
+        records = _client().citations("123", page_size=100, max_pages=5, limit=2)
+
+        assert [record.pmid for record in records] == ["100", "101"]
+        params = dict(route.calls.last.request.url.params)
+        assert params["pageSize"] == "2"
+        assert params["page"] == "1"
+        assert route.call_count == 1
+
+    with pytest.raises(ValueError):
+        _client().citations("1", limit=0)

@@ -270,6 +270,60 @@ def test_start_run_reuses_cached_completed_run(
     assert fakes.tracker.client_builds == builds
 
 
+def test_seed_and_hybrid_requests_build_expected_configs(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+
+    seed_request = RunRequest(
+        retrieval_mode="seed_papers",
+        seed_a_text="PMID:101",
+        seed_c_text="201",
+        seed_expansion="none",
+    )
+    seed_outcome = service.run_pipeline(seed_request)
+
+    assert seed_outcome.success is True
+    assert seed_outcome.run_id is not None
+    assert seed_outcome.detail is not None
+    assert seed_outcome.detail.summary.retrieval_mode == "seed_papers"
+    assert seed_outcome.detail.summary.seed_count == 2
+    assert seed_outcome.detail.retrieval_mode == "seed_papers"
+    seeds_a = seed_outcome.detail.seeds["A"]
+    assert [(seed.input, seed.resolved_pmid, seed.status) for seed in seeds_a] == [
+        ("pmid:101", "101", "included")
+    ]
+    assert seed_outcome.detail.expansion["directions"] == []
+
+    hybrid_request = RunRequest(
+        entity_a="fish oil",
+        entity_c="raynaud",
+        retrieval_mode="hybrid",
+        seed_a_text="102",
+        seed_c_text="202",
+        seed_expansion="references",
+    )
+    hybrid_outcome = service.run_pipeline(hybrid_request)
+
+    assert hybrid_outcome.success is True
+    assert hybrid_outcome.detail is not None
+    assert hybrid_outcome.detail.retrieval_mode == "hybrid"
+    assert hybrid_outcome.detail.summary.seed_count == 2
+    assert hybrid_outcome.detail.expansion["directions"] == ["references"]
+    assert len(service.list_runs()) == 2
+
+    invalid = service.run_pipeline(
+        RunRequest(
+            retrieval_mode="seed_papers",
+            seed_a_text="not a seed",
+            seed_c_text="201",
+        )
+    )
+    assert invalid.success is False
+    assert invalid.error is not None
+
+
 def test_invalid_request_and_corrupt_dossier_are_reported(
     tmp_path: Path, engine: Engine, pipeline_fakes: Any
 ) -> None:

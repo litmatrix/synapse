@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from synapse.cli import app
 from synapse.config import get_settings
+from synapse.core.synthesis import SynthesisOutput
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.repositories import RunRepository
 from synapse.pipeline import runner as runner_module
@@ -220,6 +221,124 @@ def test_run_cli_budget_failure_resume_with_higher_budget(
     assert resumed.exit_code == 0, resumed.output
     assert "completed (resumed)" in resumed.output
     assert (cli_env / "reports" / run_id / "dossier.json").exists()
+
+
+def test_run_cli_seed_and_hybrid_modes(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    seeded = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--retrieval-mode",
+            "seed-papers",
+            "--seed-a",
+            "PMID:101",
+            "--seed-c",
+            "201",
+            "--seed-expansion",
+            "none",
+            "--citation-check-limit",
+            "0",
+            "--output-dir",
+            str(cli_env / "reports"),
+        ],
+    )
+
+    assert seeded.exit_code == 0, seeded.output
+    assert "completed" in seeded.output
+    assert "Hypothesis:" in seeded.output
+
+    hybrid = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--a",
+            "fish oil",
+            "--c",
+            "raynaud",
+            "--seed-a",
+            "102",
+            "--seed-c",
+            "202",
+            "--seed-expansion",
+            "references",
+            "--citation-check-limit",
+            "0",
+            "--output-dir",
+            str(cli_env / "reports"),
+        ],
+    )
+
+    assert hybrid.exit_code == 0, hybrid.output
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            runs = RunRepository(session).list_runs()
+            assert len(runs) == 2
+            by_mode = {run.config_snapshot["config"]["retrieval_mode"]: run for run in runs}
+            assert set(by_mode) == {"seed_papers", "hybrid"}
+            assert by_mode["seed_papers"].entity_a_text == "Seed literature A"
+            assert by_mode["seed_papers"].manifest["retrieval_mode"] == "seed_papers"
+            assert by_mode["seed_papers"].manifest["entity_a"]["included_pmids"] == ["101"]
+            assert by_mode["hybrid"].manifest["retrieval_mode"] == "hybrid"
+            assert by_mode["hybrid"].manifest["entity_a"]["seed_pmids"] == ["102"]
+            assert by_mode["hybrid"].config_snapshot["config"]["seed_papers_c"][0]["value"] == "202"
+    finally:
+        engine.dispose()
+    assert tracker.client_builds == 2
+
+
+def test_run_cli_seed_resume_uses_stored_config(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completion = _FakeCompletion()
+    completion.fail_once_formats.add(SynthesisOutput)
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+    args = [
+        "run",
+        "--retrieval-mode",
+        "seed_papers",
+        "--seed-a",
+        "101",
+        "--seed-c",
+        "201",
+        "--seed-expansion",
+        "none",
+        "--citation-check-limit",
+        "0",
+        "--output-dir",
+        str(cli_env / "reports"),
+    ]
+
+    failed = cli_runner.invoke(app, args)
+
+    assert failed.exit_code == 1
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            run = RunRepository(session).list_runs()[0]
+            run_id = run.id
+            assert run.status.value == "failed"
+            assert run.manifest["retrieval_mode"] == "seed_papers"
+        resumed = cli_runner.invoke(
+            app,
+            ["run", "--resume", run_id, "--output-dir", str(cli_env / "reports")],
+        )
+        assert resumed.exit_code == 0, resumed.output
+        assert "completed (resumed)" in resumed.output
+        with session_scope(engine) as session:
+            run = RunRepository(session).get(run_id)
+            assert run is not None
+            assert run.status.value == "completed"
+            assert run.config_snapshot["config"]["retrieval_mode"] == "seed_papers"
+            assert run.manifest["retrieval_mode"] == "seed_papers"
+    finally:
+        engine.dispose()
+    assert tracker.pubmed_search_calls == 0
 
 
 def test_run_cli_requires_entities_or_resume(

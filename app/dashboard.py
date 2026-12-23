@@ -292,11 +292,56 @@ def _render_verification_reports(detail: RunDetail) -> None:
         st.dataframe(error_rows, hide_index=True)
 
 
+def _render_retrieval_provenance(detail: RunDetail) -> None:
+    st.markdown("#### Retrieval provenance")
+    st.markdown(f"- Mode: `{detail.retrieval_mode}`")
+    if detail.seeds:
+        seed_rows = []
+        for side in ("A", "C"):
+            for seed in detail.seeds.get(side, []):
+                seed_rows.append(
+                    {
+                        "Side": side,
+                        "Input": seed.input,
+                        "Resolved PMID": seed.resolved_pmid or "-",
+                        "Status": seed.status,
+                    }
+                )
+        if seed_rows:
+            st.dataframe(seed_rows, hide_index=True)
+    if detail.retrieval_mode != "entity_pair" and detail.expansion:
+        directions = detail.expansion.get("directions", [])
+        st.markdown(
+            f"- Expansion directions: {', '.join(str(item) for item in directions) or 'none'}"
+            f" · max hops: {detail.expansion.get('max_hops', 'n/a')}"
+        )
+        expansion_rows = []
+        for side in ("A", "C"):
+            side_data = detail.expansion.get(side)
+            if isinstance(side_data, dict):
+                expansion_rows.append(
+                    {
+                        "Side": side,
+                        "Expanded sources": side_data.get("source_papers_expanded", 0),
+                        "Raw records": side_data.get("raw_records", 0),
+                        "Candidates": side_data.get("candidate_count", 0),
+                        "Accepted": side_data.get("accepted_pmids", 0),
+                        "Filtered by date": side_data.get("filtered_by_date_bounds", 0),
+                        "Truncated": side_data.get("truncated", False),
+                    }
+                )
+        if expansion_rows:
+            st.dataframe(expansion_rows, hide_index=True)
+    for warning in detail.retrieval_warnings:
+        st.warning(warning)
+
+
 def _render_provenance(detail: RunDetail, service: DashboardService) -> None:
     summary = detail.summary
     _render_run_header(detail)
     st.markdown("#### Stage statuses")
     _render_stage_table(detail)
+    _render_retrieval_provenance(detail)
     if detail.dossier is None:
         if detail.dossier_error:
             st.info(detail.dossier_error)
@@ -411,7 +456,8 @@ def _render_provenance(detail: RunDetail, service: DashboardService) -> None:
 
 def _run_label(item: RunListItem) -> str:
     marker = " · dossier" if item.has_dossier else ""
-    return f"{item.entity_a} → {item.entity_c} · {item.status} · {item.run_id[:8]}{marker}"
+    mode = f" · {item.retrieval_mode}" if item.retrieval_mode != "entity_pair" else ""
+    return f"{item.entity_a} → {item.entity_c} · {item.status} · {item.run_id[:8]}{mode}{marker}"
 
 
 @st.fragment(run_every=1.0)
@@ -456,9 +502,35 @@ def _render_run_form(service: DashboardService) -> None:
         _render_active_job(service, active_job_id)
         return
     st.subheader("Run a new discovery")
+    mode_labels = {
+        "entity_pair": "Entity pair (A → C)",
+        "seed_papers": "Seed papers (A and C seed groups)",
+        "hybrid": "Hybrid (entity queries + seed papers)",
+    }
+    retrieval_mode = st.selectbox(
+        "Retrieval mode",
+        options=list(mode_labels),
+        format_func=lambda mode: mode_labels[mode],
+        key="new_retrieval_mode",
+    )
     with st.form("new_run_form"):
-        entity_a = st.text_input("Entity A (intervention)", key="new_entity_a")
-        entity_c = st.text_input("Entity C (endpoint / disease)", key="new_entity_c")
+        if retrieval_mode == "seed_papers":
+            entity_a = st.text_input("Topic label A (optional)", key="new_entity_a")
+            entity_c = st.text_input("Topic label C (optional)", key="new_entity_c")
+        else:
+            entity_a = st.text_input("Entity A (intervention)", key="new_entity_a")
+            entity_c = st.text_input("Entity C (endpoint / disease)", key="new_entity_c")
+        seed_a_text = ""
+        seed_c_text = ""
+        if retrieval_mode != "entity_pair":
+            seed_a_text = st.text_area(
+                "Seed papers for side A (one PMID or DOI per line)",
+                key="new_seed_a",
+            )
+            seed_c_text = st.text_area(
+                "Seed papers for side C (one PMID or DOI per line)",
+                key="new_seed_c",
+            )
         use_before_year = st.checkbox(
             "Apply publication year cutoff", value=False, key="new_use_before_year"
         )
@@ -471,6 +543,9 @@ def _render_run_form(service: DashboardService) -> None:
             step=1,
             key="new_before_year",
         )
+        seed_expansion = "both"
+        seed_max_hops = 1
+        seed_results_per_seed = 25
         with st.expander("Advanced limits"):
             max_papers = st.number_input(
                 "Max papers per side",
@@ -497,6 +572,28 @@ def _render_run_form(service: DashboardService) -> None:
                 format="%.2f",
                 key="new_max_cost_usd",
             )
+            if retrieval_mode != "entity_pair":
+                seed_expansion = st.selectbox(
+                    "Seed expansion direction",
+                    options=["both", "references", "citations", "none"],
+                    key="new_seed_expansion",
+                )
+                seed_max_hops = st.number_input(
+                    "Seed expansion hops",
+                    min_value=1,
+                    max_value=3,
+                    value=1,
+                    step=1,
+                    key="new_seed_max_hops",
+                )
+                seed_results_per_seed = st.number_input(
+                    "Seed results per seed",
+                    min_value=1,
+                    max_value=500,
+                    value=25,
+                    step=5,
+                    key="new_seed_results_per_seed",
+                )
         submitted = st.form_submit_button("Run pipeline")
 
     if not submitted:
@@ -505,6 +602,12 @@ def _render_run_form(service: DashboardService) -> None:
         request = RunRequest(
             entity_a=entity_a,
             entity_c=entity_c,
+            retrieval_mode=retrieval_mode,
+            seed_a_text=seed_a_text,
+            seed_c_text=seed_c_text,
+            seed_expansion=seed_expansion,
+            seed_max_hops=int(seed_max_hops),
+            seed_results_per_seed=int(seed_results_per_seed),
             before_year=int(before_year) if use_before_year else None,
             max_papers_per_side=int(max_papers),
             max_llm_calls=int(max_llm_calls),

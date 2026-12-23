@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from synapse import __version__
 from synapse.config import LLMSettings
@@ -17,6 +17,11 @@ from synapse.core.dossier import PROTOCOL_PROMPT_VERSION, DossierConstraints
 from synapse.core.extraction import ExtractionConstraints
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.scoring import CONFIDENCE_RUBRIC_VERSION, NOVELTY_RUBRIC_VERSION
+from synapse.core.seeds import (
+    RetrievalMode,
+    SeedExpansionConstraints,
+    SeedPaper,
+)
 from synapse.core.synthesis import (
     CRITIC_PROMPT_VERSION,
     SYNTHESIS_PROMPT_VERSION,
@@ -53,10 +58,14 @@ def code_versions() -> dict[str, str]:
 class RunConfig(_StrictModel):
     """Complete scientific and execution configuration for one pipeline run."""
 
-    entity_a_text: str
-    entity_c_text: str
+    entity_a_text: str = ""
+    entity_c_text: str = ""
     a_synonyms: tuple[str, ...] = ()
     c_synonyms: tuple[str, ...] = ()
+    retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR
+    seed_papers_a: tuple[SeedPaper, ...] = ()
+    seed_papers_c: tuple[SeedPaper, ...] = ()
+    seed_expansion: SeedExpansionConstraints = Field(default_factory=SeedExpansionConstraints)
     retrieval: RetrievalConstraints = Field(default_factory=RetrievalConstraints)
     extraction: ExtractionConstraints = Field(default_factory=ExtractionConstraints)
     bridges: BridgeConstraints = Field(default_factory=BridgeConstraints)
@@ -69,10 +78,7 @@ class RunConfig(_StrictModel):
     @field_validator("entity_a_text", "entity_c_text")
     @classmethod
     def _strip_entity(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("entity text must not be empty")
-        return stripped
+        return value.strip()
 
     @field_validator("a_synonyms", "c_synonyms", mode="before")
     @classmethod
@@ -86,8 +92,62 @@ class RunConfig(_StrictModel):
         cleaned = {str(item).strip().casefold() for item in items if str(item).strip()}
         return tuple(sorted(cleaned))
 
+    @field_validator("seed_papers_a", "seed_papers_c", mode="before")
+    @classmethod
+    def _normalize_seed_papers(cls, value: Any) -> tuple[SeedPaper, ...]:
+        if value is None:
+            return ()
+        if isinstance(value, (str, Mapping, SeedPaper)):
+            items: list[Any] = [value]
+        else:
+            items = list(value)
+        parsed: list[SeedPaper] = []
+        for item in items:
+            if isinstance(item, SeedPaper):
+                parsed.append(item)
+            elif isinstance(item, Mapping):
+                parsed.append(SeedPaper.model_validate(item))
+            else:
+                parsed.append(SeedPaper.from_text(str(item)))
+        unique = {seed.canonical: seed for seed in parsed}
+        return tuple(sorted(unique.values(), key=lambda seed: seed.canonical))
+
+    @model_validator(mode="after")
+    def _validate_retrieval_mode(self) -> RunConfig:
+        mode = self.retrieval_mode
+        if mode is RetrievalMode.ENTITY_PAIR:
+            if not self.entity_a_text or not self.entity_c_text:
+                raise ValueError("entity_a_text and entity_c_text must not be empty")
+            if self.seed_papers_a or self.seed_papers_c:
+                raise ValueError("seed papers require seed_papers or hybrid retrieval mode")
+        elif mode is RetrievalMode.SEED_PAPERS:
+            if not self.seed_papers_a or not self.seed_papers_c:
+                raise ValueError("seed_papers mode requires seed papers on both sides")
+            if not self.entity_a_text:
+                self.entity_a_text = "Seed literature A"
+            if not self.entity_c_text:
+                self.entity_c_text = "Seed literature C"
+        else:
+            if not self.entity_a_text or not self.entity_c_text:
+                raise ValueError("hybrid retrieval mode requires entity labels for A and C")
+            if not self.seed_papers_a and not self.seed_papers_c:
+                raise ValueError("hybrid retrieval mode requires at least one seed paper")
+
+        max_seeds = self.seed_expansion.max_seeds_per_side
+        if len(self.seed_papers_a) > max_seeds:
+            raise ValueError(f"side A has more than {max_seeds} seed papers")
+        if len(self.seed_papers_c) > max_seeds:
+            raise ValueError(f"side C has more than {max_seeds} seed papers")
+        overlap = {seed.canonical for seed in self.seed_papers_a} & {
+            seed.canonical for seed in self.seed_papers_c
+        }
+        if overlap:
+            first = sorted(overlap)[0]
+            raise ValueError(f"seed paper cannot appear on both sides: {first}")
+        return self
+
     def _fingerprint_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "entity_a_text": self.entity_a_text,
             "entity_c_text": self.entity_c_text,
             "a_synonyms": list(self.a_synonyms),
@@ -104,6 +164,17 @@ class RunConfig(_StrictModel):
             "pipeline_version": self.pipeline_version,
             "code_versions": code_versions(),
         }
+        if self.retrieval_mode is not RetrievalMode.ENTITY_PAIR:
+            payload.update(
+                {
+                    "retrieval_mode": self.retrieval_mode.value,
+                    "seed_papers_a": [seed.canonical for seed in self.seed_papers_a],
+                    "seed_papers_c": [seed.canonical for seed in self.seed_papers_c],
+                    "seed_expansion": _canonicalize(self.seed_expansion.model_dump(mode="json")),
+                    "retrieval_extension_version": "seed-hybrid-v1",
+                }
+            )
+        return payload
 
     def fingerprint(self) -> str:
         """Hash scientific inputs, models, and code versions; ignore budgets and output path."""

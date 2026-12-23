@@ -91,9 +91,16 @@ class EuropePMCClient:
         *,
         page_size: int = DEFAULT_PAGE_SIZE,
         max_pages: int = DEFAULT_MAX_PAGES,
+        limit: int | None = None,
     ) -> list[CitationRecord]:
         """Return papers citing ``pmid`` according to Europe PMC."""
-        return self._fetch_links("citations", pmid, page_size=page_size, max_pages=max_pages)
+        return self._fetch_links(
+            "citations",
+            pmid,
+            page_size=page_size,
+            max_pages=max_pages,
+            limit=limit,
+        )
 
     def references(
         self,
@@ -101,9 +108,16 @@ class EuropePMCClient:
         *,
         page_size: int = DEFAULT_PAGE_SIZE,
         max_pages: int = DEFAULT_MAX_PAGES,
+        limit: int | None = None,
     ) -> list[CitationRecord]:
         """Return papers referenced by ``pmid`` according to Europe PMC."""
-        return self._fetch_links("references", pmid, page_size=page_size, max_pages=max_pages)
+        return self._fetch_links(
+            "references",
+            pmid,
+            page_size=page_size,
+            max_pages=max_pages,
+            limit=limit,
+        )
 
     def _fetch_links(
         self,
@@ -112,14 +126,20 @@ class EuropePMCClient:
         *,
         page_size: int,
         max_pages: int,
+        limit: int | None = None,
     ) -> list[CitationRecord]:
         if page_size <= 0:
             raise ValueError("page_size must be positive")
         if max_pages <= 0:
             raise ValueError("max_pages must be positive")
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be positive")
         cleaned_pmid = pmid.strip()
         if not cleaned_pmid:
             return []
+        if limit is not None:
+            page_size = min(page_size, limit)
+            max_pages = min(max_pages, max(1, (limit + page_size - 1) // page_size))
 
         list_key, item_key = _LIST_KEYS[kind]
         endpoint = f"MED/{quote(cleaned_pmid, safe='')}/{kind}"
@@ -151,6 +171,10 @@ class EuropePMCClient:
                 parsed = _parse_record(item)
                 if parsed is not None:
                     records.append(parsed)
+                    if limit is not None and len(records) >= limit:
+                        break
+            if limit is not None and len(records) >= limit:
+                break
 
             hit_count = _optional_int(payload.get("hitCount"))
             if not items:

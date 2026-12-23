@@ -525,12 +525,19 @@ def build_warnings(
         direct_count = int(disjointness.get("direct_cooccurrence_count") or 0)
         if direct_count > 0:
             warnings.append("direct_cooccurrence_present")
+        if disjointness.get("direct_cooccurrence_checked") is False:
+            warnings.append("direct_cooccurrence_unchecked")
         citation = disjointness.get("citation")
         if isinstance(citation, Mapping):
             if citation.get("error"):
                 warnings.append("citation_check_error")
             if citation.get("sample_truncated") or citation.get("link_list_may_be_truncated"):
                 warnings.append("citation_check_truncated")
+    retrieval_warnings = manifest.get("retrieval_warnings")
+    if isinstance(retrieval_warnings, Sequence) and not isinstance(retrieval_warnings, str | bytes):
+        for warning in retrieval_warnings:
+            if isinstance(warning, str) and warning:
+                warnings.append(warning)
     for side_key in ("entity_a", "entity_c"):
         side_manifest = manifest.get(side_key)
         if isinstance(side_manifest, Mapping):
@@ -1017,6 +1024,9 @@ class DossierStage:
                 "status": str(disjointness_manifest.get("status") or "unknown"),
                 "citation_cross_link_count": int(citation_manifest.get("cross_link_count") or 0),
                 "citation_error": citation_manifest.get("error"),
+                "direct_cooccurrence_checked": bool(
+                    disjointness_manifest.get("direct_cooccurrence_checked", True)
+                ),
             }
             citation_checked = citation_manifest.get("checked_pmids")
             citation_checked_count = (
@@ -1173,6 +1183,9 @@ class DossierStage:
             specificity_penalty=float(context.bridge_details.get("specificity_penalty", 0.0)),
             novel_threshold=constraints.novel_threshold,
             semi_novel_threshold=constraints.semi_novel_threshold,
+            direct_cooccurrence_checked=bool(
+                context.disjointness_summary.get("direct_cooccurrence_checked", True)
+            ),
         )
 
         with session_scope(self._engine) as session:

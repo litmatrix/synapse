@@ -95,9 +95,9 @@ def test_dashboard_renders_completed_dossier_from_db(
     at.run()
 
     assert not at.exception
-    assert at.selectbox[0].value == run_id
-    assert "completed" in at.selectbox[0].format_func(run_id).lower()
-    assert "dossier" in at.selectbox[0].format_func(run_id).lower()
+    assert at.selectbox(key="run_selector").value == run_id
+    assert "completed" in at.selectbox(key="run_selector").format_func(run_id).lower()
+    assert "dossier" in at.selectbox(key="run_selector").format_func(run_id).lower()
 
     marks = _markdown_text(at)
     for expected in (
@@ -168,7 +168,7 @@ def test_dashboard_form_reuses_cached_completed_run(
     assert not at.exception
     assert [success.value for success in at.success] == ["Reused cached completed run."]
     assert not at.error
-    assert at.selectbox[0].value == run_id
+    assert at.selectbox(key="run_selector").value == run_id
     assert "101/201 pathway through MESH:D013931 may be causal." in _markdown_text(at)
     assert len(fakes.completion.calls) == completion_calls
     assert fakes.tracker.client_builds == client_builds
@@ -202,7 +202,7 @@ def test_dashboard_runs_new_pipeline_from_form(
     assert not at.error
     assert len(fakes.completion.calls) == 3
     assert fakes.tracker.client_builds == 1
-    assert at.selectbox[0].value
+    assert at.selectbox(key="run_selector").value
     assert "101/201 pathway through MESH:D013931 may be causal." in _markdown_text(at)
     assert "Paper 101" in _dataframe_text(at)
 
@@ -272,11 +272,52 @@ def test_dashboard_can_stop_background_pipeline_gracefully(
     assert not at.exception
     assert not at.error
     assert any(button.label == "Run pipeline" for button in at.button)
-    selected_id = at.selectbox[0].value
-    assert "cancelled" in at.selectbox[0].format_func(selected_id).lower()
+    selected_id = at.selectbox(key="run_selector").value
+    assert "cancelled" in at.selectbox(key="run_selector").format_func(selected_id).lower()
     frames = _dataframe_text(at)
     assert "synthesis" in frames
     assert "cancelled" in frames
+
+
+def test_dashboard_runs_seed_paper_mode_from_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    _configure_env(tmp_path, monkeypatch)
+    fakes = pipeline_fakes()
+    monkeypatch.setattr(runner_module, "build_pipeline_clients", fakes.factory)
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert len(at.text_area) == 0
+
+    at.selectbox(key="new_retrieval_mode").select("seed_papers").run()
+    assert not at.exception
+    assert len(at.text_area) == 2
+    at.text_area(key="new_seed_a").input("PMID:101")
+    at.text_area(key="new_seed_c").input("201")
+    submit = next(button for button in at.button if button.label == "Run pipeline")
+    submit.click().run()
+    _run_until(
+        at,
+        lambda: any(
+            success.value == "Run completed and dossier generated." for success in at.success
+        ),
+    )
+
+    assert not at.exception
+    assert not at.error
+    assert [success.value for success in at.success] == ["Run completed and dossier generated."]
+    assert at.selectbox(key="run_selector").value
+    assert "seed_papers" in at.selectbox(key="run_selector").format_func(
+        at.selectbox(key="run_selector").value
+    )
+    frames = _dataframe_text(at)
+    assert "Retrieval provenance" in _markdown_text(at)
+    assert "pmid:101" in frames
+    assert "pmid:201" in frames
+    assert "included" in frames
+    assert "101" in frames
 
 
 def test_dashboard_shows_failed_run_status_without_crashing(
@@ -288,7 +329,7 @@ def test_dashboard_shows_failed_run_status_without_crashing(
     at.run()
 
     assert not at.exception
-    assert at.selectbox[0].value == run_id
+    assert at.selectbox(key="run_selector").value == run_id
     assert any("provider down" in error.value for error in at.error)
     assert any("dossier" in info.value for info in at.info)
     frames = _dataframe_text(at)
