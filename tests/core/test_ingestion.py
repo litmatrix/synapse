@@ -55,6 +55,9 @@ def test_detect_media_type() -> None:
     assert detect_media_type("notes.markdown") == "markdown"
     assert detect_media_type("notes.txt") == "text"
     assert detect_media_type("file.bin", "application/pdf") == "pdf"
+    assert detect_media_type("file.bin", "pdf") == "pdf"
+    assert detect_media_type("file.bin", "markdown") == "markdown"
+    assert detect_media_type("file.bin", "text/plain") == "text"
 
     with pytest.raises(IngestionError):
         detect_media_type("archive.zip")

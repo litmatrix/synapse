@@ -104,6 +104,14 @@ def detect_media_type(
         normalized = media_type.split(";", 1)[0].strip().casefold()
         if normalized in _MEDIA_TYPES:
             return _MEDIA_TYPES[normalized]
+        if normalized == "pdf":
+            return "pdf"
+        if normalized == "docx":
+            return "docx"
+        if normalized in {"markdown", "md"}:
+            return "markdown"
+        if normalized in {"text", "txt"}:
+            return "text"
         if normalized in _MIME_TYPES:
             return _MIME_TYPES[normalized]
     raise IngestionError(
