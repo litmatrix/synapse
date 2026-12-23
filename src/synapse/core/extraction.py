@@ -23,6 +23,7 @@ from synapse.db.repositories import (
     RunRepository,
 )
 from synapse.db.repositories.entities import normalize_alias
+from synapse.domains.base import DomainProfile, resolve_concept_names
 
 DEFAULT_ALLOWED_ENTITY_TYPES = frozenset(
     {
@@ -41,11 +42,12 @@ def is_valid_curie(entity_id: str) -> bool:
 
 
 class ExtractionConstraints(BaseModel):
-    """Entity types accepted by Stage 2."""
+    """Concept types accepted by Stage 2."""
 
     allowed_entity_types: frozenset[EntityType] = Field(
         default_factory=lambda: DEFAULT_ALLOWED_ENTITY_TYPES
     )
+    allowed_concept_types: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -76,11 +78,17 @@ class EntityExtractionStage:
         pubtator: PubTator3Client,
         pipeline_version: str = "0.1.0",
         cancel_token: CancellationToken | None = None,
+        domain_profile: DomainProfile | None = None,
     ) -> None:
         self._engine = engine
         self._pubtator = pubtator
         self._pipeline_version = pipeline_version
         self._cancel_token = cancel_token
+        if domain_profile is None:
+            from synapse.domains.biomedical import BIOMEDICAL_PROFILE
+
+            domain_profile = BIOMEDICAL_PROFILE
+        self._domain_profile = domain_profile
 
     def _check_cancelled(self) -> None:
         if self._cancel_token is not None:
@@ -171,6 +179,14 @@ class EntityExtractionStage:
         constraints: ExtractionConstraints,
     ) -> ExtractionResult:
         self._check_cancelled()
+        allowed_concept_types = resolve_concept_names(
+            explicit=constraints.allowed_concept_types,
+            legacy_types=constraints.allowed_entity_types,
+            legacy_default=frozenset(
+                entity_type.value for entity_type in DEFAULT_ALLOWED_ENTITY_TYPES
+            ),
+            profile=self._domain_profile,
+        )
         raw_mentions = 0
         kept: list[tuple[int, EntityMention]] = []
         skipped_by_type: Counter[str] = Counter()
@@ -181,7 +197,7 @@ class EntityExtractionStage:
             mentions = annotations.get(pmid, [])
             raw_mentions += len(mentions)
             for mention in mentions:
-                if mention.entity_type not in constraints.allowed_entity_types:
+                if mention.entity_type.value not in allowed_concept_types:
                     skipped_by_type[mention.entity_type.value] += 1
                     continue
                 entity_id = mention.entity_id.strip()
@@ -204,9 +220,12 @@ class EntityExtractionStage:
             "annotated_pmids": annotated_pmids,
             "papers_without_annotations": without_annotations,
             "skipped_non_pubmed_paper_ids": context.skipped_non_pubmed_paper_ids,
-            "allowed_entity_types": sorted(
-                entity_type.value for entity_type in constraints.allowed_entity_types
-            ),
+            "allowed_entity_types": sorted(allowed_concept_types),
+            "concept_schema": {
+                "id": self._domain_profile.concepts.id,
+                "version": self._domain_profile.concepts.version,
+                "allowed_types": sorted(allowed_concept_types),
+            },
             "counts": {},
             "cooccurrence": {},
             "error": None,

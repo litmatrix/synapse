@@ -184,3 +184,21 @@ class DomainProfile(_StrictModel):
     claims: ClaimSchema
     validation: ValidationTemplate
     scoring: ScoringProfile
+
+
+def resolve_concept_names(
+    *,
+    explicit: frozenset[str] | None,
+    legacy_types: tuple[object, ...] | list[object] | frozenset[object],
+    legacy_default: frozenset[str],
+    profile: DomainProfile | None,
+) -> frozenset[str]:
+    """Resolve allowed concept type names from explicit, legacy, or profile config."""
+    if explicit is not None:
+        return frozenset(explicit)
+    legacy_values = frozenset(
+        str(item.value) if hasattr(item, "value") else str(item) for item in legacy_types
+    )
+    if profile is not None and legacy_values == legacy_default:
+        return frozenset(profile.concepts.default_allowed_types)
+    return legacy_values

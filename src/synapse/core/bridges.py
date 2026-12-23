@@ -23,6 +23,7 @@ from synapse.db.repositories import (
     EntityRepository,
     RunRepository,
 )
+from synapse.domains.base import DomainProfile, resolve_concept_names
 
 SCORING_VERSION = "bridge-score-v1"
 PMI_CAP = 10.0
@@ -38,6 +39,7 @@ class BridgeConstraints(BaseModel):
     allowed_entity_types: frozenset[EntityType] = Field(
         default_factory=lambda: DEFAULT_ALLOWED_ENTITY_TYPES
     )
+    allowed_concept_types: frozenset[str] | None = None
     specificity_lambda: float = Field(default=1.0, ge=0.0)
     freq_weight: float = Field(default=1.0, ge=0.0)
     pmi_weight: float = Field(default=1.0, ge=0.0)
@@ -244,10 +246,16 @@ class BridgeScoringStage:
         engine: Engine,
         pipeline_version: str = "0.1.0",
         cancel_token: CancellationToken | None = None,
+        domain_profile: DomainProfile | None = None,
     ) -> None:
         self._engine = engine
         self._pipeline_version = pipeline_version
         self._cancel_token = cancel_token
+        if domain_profile is None:
+            from synapse.domains.biomedical import BIOMEDICAL_PROFILE
+
+            domain_profile = BIOMEDICAL_PROFILE
+        self._domain_profile = domain_profile
 
     def _check_cancelled(self) -> None:
         if self._cancel_token is not None:
@@ -347,6 +355,14 @@ class BridgeScoringStage:
         constraints: BridgeConstraints,
     ) -> BridgeResult:
         self._check_cancelled()
+        allowed_concept_types = resolve_concept_names(
+            explicit=constraints.allowed_concept_types,
+            legacy_types=constraints.allowed_entity_types,
+            legacy_default=frozenset(
+                entity_type.value for entity_type in DEFAULT_ALLOWED_ENTITY_TYPES
+            ),
+            profile=self._domain_profile,
+        )
         paper_ids = [*context.paper_ids_a, *context.paper_ids_c]
         with session_scope(self._engine) as session:
             papers_a_by_entity: dict[str, list[tuple[int, str]]] = {}
@@ -393,7 +409,7 @@ class BridgeScoringStage:
             for entity_id in sorted(entity_types):
                 if entity_id in context.excluded_entity_ids:
                     continue
-                if entity_types[entity_id] not in constraints.allowed_entity_types:
+                if entity_types[entity_id].value not in allowed_concept_types:
                     continue
                 a_count = len(papers_a_by_entity.get(entity_id, []))
                 c_count = len(papers_c_by_entity.get(entity_id, []))
@@ -485,16 +501,19 @@ class BridgeScoringStage:
                     )
                 )
 
-            constraints_payload = constraints.model_dump(mode="json")
-            constraints_payload["allowed_entity_types"] = sorted(
-                entity_type.value for entity_type in constraints.allowed_entity_types
-            )
+            constraints_payload = constraints.model_dump(mode="json", exclude_none=True)
+            constraints_payload["allowed_entity_types"] = sorted(allowed_concept_types)
             stage_manifest: dict[str, Any] = {
                 "stage": "bridge_scoring",
                 "status": "completed",
                 "generated_at": utcnow().isoformat(),
                 "pipeline_version": self._pipeline_version,
                 "scoring_version": SCORING_VERSION,
+                "concept_schema": {
+                    "id": self._domain_profile.concepts.id,
+                    "version": self._domain_profile.concepts.version,
+                    "allowed_types": sorted(allowed_concept_types),
+                },
                 "constraints": constraints_payload,
                 "corpus": {
                     "scope_key": context.scope_key,

@@ -27,6 +27,7 @@ from synapse.db.repositories import (
     PaperRepository,
     RunRepository,
 )
+from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 
 FIXTURE_PATH = (
     Path(__file__).resolve().parents[1] / "fixtures" / "pubtator3" / "biocjson_sample.json"
@@ -446,6 +447,64 @@ def test_stage_validates_run_and_manifest(engine: Engine) -> None:
 
     with pytest.raises(ValueError):
         stage.run(run_id)
+
+
+def test_domain_profile_concept_schema_drives_default_filtering(engine: Engine) -> None:
+    run_id, _ = _seed_run(engine, a=["101"], c=["201"])
+    annotations = {
+        "101": [
+            _mention("MESH:D1", "Chemical one", EntityType.CHEMICAL),
+            _mention("NCBIGene:1", "Gene one", EntityType.GENE),
+        ],
+        "201": [_mention("NCBIGene:2", "Gene two", EntityType.GENE)],
+    }
+    profile = BIOMEDICAL_PROFILE.model_copy(
+        update={
+            "name": "custom-concepts",
+            "concepts": BIOMEDICAL_PROFILE.concepts.model_copy(
+                update={
+                    "id": "custom-concepts",
+                    "version": "2",
+                    "default_allowed_types": ("GENE",),
+                }
+            ),
+        }
+    )
+    stage = EntityExtractionStage(
+        engine=engine,
+        pubtator=_FakePubTator(annotations),  # type: ignore[arg-type]
+        domain_profile=profile,
+    )
+
+    result = stage.run(run_id)
+
+    assert result.stage_manifest["allowed_entity_types"] == ["GENE"]
+    assert result.stage_manifest["concept_schema"] == {
+        "id": "custom-concepts",
+        "version": "2",
+        "allowed_types": ["GENE"],
+    }
+    assert result.stage_manifest["counts"]["raw_mentions"] == 3
+    assert result.stage_manifest["counts"]["filtered_mentions"] == 2
+    assert result.stage_manifest["counts"]["skipped_by_type"] == {"CHEMICAL": 1}
+    with session_scope(engine) as session:
+        repo = EntityRepository(session)
+        assert repo.get("MESH:D1") is None
+        assert repo.get("NCBIGene:1") is not None
+        assert repo.get("NCBIGene:2") is not None
+
+    # Explicit concept types override the profile defaults.
+    stage_override = EntityExtractionStage(
+        engine=engine,
+        pubtator=_FakePubTator(annotations),  # type: ignore[arg-type]
+        domain_profile=profile,
+    )
+    override_result = stage_override.run(
+        run_id,
+        constraints=ExtractionConstraints(allowed_concept_types=frozenset({"CHEMICAL"})),
+    )
+    assert override_result.stage_manifest["allowed_entity_types"] == ["CHEMICAL"]
+    assert override_result.stage_manifest["counts"]["filtered_mentions"] == 1
 
 
 def test_fixture_surface_forms_are_grounded_in_passages() -> None:
