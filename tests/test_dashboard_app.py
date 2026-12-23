@@ -109,6 +109,7 @@ def test_dashboard_renders_completed_dossier_from_db(
         "Validate the proposed mechanistic chain.",
         "Protocol limitations",
         "Manifest keys:",
+        "Domain profile: `biomedical`",
     ):
         assert expected in marks
     metrics = {(metric.label, metric.value) for metric in at.metric}

@@ -84,6 +84,8 @@ def test_run_pipeline_completed_dossier_and_reads(
 
     detail = service.get_run(outcome.run_id)
     assert detail.dossier == outcome.detail.dossier
+    assert detail.domain_profile == "biomedical"
+    assert detail.domain_profile_version == "1"
     assert detail.dossier_error is None
     assert detail.dossier_json_path is not None and Path(detail.dossier_json_path).is_file()
     assert detail.dossier_markdown_path is not None
@@ -417,6 +419,18 @@ def test_invalid_request_and_corrupt_dossier_are_reported(
     assert invalid.success is False
     assert invalid.run_id is None
     assert invalid.error is not None
+    assert fakes.tracker.client_builds == 0
+
+    invalid_domain = service.run_pipeline(
+        RunRequest(
+            entity_a="fish oil",
+            entity_c="raynaud",
+            domain_profile="missing-domain",
+        )
+    )
+    assert invalid_domain.success is False
+    assert invalid_domain.error is not None
+    assert "unknown domain profile" in invalid_domain.error
     assert fakes.tracker.client_builds == 0
 
     outcome = service.run_pipeline(RunRequest(entity_a="fish oil", entity_c="raynaud"))

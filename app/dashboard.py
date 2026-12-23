@@ -295,7 +295,11 @@ def _render_verification_reports(detail: RunDetail) -> None:
 
 def _render_retrieval_provenance(detail: RunDetail) -> None:
     st.markdown("#### Retrieval provenance")
-    st.markdown(f"- Mode: `{detail.retrieval_mode}`")
+    st.markdown(
+        f"- Domain profile: `{detail.domain_profile}` "
+        f"v`{detail.domain_profile_version}`\n"
+        f"- Mode: `{detail.retrieval_mode}`"
+    )
     if detail.seeds:
         seed_rows = []
         for side in ("A", "C"):
