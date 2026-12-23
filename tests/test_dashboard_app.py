@@ -351,18 +351,22 @@ def test_dashboard_shows_live_stage_progress(
         _run_until(
             at,
             lambda: (
-                "Live progress log" in _markdown_text(at)
-                and "Grounded synthesis" in _markdown_text(at)
+                "✅ Retrieval" in _markdown_text(at)
+                and "✅ Entity extraction" in _markdown_text(at)
+                and "✅ Bridge scoring" in _markdown_text(at)
+                and "⏳ Grounded synthesis" in _markdown_text(at)
+                and "Live progress log" in _markdown_text(at)
             ),
         )
         marks = _markdown_text(at)
         assert not at.exception
         assert "✅ Retrieval" in marks
-        assert "Grounded synthesis" in marks
+        assert "✅ Entity extraction" in marks
+        assert "✅ Bridge scoring" in marks
+        assert "⏳ Grounded synthesis" in marks
         assert "Live progress log" in marks
-        assert "⏳" in marks
+        assert "Retrieval completed" in _dataframe_text(at)
         assert len(at.progress) >= 1
-        assert "Retrieval" in _dataframe_text(at)
     finally:
         release.set()
 
