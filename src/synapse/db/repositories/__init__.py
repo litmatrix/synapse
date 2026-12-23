@@ -11,6 +11,11 @@ from synapse.db.repositories.cooccurrence import CooccurrenceRepository
 from synapse.db.repositories.documents import DocumentRepository
 from synapse.db.repositories.entities import EntityRepository
 from synapse.db.repositories.hypotheses import HypothesisRepository
+from synapse.db.repositories.local_corpus import (
+    IngestionRepository,
+    LocalKnowledgeRepository,
+    LocalRunRepository,
+)
 from synapse.db.repositories.mentions import MentionRepository
 from synapse.db.repositories.papers import PaperRepository
 from synapse.db.repositories.runs import RunRepository
@@ -23,7 +28,10 @@ __all__ = [
     "EntityRepository",
     "HttpCacheRepository",
     "HypothesisRepository",
+    "IngestionRepository",
     "LLMCallRepository",
+    "LocalKnowledgeRepository",
+    "LocalRunRepository",
     "MentionRepository",
     "PaperRepository",
     "RunRepository",
