@@ -624,6 +624,39 @@ def test_runner_cancellation_marks_run_cancelled_and_resumes(engine: Engine, tmp
         assert run.manifest["pipeline"]["status"] == "completed"
 
 
+def test_runner_emits_structured_progress_events(engine: Engine, tmp_path: Any) -> None:
+    from synapse.pipeline.progress import PipelineProgressEvent
+
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    config = _config(tmp_path)
+    runner = _runner(engine, completion, tracker)
+    events: list[PipelineProgressEvent] = []
+
+    result = runner.run(config, progress_callback=events.append)
+
+    assert events[0].kind == "run_created"
+    assert events[0].run_id == result.run_id
+    assert events[0].message.startswith("Created run")
+    started = [event.stage for event in events if event.kind == "stage_started"]
+    completed = [event.stage for event in events if event.kind == "stage_completed"]
+    assert started == ["retrieval", "entity_extraction", "bridge_scoring", "synthesis", "dossier"]
+    assert completed == started
+    assert all(
+        event.data.get("duration_seconds") is not None
+        for event in events
+        if event.kind == "stage_completed"
+    )
+    assert any(event.message == "Writing dossier artifacts" for event in events)
+    assert events[-1].kind == "run_completed"
+    assert events[-1].run_id == result.run_id
+
+    cached_events: list[PipelineProgressEvent] = []
+    cached = runner.run(config, progress_callback=cached_events.append)
+    assert cached.cached is True
+    assert [event.kind for event in cached_events] == ["run_cached", "run_completed"]
+
+
 def test_runner_seed_paper_and_hybrid_modes(engine: Engine, tmp_path: Any) -> None:
     completion = _FakeCompletion()
     tracker = _Tracker()

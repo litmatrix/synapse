@@ -32,6 +32,11 @@ from synapse.db.repositories import (
 )
 from synapse.pipeline.clients import PipelineClients, build_pipeline_clients
 from synapse.pipeline.config import RunConfig
+from synapse.pipeline.progress import (
+    STAGE_LABELS,
+    PipelineProgressEvent,
+    ProgressEventKind,
+)
 
 PIPELINE_STAGES: tuple[str, ...] = (
     "retrieval",
@@ -41,6 +46,7 @@ PIPELINE_STAGES: tuple[str, ...] = (
     "dossier",
 )
 logger = logging.getLogger("synapse.pipeline")
+ProgressCallback = Callable[[PipelineProgressEvent], None]
 
 
 class PipelineError(Exception):
@@ -130,6 +136,32 @@ class PipelineRunner:
         return (
             Path(config.output_dir) if config.output_dir is not None else self._settings.report_dir
         )
+
+    def _emit_progress(
+        self,
+        callback: ProgressCallback | None,
+        kind: ProgressEventKind,
+        message: str,
+        *,
+        run_id: str | None = None,
+        stage: str | None = None,
+        status: str | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        if callback is None:
+            return
+        event = PipelineProgressEvent(
+            kind=kind,
+            message=message,
+            run_id=run_id,
+            stage=stage,
+            status=status,
+            data=dict(data or {}),
+        )
+        try:
+            callback(event)
+        except Exception:
+            self._log.debug("progress callback failed", exc_info=True)
 
     def _read_run(self, run_id: str) -> tuple[RunStatus, dict[str, Any]] | None:
         with session_scope(self._engine) as session:
@@ -587,13 +619,23 @@ class PipelineRunner:
         clients: PipelineClients,
         output_dir: Path,
         cancel_token: CancellationToken | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> None:
         set_cancel_token = getattr(clients.llm, "set_cancel_token", None)
         if callable(set_cancel_token):
             set_cancel_token(cancel_token)
         for stage in PIPELINE_STAGES:
+            label = STAGE_LABELS.get(stage, stage)
             if self._stage_complete(run_id, stage):
                 self._log.info("stage %s skipped (already completed)", stage)
+                self._emit_progress(
+                    progress_callback,
+                    "stage_skipped",
+                    f"{label} skipped (already completed)",
+                    run_id=run_id,
+                    stage=stage,
+                    status="completed",
+                )
                 continue
             stage_started = False
             started = time.monotonic()
@@ -602,6 +644,14 @@ class PipelineRunner:
                     cancel_token.raise_if_cancelled(run_id=run_id, stage=stage)
                 self._mark_stage_running(run_id, stage)
                 stage_started = True
+                self._emit_progress(
+                    progress_callback,
+                    "stage_started",
+                    f"{label} started",
+                    run_id=run_id,
+                    stage=stage,
+                    status="running",
+                )
                 self._run_stage(
                     stage,
                     run_id=run_id,
@@ -619,16 +669,42 @@ class PipelineRunner:
                     self._mark_stage_cancelled(run_id, stage, message)
                 self._mark_pipeline_cancelled(run_id, message)
                 self._log.info("stage %s cancelled", stage)
+                self._emit_progress(
+                    progress_callback,
+                    "stage_cancelled",
+                    f"{label} cancelled",
+                    run_id=run_id,
+                    stage=stage,
+                    status="cancelled",
+                )
                 raise PipelineCancelledError(message, run_id=run_id, stage=stage) from exc
             except Exception as exc:
                 self._mark_stage_failed(run_id, stage, str(exc))
                 self._mark_pipeline_failed(run_id, str(exc))
                 self._log.error("stage %s failed: %s", stage, exc)
+                self._emit_progress(
+                    progress_callback,
+                    "stage_failed",
+                    f"{label} failed: {exc}",
+                    run_id=run_id,
+                    stage=stage,
+                    status="failed",
+                )
                 raise PipelineError(f"{stage} failed: {exc}", run_id=run_id, stage=stage) from exc
+            elapsed = time.monotonic() - started
             self._log.info(
                 "stage %s completed in %.2fs",
                 stage,
-                time.monotonic() - started,
+                elapsed,
+            )
+            self._emit_progress(
+                progress_callback,
+                "stage_completed",
+                f"{label} completed in {elapsed:.1f}s",
+                run_id=run_id,
+                stage=stage,
+                status="completed",
+                data={"duration_seconds": round(elapsed, 2)},
             )
 
     def run(
@@ -638,6 +714,7 @@ class PipelineRunner:
         resume_run_id: str | None = None,
         force: bool = False,
         cancel_token: CancellationToken | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> PipelineResult:
         config_hash = config.fingerprint()
         output_dir = self._output_dir(config)
@@ -688,21 +765,54 @@ class PipelineRunner:
                 config.entity_c_text,
                 config_hash[:12],
             )
+            self._emit_progress(
+                progress_callback,
+                "run_created",
+                f"Created run {run_id[:8]} ({config.entity_a_text} → {config.entity_c_text})",
+                run_id=run_id,
+                status="running",
+                data={"config_hash": config_hash},
+            )
         elif cached:
             self._log.info("reusing completed run %s (config=%s)", run_id, config_hash[:12])
+            self._emit_progress(
+                progress_callback,
+                "run_cached",
+                f"Reusing cached completed run {run_id[:8]}",
+                run_id=run_id,
+                status="completed",
+                data={"config_hash": config_hash},
+            )
         else:
             self._prepare_resume_run(run_id, config, config_hash)
             self._log.info("resuming run %s (config=%s)", run_id, config_hash[:12])
+            self._emit_progress(
+                progress_callback,
+                "run_resumed",
+                f"Resuming run {run_id[:8]}",
+                run_id=run_id,
+                status="running",
+                data={"config_hash": config_hash},
+            )
 
         if cached:
             self._materialize_dossier(run_id, output_dir)
-            return self._build_result(
+            result = self._build_result(
                 run_id=run_id,
                 config_hash=config_hash,
                 cached=True,
                 resumed=False,
                 output_dir=output_dir,
             )
+            self._emit_progress(
+                progress_callback,
+                "run_completed",
+                f"Cached run {run_id[:8]} is ready",
+                run_id=run_id,
+                status="completed",
+                data={"cached": True},
+            )
+            return result
 
         clients: PipelineClients | None = None
         try:
@@ -713,14 +823,54 @@ class PipelineRunner:
                 clients=clients,
                 output_dir=output_dir,
                 cancel_token=cancel_token,
+                progress_callback=progress_callback,
+            )
+            self._emit_progress(
+                progress_callback,
+                "message",
+                "Writing dossier artifacts",
+                run_id=run_id,
+                stage="dossier",
+                status="running",
             )
             self._materialize_dossier(run_id, output_dir)
             self._mark_pipeline_completed(run_id)
-        except (PipelineError, PipelineCancelledError):
+            self._emit_progress(
+                progress_callback,
+                "run_completed",
+                f"Run {run_id[:8]} completed successfully",
+                run_id=run_id,
+                status="completed",
+            )
+        except PipelineCancelledError:
+            self._emit_progress(
+                progress_callback,
+                "run_cancelled",
+                f"Run {run_id[:8]} cancelled",
+                run_id=run_id,
+                status="cancelled",
+            )
+            raise
+        except PipelineError as exc:
+            self._emit_progress(
+                progress_callback,
+                "run_failed",
+                f"Run {run_id[:8]} failed: {exc}",
+                run_id=run_id,
+                stage=exc.stage,
+                status="failed",
+            )
             raise
         except Exception as exc:
             self._mark_pipeline_failed(run_id, str(exc))
             self._log.error("pipeline failed: %s", exc)
+            self._emit_progress(
+                progress_callback,
+                "run_failed",
+                f"Run {run_id[:8]} failed: {exc}",
+                run_id=run_id,
+                status="failed",
+            )
             raise PipelineError(str(exc), run_id=run_id, stage="pipeline") from exc
         finally:
             if clients is not None:
