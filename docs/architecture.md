@@ -119,12 +119,16 @@ or another LiteLLM-compatible provider.
 
 ### 3. Stage 1 — Retrieval
 
-Queries PubMed for A-side and C-side papers plus a direct A∩C query. Applies
-publication-year cutoffs, deterministic caps, and records truncation flags.
-Direct A/C co-mention papers are excluded from both corpora. Metadata and
-abstracts are fetched, bounded cross-citations are checked via Europe PMC, and
-overlap/disjointness metrics are computed. Normalized papers, run membership,
-corpus scope key/hash, and the retrieval manifest are persisted.
+Stage 1 supports entity-pair queries, explicit A/C seed-paper groups (PMID or
+DOI), and a hybrid of both. Seed papers are expanded through bounded Europe PMC
+references/citations; expansion candidates respect publication-year bounds while
+explicit seeds are retained with a warning when out of range. Direct A/C
+co-mention papers are excluded from both corpora. Metadata and abstracts are
+fetched, bounded cross-citations are checked via Europe PMC, and
+overlap/disjointness metrics are computed. Seed-only runs mark direct
+co-occurrence as unchecked in novelty scoring. Normalized papers, run
+membership, corpus scope key/hash, seed resolution/expansion provenance, and the
+retrieval manifest are persisted.
 
 ### 4. Stage 2 — Entity Extraction
 

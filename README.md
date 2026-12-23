@@ -78,6 +78,16 @@ uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 \
 uv run synapse run --resume <run-id>
 uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 --force
 
+# Seed-paper discovery from A-side and C-side seed papers (PMID or DOI)
+uv run synapse run --retrieval-mode seed-papers \
+  --seed-a PMID:101 --seed-c "DOI:10.1000/example" \
+  --seed-expansion both --before-year 1986
+
+# Hybrid discovery: entity queries plus bounded seed-paper expansion
+uv run synapse run --a "fish oil" --c "raynaud" \
+  --seed-a PMID:101 --seed-c PMID:201 \
+  --seed-expansion references --seed-max-hops 1 --seed-results-per-seed 25
+
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
 uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
@@ -109,18 +119,20 @@ server with Ctrl+C in the shell.
 - Viewing existing dossiers requires no API keys or network access. Runs that
   are incomplete, cancelled, or failed show their status, error, and per-stage
   state.
-- The **Run New** tab accepts entities A and C, an optional publication-year
-  cutoff (the year field is always editable and is used only when the cutoff
-  box is checked), and advanced retrieval/LLM budget limits. Submitting a
-  configuration that already completed reuses the cached run without external
-  calls; a fresh run requires the configured source and LLM providers.
+- The **Run New** tab accepts a retrieval mode: entity pair, seed papers, or
+  hybrid; optional publication-year cutoff and seed expansion settings; and
+  advanced retrieval/LLM budget limits. Seed text areas accept one PMID or DOI
+  per line. Submitting a configuration that already completed reuses the cached
+  run without external calls; a fresh run requires the configured source and
+  LLM providers.
 - Runs execute in a background job while the UI updates. **Stop pipeline**
   requests cooperative cancellation, stops at the next safe pipeline boundary,
   marks the run `cancelled`, and preserves completed stages so running the same
   query again resumes from the first incomplete stage.
 - **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
   causal chain, experimental protocol, bridge network, citations, verification
-  reports, models/prompt/rubric versions, and JSON/Markdown dossier downloads.
+  reports, models/prompt/rubric versions, seed resolution/expansion provenance,
+  and JSON/Markdown dossier downloads.
 
 ## Evaluation & Swanson Benchmark
 
@@ -175,19 +187,41 @@ OpenAlex were probed and deferred for the MVP; see
 
 ## Retrieval (Stage 1)
 
-`core/retrieval.py` turns an entity pair `(A, C)` into a repeatable corpus:
+`core/retrieval.py` builds a repeatable two-sided corpus from one of three
+retrieval modes:
 
-- Queries use quoted title/abstract phrases with optional synonyms and MeSH
-  expansion; publication-year cutoffs are mapped to paired PubMed date bounds.
-- Breadth limits cap retrieved IDs and included papers deterministically by
-  sorting PMIDs before capping; truncation flags are recorded.
-- Direct A/C co-mention papers are excluded from both sides and persisted as
-  `EXCLUDED` run papers.
+- **`entity_pair`**: PubMed queries for entity A and entity C, plus a direct
+  A∩C query (the default, unchanged behavior).
+- **`seed_papers`**: explicit A-side and C-side seed papers identified by PMID
+  or DOI (resolved via PubMed). Each side is expanded through bounded Europe PMC
+  references and/or citations.
+- **`hybrid`**: entity-pair queries plus A/C seed-paper expansion, merged with
+  seeds first, then query hits, then deterministically ranked expansion
+  candidates.
+
+Seed expansion defaults to both references and citations, one hop, and a bounded
+number of results per seed; all limits are configurable. Expansion candidates
+respect publication-year bounds, while explicit seeds remain anchors and emit a
+warning when outside bounds. The run manifest records raw seed identifiers,
+resolved PMIDs and statuses, expansion directions/hops/counts/truncation, and
+retrieval warnings.
+
+- Entity queries use quoted title/abstract phrases with optional synonyms and
+  MeSH expansion; publication-year cutoffs map to paired PubMed date bounds.
+- Breadth limits cap retrieved IDs and included papers deterministically;
+  truncation flags are recorded.
+- Direct A/C co-mention papers and overlap are excluded from both sides and
+  persisted as `EXCLUDED` run papers where metadata is available.
 - Overlap and bounded citation cross-link metrics determine a `disjoint`,
   `semi_disjoint`, or `connected` status.
-- The full run manifest (queries, counts, limits, metrics, sorted PMIDs, and a
-  `corpus_hash`/`scope_key`) is stored in `runs.manifest`; normalized papers are
-  upserted into `papers` and run membership into `run_papers`.
+- Seed-only runs cannot run a direct entity co-occurrence query; the manifest
+  marks `direct_cooccurrence_checked: false`, novelty scoring withholds the
+  direct-absence component, and the dossier emits
+  `direct_cooccurrence_unchecked`.
+- The corpus `corpus_hash`/`scope_key` includes retrieval mode, normalized
+  seeds, expansion settings, and final A/C PMIDs; the full manifest is stored
+  in `runs.manifest`, normalized papers are upserted into `papers`, and run
+  membership into `run_papers`.
 
 ## Entity Extraction (Stage 2)
 
@@ -373,8 +407,9 @@ src/synapse/
 │   └── report.py      # JSON/Markdown report writer
 ├── core/
 │   ├── queries.py     # retrieval query builder and constraints
+│   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── disjointness.py # overlap and citation cross-link metrics
-│   ├── retrieval.py   # Stage 1 retrieval and manifest persistence
+│   ├── retrieval.py   # Stage 1 entity-pair/seed/hybrid retrieval and manifest persistence
 │   ├── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
 │   ├── bridges.py     # Stage 3 bridge graph construction and scoring
 │   ├── synthesis.py   # Stage 4 grounded synthesis, verifier, and critic
