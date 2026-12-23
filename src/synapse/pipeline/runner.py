@@ -543,6 +543,10 @@ class PipelineRunner:
                 constraints=config.retrieval,
                 query_a=QuerySpec(text=config.entity_a_text, synonyms=config.a_synonyms),
                 query_c=QuerySpec(text=config.entity_c_text, synonyms=config.c_synonyms),
+                retrieval_mode=config.retrieval_mode,
+                seed_papers_a=config.seed_papers_a,
+                seed_papers_c=config.seed_papers_c,
+                seed_expansion=config.seed_expansion,
             )
         elif stage == "entity_extraction":
             EntityExtractionStage(

@@ -28,6 +28,11 @@ from synapse.core.queries import (
     corpus_scope_key,
     date_bounds,
 )
+from synapse.core.seeds import (
+    RetrievalMode,
+    SeedExpansionConstraints,
+    SeedPaper,
+)
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus, utcnow
 from synapse.db.engine import session_scope
 from synapse.db.models import RunPaper
@@ -37,6 +42,16 @@ SEARCH_PAGE_SIZE = 500
 _SECRET_CONFIG_KEYS = frozenset(
     {"api_key", "api-key", "apikey", "secret", "token", "access_token", "password"}
 )
+
+
+def _within_year_bounds(pub_year: int | None, constraints: RetrievalConstraints) -> bool:
+    if constraints.after_year is None and constraints.before_year is None:
+        return True
+    if pub_year is None:
+        return False
+    if constraints.after_year is not None and pub_year < constraints.after_year:
+        return False
+    return not (constraints.before_year is not None and pub_year >= constraints.before_year)
 
 
 def _canonical_json(payload: Any) -> str:
@@ -160,12 +175,137 @@ class RetrievalStage:
             start += request_size
         return total, sorted(set(collected)), total > limit
 
+    def _resolve_seeds(
+        self,
+        seeds: tuple[SeedPaper, ...],
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        resolved: list[str] = []
+        entries: list[dict[str, Any]] = []
+        for seed in seeds:
+            self._check_cancelled()
+            pmid: str | None = None
+            resolution: str | None = None
+            if seed.kind == "pmid":
+                pmid = seed.value
+                resolution = "pmid"
+            else:
+                result = self._pubmed.search(f'"{seed.value}"[doi]', retmax=1)
+                if result.pmids:
+                    pmid = result.pmids[0].strip() or None
+                    resolution = "pubmed_doi_search"
+            entries.append(
+                {
+                    "input": seed.canonical,
+                    "kind": seed.kind,
+                    "value": seed.value,
+                    "resolved_pmid": pmid,
+                    "resolution": resolution,
+                    "status": "resolved" if pmid is not None else "unresolved",
+                }
+            )
+            if pmid is not None and pmid not in resolved:
+                resolved.append(pmid)
+        return resolved, entries
+
+    def _expand_seeds(
+        self,
+        seed_pmids: list[str],
+        *,
+        expansion: SeedExpansionConstraints,
+    ) -> tuple[list[str], dict[str, Any]]:
+        directions = sorted(expansion.directions)
+        manifest: dict[str, Any] = {
+            "available": self._europepmc is not None,
+            "directions": directions,
+            "max_hops": expansion.max_hops,
+            "max_results_per_seed": expansion.max_results_per_seed,
+            "hops": 0,
+            "source_papers_expanded": 0,
+            "raw_records": 0,
+            "skipped_no_pmid": 0,
+            "candidate_count": 0,
+            "truncated": False,
+        }
+        if not seed_pmids or not directions or self._europepmc is None:
+            return [], manifest
+
+        support: dict[str, int] = {}
+        visited: set[str] = set()
+        seed_set = set(seed_pmids)
+        frontier = list(seed_pmids)
+        limit = expansion.max_results_per_seed
+        page_size = min(100, limit)
+        max_pages = max(1, (limit + page_size - 1) // page_size)
+        raw_records = 0
+        skipped_no_pmid = 0
+        truncated = False
+        hops_completed = 0
+
+        for hop in range(1, expansion.max_hops + 1):
+            if not frontier:
+                break
+            hops_completed = hop
+            next_candidates: set[str] = set()
+            for source in frontier:
+                if source in visited:
+                    continue
+                visited.add(source)
+                for direction in directions:
+                    self._check_cancelled()
+                    if direction == "references":
+                        records = self._europepmc.references(
+                            source,
+                            page_size=page_size,
+                            max_pages=max_pages,
+                            limit=limit,
+                        )
+                    else:
+                        records = self._europepmc.citations(
+                            source,
+                            page_size=page_size,
+                            max_pages=max_pages,
+                            limit=limit,
+                        )
+                    if len(records) >= limit:
+                        truncated = True
+                    for record in records[:limit]:
+                        raw_records += 1
+                        raw_pmid = record.pmid
+                        if raw_pmid is None:
+                            skipped_no_pmid += 1
+                            continue
+                        pmid = raw_pmid.strip()
+                        if not pmid.isdigit():
+                            skipped_no_pmid += 1
+                            continue
+                        if pmid in seed_set:
+                            continue
+                        support[pmid] = support.get(pmid, 0) + 1
+                        next_candidates.add(pmid)
+            ranked_so_far = sorted(support, key=lambda pmid: (-support[pmid], pmid))
+            frontier = [pmid for pmid in ranked_so_far if pmid not in visited][
+                : expansion.max_seeds_per_side
+            ]
+
+        ranked = sorted(support, key=lambda pmid: (-support[pmid], pmid))
+        manifest.update(
+            {
+                "hops": hops_completed,
+                "source_papers_expanded": len(visited),
+                "raw_records": raw_records,
+                "skipped_no_pmid": skipped_no_pmid,
+                "candidate_count": len(ranked),
+                "truncated": truncated,
+            }
+        )
+        return ranked, manifest
+
     def _corpus_hash(
         self,
         *,
-        query_a: str,
-        query_c: str,
-        direct_query: str,
+        query_a: str | None,
+        query_c: str | None,
+        direct_query: str | None,
         mindate: str | None,
         maxdate: str | None,
         constraints: RetrievalConstraints,
@@ -173,8 +313,12 @@ class RetrievalStage:
         pmids_c: list[str],
         direct_pmids: list[str],
         direct_count: int,
+        retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR,
+        seed_papers_a: tuple[SeedPaper, ...] = (),
+        seed_papers_c: tuple[SeedPaper, ...] = (),
+        seed_expansion: SeedExpansionConstraints | None = None,
     ) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "pipeline_version": self._pipeline_version,
             "query_a": query_a,
             "query_c": query_c,
@@ -187,6 +331,22 @@ class RetrievalStage:
             "direct_pmids": direct_pmids,
             "direct_cooccurrence_count": direct_count,
         }
+        if retrieval_mode is not RetrievalMode.ENTITY_PAIR:
+            expansion = seed_expansion or SeedExpansionConstraints()
+            payload.update(
+                {
+                    "retrieval_mode": retrieval_mode.value,
+                    "seed_papers_a": [seed.canonical for seed in seed_papers_a],
+                    "seed_papers_c": [seed.canonical for seed in seed_papers_c],
+                    "seed_expansion": {
+                        "directions": sorted(expansion.directions),
+                        "max_hops": expansion.max_hops,
+                        "max_results_per_seed": expansion.max_results_per_seed,
+                        "max_seeds_per_side": expansion.max_seeds_per_side,
+                    },
+                    "retrieval_extension_version": "seed-hybrid-v1",
+                }
+            )
         return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
     def _prepare_queries(
@@ -215,6 +375,10 @@ class RetrievalStage:
         query_a: QuerySpec | None = None,
         query_c: QuerySpec | None = None,
         config_snapshot: Mapping[str, Any] | None = None,
+        retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR,
+        seed_papers_a: tuple[SeedPaper, ...] = (),
+        seed_papers_c: tuple[SeedPaper, ...] = (),
+        seed_expansion: SeedExpansionConstraints | None = None,
     ) -> RetrievalResult:
         resolved_constraints = constraints or RetrievalConstraints()
         entity_a_text = entity_a.strip()
@@ -244,6 +408,10 @@ class RetrievalStage:
                 mindate=mindate,
                 maxdate=maxdate,
                 manage_status=True,
+                retrieval_mode=retrieval_mode,
+                seed_papers_a=seed_papers_a,
+                seed_papers_c=seed_papers_c,
+                seed_expansion=seed_expansion,
             )
         except PipelineCancelledError:
             raise
@@ -260,6 +428,10 @@ class RetrievalStage:
         constraints: RetrievalConstraints | None = None,
         query_a: QuerySpec | None = None,
         query_c: QuerySpec | None = None,
+        retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR,
+        seed_papers_a: tuple[SeedPaper, ...] = (),
+        seed_papers_c: tuple[SeedPaper, ...] = (),
+        seed_expansion: SeedExpansionConstraints | None = None,
     ) -> RetrievalResult:
         """Run Stage 1 inside an orchestrator-owned run without changing status."""
         resolved_constraints = constraints or RetrievalConstraints()
@@ -288,6 +460,10 @@ class RetrievalStage:
             mindate=mindate,
             maxdate=maxdate,
             manage_status=False,
+            retrieval_mode=retrieval_mode,
+            seed_papers_a=seed_papers_a,
+            seed_papers_c=seed_papers_c,
+            seed_expansion=seed_expansion,
         )
 
     def _execute(
@@ -303,48 +479,240 @@ class RetrievalStage:
         mindate: str | None,
         maxdate: str | None,
         manage_status: bool = True,
+        retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR,
+        seed_papers_a: tuple[SeedPaper, ...] = (),
+        seed_papers_c: tuple[SeedPaper, ...] = (),
+        seed_expansion: SeedExpansionConstraints | None = None,
     ) -> RetrievalResult:
         self._check_cancelled()
-        total_a, raw_a, search_truncated_a = self._search_pmids(
-            query_a,
-            mindate=mindate,
-            maxdate=maxdate,
-            limit=constraints.max_search_ids,
-        )
-        self._check_cancelled()
-        total_c, raw_c, search_truncated_c = self._search_pmids(
-            query_c,
-            mindate=mindate,
-            maxdate=maxdate,
-            limit=constraints.max_search_ids,
-        )
-        self._check_cancelled()
-        direct_count, direct_pmids, direct_truncated = self._search_pmids(
-            direct_query,
-            mindate=mindate,
-            maxdate=maxdate,
-            limit=constraints.max_direct_ids,
-        )
+        mode = retrieval_mode
+        expansion_constraints = seed_expansion or SeedExpansionConstraints()
+        query_manifest_a = query_a if mode is not RetrievalMode.SEED_PAPERS else None
+        query_manifest_c = query_c if mode is not RetrievalMode.SEED_PAPERS else None
+        direct_manifest_query = direct_query if mode is not RetrievalMode.SEED_PAPERS else None
+
+        if mode in {RetrievalMode.ENTITY_PAIR, RetrievalMode.HYBRID}:
+            total_a, query_raw_a, search_truncated_a = self._search_pmids(
+                query_a,
+                mindate=mindate,
+                maxdate=maxdate,
+                limit=constraints.max_search_ids,
+            )
+            self._check_cancelled()
+            total_c, query_raw_c, search_truncated_c = self._search_pmids(
+                query_c,
+                mindate=mindate,
+                maxdate=maxdate,
+                limit=constraints.max_search_ids,
+            )
+            self._check_cancelled()
+            direct_count, direct_pmids, direct_truncated = self._search_pmids(
+                direct_query,
+                mindate=mindate,
+                maxdate=maxdate,
+                limit=constraints.max_direct_ids,
+            )
+        else:
+            total_a = total_c = direct_count = 0
+            query_raw_a = []
+            query_raw_c = []
+            search_truncated_a = False
+            search_truncated_c = False
+            direct_pmids = []
+            direct_truncated = False
         self._check_cancelled()
 
-        overlap = overlap_metrics(raw_a, raw_c)
-        excluded_ids = set(direct_pmids) | (set(raw_a) & set(raw_c))
-        clean_a = sorted(set(raw_a) - excluded_ids)
-        clean_c = sorted(set(raw_c) - excluded_ids)
-        corpus_truncated_a = len(clean_a) > constraints.max_papers_per_side
-        corpus_truncated_c = len(clean_c) > constraints.max_papers_per_side
-        candidate_a = clean_a[: constraints.max_papers_per_side]
-        candidate_c = clean_c[: constraints.max_papers_per_side]
+        warnings: list[str] = []
 
-        fetch_pmids = list(dict.fromkeys([*candidate_a, *candidate_c, *direct_pmids]))
+        def _empty_expansion_side() -> dict[str, Any]:
+            return {
+                "available": self._europepmc is not None,
+                "directions": sorted(expansion_constraints.directions),
+                "max_hops": expansion_constraints.max_hops,
+                "max_results_per_seed": expansion_constraints.max_results_per_seed,
+                "hops": 0,
+                "source_papers_expanded": 0,
+                "raw_records": 0,
+                "skipped_no_pmid": 0,
+                "candidate_count": 0,
+                "candidate_cap_truncated": False,
+                "filtered_by_date_bounds": 0,
+                "accepted_pmids": 0,
+                "truncated": False,
+            }
+
+        resolved_seed_pmids_a: list[str] = []
+        resolved_seed_pmids_c: list[str] = []
+        seed_manifest_a: list[dict[str, Any]] = []
+        seed_manifest_c: list[dict[str, Any]] = []
+        expansion_ranked_a: list[str] = []
+        expansion_ranked_c: list[str] = []
+        expansion_manifest_a = _empty_expansion_side()
+        expansion_manifest_c = _empty_expansion_side()
+
+        if mode is RetrievalMode.ENTITY_PAIR:
+            overlap = overlap_metrics(query_raw_a, query_raw_c)
+            excluded_ids = set(direct_pmids) | (set(query_raw_a) & set(query_raw_c))
+            clean_a = sorted(set(query_raw_a) - excluded_ids)
+            clean_c = sorted(set(query_raw_c) - excluded_ids)
+            corpus_truncated_a = len(clean_a) > constraints.max_papers_per_side
+            corpus_truncated_c = len(clean_c) > constraints.max_papers_per_side
+            candidate_a = clean_a[: constraints.max_papers_per_side]
+            candidate_c = clean_c[: constraints.max_papers_per_side]
+            fetch_pmids = list(dict.fromkeys([*candidate_a, *candidate_c, *direct_pmids]))
+            raw_count_a = len(query_raw_a)
+            raw_count_c = len(query_raw_c)
+        else:
+            resolved_seed_pmids_a, seed_manifest_a = self._resolve_seeds(seed_papers_a)
+            resolved_seed_pmids_c, seed_manifest_c = self._resolve_seeds(seed_papers_c)
+            expansion_ranked_a, expansion_manifest_a = self._expand_seeds(
+                resolved_seed_pmids_a,
+                expansion=expansion_constraints,
+            )
+            expansion_ranked_c, expansion_manifest_c = self._expand_seeds(
+                resolved_seed_pmids_c,
+                expansion=expansion_constraints,
+            )
+            raw_a_set = set(query_raw_a) | set(resolved_seed_pmids_a) | set(expansion_ranked_a)
+            raw_c_set = set(query_raw_c) | set(resolved_seed_pmids_c) | set(expansion_ranked_c)
+            overlap = overlap_metrics(sorted(raw_a_set), sorted(raw_c_set))
+            excluded_ids = set(direct_pmids) | (raw_a_set & raw_c_set)
+            query_candidate_a = sorted(set(query_raw_a) - excluded_ids)[
+                : constraints.max_papers_per_side
+            ]
+            query_candidate_c = sorted(set(query_raw_c) - excluded_ids)[
+                : constraints.max_papers_per_side
+            ]
+            expansion_unexcluded_a = [
+                pmid for pmid in expansion_ranked_a if pmid not in excluded_ids
+            ]
+            expansion_unexcluded_c = [
+                pmid for pmid in expansion_ranked_c if pmid not in excluded_ids
+            ]
+            expansion_fetch_a = expansion_unexcluded_a[: constraints.max_search_ids]
+            expansion_fetch_c = expansion_unexcluded_c[: constraints.max_search_ids]
+            expansion_cap_truncated_a = len(expansion_unexcluded_a) > len(expansion_fetch_a)
+            expansion_cap_truncated_c = len(expansion_unexcluded_c) > len(expansion_fetch_c)
+            fetch_pmids = list(
+                dict.fromkeys(
+                    [
+                        *resolved_seed_pmids_a,
+                        *query_candidate_a,
+                        *expansion_fetch_a,
+                        *resolved_seed_pmids_c,
+                        *query_candidate_c,
+                        *expansion_fetch_c,
+                        *direct_pmids,
+                    ]
+                )
+            )
+            raw_count_a = len(raw_a_set)
+            raw_count_c = len(raw_c_set)
+
         self._check_cancelled()
         articles = self._pubmed.fetch(fetch_pmids) if fetch_pmids else []
         self._check_cancelled()
         articles_by_pmid = {article.pmid: article for article in articles}
-        included_a = [pmid for pmid in candidate_a if pmid in articles_by_pmid]
-        included_c = [pmid for pmid in candidate_c if pmid in articles_by_pmid]
-        excluded_pmids = [pmid for pmid in direct_pmids if pmid in articles_by_pmid]
-        missing_pmids = [pmid for pmid in fetch_pmids if pmid not in articles_by_pmid]
+
+        if mode is RetrievalMode.ENTITY_PAIR:
+            included_a = [pmid for pmid in candidate_a if pmid in articles_by_pmid]
+            included_c = [pmid for pmid in candidate_c if pmid in articles_by_pmid]
+            excluded_pmids = [pmid for pmid in direct_pmids if pmid in articles_by_pmid]
+            missing_pmids = [pmid for pmid in fetch_pmids if pmid not in articles_by_pmid]
+            expanded_pmids_a: list[str] = []
+            expanded_pmids_c: list[str] = []
+        else:
+
+            def _filter_expansion(pmids: list[str]) -> tuple[list[str], int]:
+                accepted: list[str] = []
+                filtered = 0
+                for pmid in pmids:
+                    article = articles_by_pmid.get(pmid)
+                    if article is None:
+                        continue
+                    if not _within_year_bounds(article.pub_year, constraints):
+                        filtered += 1
+                        continue
+                    accepted.append(pmid)
+                return accepted, filtered
+
+            expanded_valid_a, filtered_a = _filter_expansion(expansion_fetch_a)
+            expanded_valid_c, filtered_c = _filter_expansion(expansion_fetch_c)
+            query_valid_a = [pmid for pmid in query_candidate_a if pmid in articles_by_pmid]
+            query_valid_c = [pmid for pmid in query_candidate_c if pmid in articles_by_pmid]
+
+            def _merge_side(
+                seeds: list[str],
+                query_pmids: list[str],
+                expanded_pmids: list[str],
+            ) -> list[str]:
+                ordered: list[str] = []
+                seen: set[str] = set()
+                for pmid in [*seeds, *query_pmids, *expanded_pmids]:
+                    if pmid in excluded_ids or pmid in seen:
+                        continue
+                    if pmid not in articles_by_pmid:
+                        continue
+                    seen.add(pmid)
+                    ordered.append(pmid)
+                return ordered
+
+            ordered_a = _merge_side(resolved_seed_pmids_a, query_valid_a, expanded_valid_a)
+            ordered_c = _merge_side(resolved_seed_pmids_c, query_valid_c, expanded_valid_c)
+            corpus_truncated_a = len(ordered_a) > constraints.max_papers_per_side
+            corpus_truncated_c = len(ordered_c) > constraints.max_papers_per_side
+            included_a = ordered_a[: constraints.max_papers_per_side]
+            included_c = ordered_c[: constraints.max_papers_per_side]
+            included_set_a = set(included_a)
+            included_set_c = set(included_c)
+            expanded_pmids_a = sorted(pmid for pmid in expanded_valid_a if pmid in included_set_a)
+            expanded_pmids_c = sorted(pmid for pmid in expanded_valid_c if pmid in included_set_c)
+            excluded_pmids = [pmid for pmid in sorted(excluded_ids) if pmid in articles_by_pmid]
+            missing_pmids = [pmid for pmid in fetch_pmids if pmid not in articles_by_pmid]
+
+            def _annotate_seeds(
+                entries: list[dict[str, Any]],
+                side: str,
+            ) -> None:
+                for entry in entries:
+                    pmid = entry["resolved_pmid"]
+                    if pmid is None:
+                        warnings.append(f"seed_unresolved:{side}:{entry['input']}")
+                        continue
+                    article = articles_by_pmid.get(pmid)
+                    if article is None:
+                        entry["status"] = "missing_metadata"
+                        warnings.append(f"seed_missing_metadata:{side}:{pmid}")
+                    elif pmid in excluded_ids:
+                        entry["status"] = "excluded"
+                        warnings.append(f"seed_excluded_direct_or_overlap:{side}:{pmid}")
+                    else:
+                        entry["status"] = "included"
+                        if not _within_year_bounds(article.pub_year, constraints):
+                            warnings.append(f"seed_outside_date_bounds:{side}:{pmid}")
+
+            _annotate_seeds(seed_manifest_a, "A")
+            _annotate_seeds(seed_manifest_c, "C")
+            expansion_manifest_a.update(
+                {
+                    "candidate_cap_truncated": expansion_cap_truncated_a,
+                    "filtered_by_date_bounds": filtered_a,
+                    "accepted_pmids": len(expanded_valid_a),
+                }
+            )
+            expansion_manifest_c.update(
+                {
+                    "candidate_cap_truncated": expansion_cap_truncated_c,
+                    "filtered_by_date_bounds": filtered_c,
+                    "accepted_pmids": len(expanded_valid_c),
+                }
+            )
+            if self._europepmc is None and expansion_constraints.directions:
+                warnings.append("seed_expansion_unavailable")
+            if expansion_manifest_a["truncated"] or expansion_manifest_a["candidate_cap_truncated"]:
+                warnings.append("seed_expansion_truncated:A")
+            if expansion_manifest_c["truncated"] or expansion_manifest_c["candidate_cap_truncated"]:
+                warnings.append("seed_expansion_truncated:C")
 
         ratio = direct_ratio(direct_count, total_a, total_c)
         status = classify_disjointness(
@@ -354,6 +722,7 @@ class RetrievalStage:
             total_c=total_c,
             max_direct_overlap_ratio=constraints.max_direct_overlap_ratio,
         )
+        direct_checked = mode is not RetrievalMode.SEED_PAPERS
         self._check_cancelled()
         citation = citation_metrics(
             self._europepmc,
@@ -364,9 +733,9 @@ class RetrievalStage:
         )
         self._check_cancelled()
         corpus_hash = self._corpus_hash(
-            query_a=query_a,
-            query_c=query_c,
-            direct_query=direct_query,
+            query_a=query_manifest_a,
+            query_c=query_manifest_c,
+            direct_query=direct_manifest_query,
             mindate=mindate,
             maxdate=maxdate,
             constraints=constraints,
@@ -374,33 +743,74 @@ class RetrievalStage:
             pmids_c=included_c,
             direct_pmids=direct_pmids,
             direct_count=direct_count,
+            retrieval_mode=mode,
+            seed_papers_a=seed_papers_a,
+            seed_papers_c=seed_papers_c,
+            seed_expansion=expansion_constraints,
         )
+        seed_empty_sides: list[str] = []
+        if mode is RetrievalMode.SEED_PAPERS:
+            if not included_a:
+                seed_empty_sides.append("A")
+                warnings.append("seed_corpus_empty:A")
+            if not included_c:
+                seed_empty_sides.append("C")
+                warnings.append("seed_corpus_empty:C")
+        retrieval_warnings = sorted(set(warnings))
         manifest: dict[str, Any] = {
             "stage": "retrieval",
             "pipeline_version": self._pipeline_version,
             "generated_at": utcnow().isoformat(),
+            "retrieval_mode": mode.value,
             "entity_a": {
                 "text": entity_a,
-                "query": query_a,
+                "query": query_manifest_a,
                 "total_hits": total_a,
-                "retrieved_count": len(raw_a),
+                "retrieved_count": raw_count_a,
                 "included_pmids": included_a,
                 "truncated": corpus_truncated_a,
                 "search_ids_truncated": search_truncated_a,
+                "seed_pmids": sorted(resolved_seed_pmids_a),
+                "expanded_pmids": expanded_pmids_a,
+                "source_counts": {
+                    "query": len(query_raw_a),
+                    "seeds": len(resolved_seed_pmids_a),
+                    "expansion": len(expansion_ranked_a),
+                    "included": len(included_a),
+                },
             },
             "entity_c": {
                 "text": entity_c,
-                "query": query_c,
+                "query": query_manifest_c,
                 "total_hits": total_c,
-                "retrieved_count": len(raw_c),
+                "retrieved_count": raw_count_c,
                 "included_pmids": included_c,
                 "truncated": corpus_truncated_c,
                 "search_ids_truncated": search_truncated_c,
+                "seed_pmids": sorted(resolved_seed_pmids_c),
+                "expanded_pmids": expanded_pmids_c,
+                "source_counts": {
+                    "query": len(query_raw_c),
+                    "seeds": len(resolved_seed_pmids_c),
+                    "expansion": len(expansion_ranked_c),
+                    "included": len(included_c),
+                },
             },
+            "seeds": {"A": seed_manifest_a, "C": seed_manifest_c},
+            "expansion": {
+                "directions": sorted(expansion_constraints.directions),
+                "max_hops": expansion_constraints.max_hops,
+                "max_results_per_seed": expansion_constraints.max_results_per_seed,
+                "max_seeds_per_side": expansion_constraints.max_seeds_per_side,
+                "A": expansion_manifest_a,
+                "C": expansion_manifest_c,
+            },
+            "retrieval_warnings": retrieval_warnings,
             "constraints": constraints.model_dump(mode="json"),
             "disjointness": {
-                "direct_query": direct_query,
+                "direct_query": direct_manifest_query,
                 "direct_cooccurrence_count": direct_count,
+                "direct_cooccurrence_checked": direct_checked,
                 "direct_pmids": direct_pmids,
                 "direct_pmids_truncated": direct_truncated,
                 "overlap_count": overlap.overlap_count,
@@ -455,8 +865,14 @@ class RetrievalStage:
             run_repo.add_papers(run_id, excluded_paper_ids, RunPaperSide.EXCLUDED)
             manifest = {**existing_manifest, **manifest}
             run_repo.set_manifest(run_id, manifest)
-            if manage_status:
+            if manage_status and not seed_empty_sides:
                 run_repo.update_status(run_id, RunStatus.COMPLETED)
+
+        if seed_empty_sides:
+            raise ValueError(
+                "seed_papers mode produced no included papers for side(s): "
+                + ", ".join(seed_empty_sides)
+            )
 
         return RetrievalResult(
             run_id=run_id,

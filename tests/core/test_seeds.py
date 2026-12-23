@@ -10,6 +10,7 @@ from synapse.core.seeds import (
     SeedPaper,
     normalize_doi,
     normalize_pmid,
+    parse_seed_expansion_directions,
     parse_seed_lines,
 )
 
@@ -73,6 +74,19 @@ def test_parse_seed_lines_splits_comments_dedupes_and_sorts() -> None:
     seeds = parse_seed_lines(text)
 
     assert [seed.canonical for seed in seeds] == ["doi:10.1000/z", "pmid:202"]
+
+
+def test_parse_seed_expansion_directions() -> None:
+    assert parse_seed_expansion_directions("both") == frozenset({"references", "citations"})
+    assert parse_seed_expansion_directions("references") == frozenset({"references"})
+    assert parse_seed_expansion_directions("Citations") == frozenset({"citations"})
+    assert parse_seed_expansion_directions("references,citations") == frozenset(
+        {"references", "citations"}
+    )
+    assert parse_seed_expansion_directions("none") == frozenset()
+
+    with pytest.raises(ValueError):
+        parse_seed_expansion_directions("invalid")
 
 
 def test_seed_expansion_constraints_defaults_and_validation() -> None:

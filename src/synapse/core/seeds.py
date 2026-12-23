@@ -120,6 +120,26 @@ class SeedPaper(BaseModel):
         return self.canonical
 
 
+def parse_seed_expansion_directions(
+    text: str,
+) -> frozenset[Literal["references", "citations"]]:
+    """Parse ``both``, ``none``, ``references``, or ``citations`` expansion modes."""
+    normalized = text.strip().casefold()
+    if normalized == "both":
+        return frozenset({"references", "citations"})
+    if normalized in {"none", ""}:
+        return frozenset()
+    parts = {part.strip() for part in normalized.split(",") if part.strip()}
+    if parts <= {"references", "citations"}:
+        parsed: set[Literal["references", "citations"]] = set()
+        if "references" in parts:
+            parsed.add("references")
+        if "citations" in parts:
+            parsed.add("citations")
+        return frozenset(parsed)
+    raise ValueError("seed expansion must be both, references, citations, or none")
+
+
 def parse_seed_lines(text: str) -> tuple[SeedPaper, ...]:
     """Parse one PMID/DOI per non-empty line, ignoring ``#`` comments."""
     seeds: list[SeedPaper] = []

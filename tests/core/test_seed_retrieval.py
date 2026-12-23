@@ -1,0 +1,400 @@
+"""Tests for seed-paper and hybrid Stage 1 retrieval modes."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from sqlalchemy.engine import Engine
+
+from synapse.cancellation import CancellationToken, PipelineCancelledError
+from synapse.clients.models import CitationRecord, PubMedArticle, PubMedSearchResult
+from synapse.core.queries import RetrievalConstraints
+from synapse.core.retrieval import RetrievalStage
+from synapse.core.seeds import (
+    RetrievalMode,
+    SeedExpansionConstraints,
+    SeedPaper,
+)
+from synapse.db.base import NoveltyStatus, RunStatus
+from synapse.db.engine import session_scope
+from synapse.db.repositories import PaperRepository, RunRepository
+
+
+class _FakePubMed:
+    def __init__(
+        self,
+        *,
+        query_results: dict[str, list[str]] | None = None,
+        doi_map: dict[str, str] | None = None,
+        years: dict[str, int] | None = None,
+    ) -> None:
+        self.query_results = query_results or {}
+        self.doi_map = doi_map or {}
+        self.years = years or {}
+        self.search_calls: list[tuple[str, str | None, str | None]] = []
+        self.fetch_calls: list[list[str]] = []
+
+    def search(
+        self,
+        term: str,
+        *,
+        mindate: str | None = None,
+        maxdate: str | None = None,
+        datetype: str = "pdat",
+        retmax: int = 500,
+        retstart: int = 0,
+        **kwargs: Any,
+    ) -> PubMedSearchResult:
+        self.search_calls.append((term, mindate, maxdate))
+        if "[doi]" in term.casefold():
+            doi = term.split('"')[1].casefold()
+            resolved = self.doi_map.get(doi)
+            ids = [resolved] if resolved is not None else []
+        else:
+            ids = self.query_results.get(term, [])
+        window = [] if retmax == 0 else ids[retstart : retstart + retmax]
+        return PubMedSearchResult(count=len(ids), pmids=window)
+
+    def fetch(self, pmids: list[str], **kwargs: Any) -> list[PubMedArticle]:
+        self.fetch_calls.append(list(pmids))
+        return [
+            PubMedArticle(
+                pmid=pmid,
+                title=f"Paper {pmid}",
+                abstract=f"Abstract {pmid}",
+                authors=["Ada Lovelace"],
+                journal="Test Journal",
+                pub_year=self.years.get(pmid, 1980),
+                doi=f"10.1000/{pmid}",
+            )
+            for pmid in pmids
+        ]
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeEuropePMC:
+    def __init__(
+        self,
+        *,
+        references: dict[str, list[str]] | None = None,
+        citations: dict[str, list[str]] | None = None,
+        on_call: Callable[[str, str], None] | None = None,
+    ) -> None:
+        self._references = references or {}
+        self._citations = citations or {}
+        self._on_call = on_call
+        self.calls: list[tuple[str, str, int | None]] = []
+
+    def references(
+        self,
+        pmid: str,
+        *,
+        limit: int | None = None,
+        **kwargs: Any,
+    ) -> list[CitationRecord]:
+        self.calls.append(("references", pmid, limit))
+        if self._on_call is not None:
+            self._on_call("references", pmid)
+        return [
+            CitationRecord(source="MED", id=item, pmid=item)
+            for item in self._references.get(pmid, [])
+        ][:limit]
+
+    def citations(
+        self,
+        pmid: str,
+        *,
+        limit: int | None = None,
+        **kwargs: Any,
+    ) -> list[CitationRecord]:
+        self.calls.append(("citations", pmid, limit))
+        if self._on_call is not None:
+            self._on_call("citations", pmid)
+        return [
+            CitationRecord(source="MED", id=item, pmid=item)
+            for item in self._citations.get(pmid, [])
+        ][:limit]
+
+    def close(self) -> None:
+        pass
+
+
+def _stage(
+    engine: Engine,
+    pubmed: _FakePubMed,
+    europepmc: _FakeEuropePMC | None = None,
+    *,
+    cancel_token: CancellationToken | None = None,
+) -> RetrievalStage:
+    return RetrievalStage(
+        engine=engine,
+        pubmed=pubmed,  # type: ignore[arg-type]
+        europepmc=europepmc,  # type: ignore[arg-type]
+        cancel_token=cancel_token,
+    )
+
+
+def test_seed_papers_mode_resolves_expands_and_persists(engine: Engine) -> None:
+    pubmed = _FakePubMed(
+        doi_map={
+            "10.1000/seeda2": "103",
+            "10.1000/seedc": "201",
+        }
+    )
+    europepmc = _FakeEuropePMC(
+        references={"101": ["102"], "201": ["202"]},
+        citations={"101": ["104"], "201": ["203"]},
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "Seed literature A",
+        "Seed literature C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(
+            SeedPaper.from_text("PMID:101"),
+            SeedPaper.from_text("10.1000/seeda2"),
+        ),
+        seed_papers_c=(SeedPaper.from_text("10.1000/seedc"),),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["retrieval_mode"] == "seed_papers"
+    assert manifest["entity_a"]["query"] is None
+    assert manifest["entity_a"]["total_hits"] == 0
+    assert manifest["entity_a"]["search_ids_truncated"] is False
+    assert manifest["entity_c"]["included_pmids"] == ["201", "202", "203"]
+    assert manifest["entity_a"]["included_pmids"] == ["101", "103", "102", "104"]
+    assert manifest["entity_a"]["seed_pmids"] == ["101", "103"]
+    assert manifest["entity_a"]["expanded_pmids"] == ["102", "104"]
+    assert manifest["entity_a"]["source_counts"] == {
+        "query": 0,
+        "seeds": 2,
+        "expansion": 2,
+        "included": 4,
+    }
+    seeds_a = {entry["input"]: entry for entry in manifest["seeds"]["A"]}
+    assert seeds_a["pmid:101"]["resolved_pmid"] == "101"
+    assert seeds_a["pmid:101"]["status"] == "included"
+    assert seeds_a["doi:10.1000/seeda2"]["resolved_pmid"] == "103"
+    assert seeds_a["doi:10.1000/seeda2"]["resolution"] == "pubmed_doi_search"
+    assert seeds_a["doi:10.1000/seeda2"]["status"] == "included"
+    assert manifest["expansion"]["A"]["candidate_count"] == 2
+    assert manifest["expansion"]["A"]["source_papers_expanded"] == 2
+    assert manifest["expansion"]["A"]["accepted_pmids"] == 2
+    assert manifest["disjointness"]["direct_cooccurrence_checked"] is False
+    assert manifest["disjointness"]["direct_cooccurrence_count"] == 0
+    assert manifest["disjointness"]["direct_pmids"] == []
+    assert manifest["disjointness"]["status"] == "disjoint"
+    assert manifest["retrieval_warnings"] == []
+    assert any("[doi]" in term for term, _, _ in pubmed.search_calls)
+    assert len(pubmed.fetch_calls) == 1
+    assert set(pubmed.fetch_calls[0]) == {
+        "101",
+        "103",
+        "201",
+        "102",
+        "104",
+        "202",
+        "203",
+    }
+
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        assert run.status is RunStatus.COMPLETED
+        assert len(PaperRepository(session).get_many(result.paper_ids_a)) == 4
+        assert len(PaperRepository(session).get_many(result.paper_ids_c)) == 3
+
+
+def test_hybrid_mode_merges_query_and_seed_expansion(engine: Engine) -> None:
+    from synapse.core.queries import QuerySpec, build_direct_query, build_entity_query
+
+    qa = build_entity_query(QuerySpec(text="fish oil"))
+    qc = build_entity_query(QuerySpec(text="raynaud"))
+    qa_direct = build_direct_query(qa, qc)
+    pubmed = _FakePubMed(
+        query_results={
+            qa: ["101", "102"],
+            qc: ["201", "202"],
+            qa_direct: [],
+        }
+    )
+    europepmc = _FakeEuropePMC(
+        references={"103": ["104"]},
+        citations={"203": ["204"]},
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "fish oil",
+        "raynaud",
+        retrieval_mode=RetrievalMode.HYBRID,
+        seed_papers_a=(SeedPaper.from_text("103"),),
+        seed_papers_c=(SeedPaper.from_text("203"),),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["retrieval_mode"] == "hybrid"
+    assert manifest["entity_a"]["query"] == qa
+    assert manifest["entity_a"]["included_pmids"] == ["103", "101", "102", "104"]
+    assert manifest["entity_c"]["included_pmids"] == ["203", "201", "202", "204"]
+    assert manifest["entity_a"]["seed_pmids"] == ["103"]
+    assert manifest["entity_a"]["expanded_pmids"] == ["104"]
+    assert manifest["disjointness"]["direct_cooccurrence_checked"] is True
+    assert manifest["disjointness"]["direct_query"] == qa_direct
+    assert manifest["expansion"]["A"]["directions"] == ["citations", "references"]
+    assert manifest["retrieval_warnings"] == []
+
+
+def test_seed_expansion_respects_year_direction_limits_and_warnings(engine: Engine) -> None:
+    pubmed = _FakePubMed(
+        doi_map={},
+        years={"101": 1990, "102": 1990, "103": 1975, "201": 1980},
+    )
+    europepmc = _FakeEuropePMC(
+        references={"101": ["102", "103"]},
+        citations={"101": ["105"]},
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(
+            SeedPaper.from_text("101"),
+            SeedPaper.from_text("10.1000/missing"),
+        ),
+        seed_papers_c=(SeedPaper.from_text("201"),),
+        seed_expansion=SeedExpansionConstraints(
+            directions=frozenset({"references"}),
+            max_results_per_seed=1,
+        ),
+        constraints=RetrievalConstraints(
+            before_year=1986,
+            max_papers_per_side=5,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["entity_a"]["included_pmids"] == ["101"]
+    assert manifest["expansion"]["A"]["filtered_by_date_bounds"] == 1
+    assert manifest["expansion"]["A"]["accepted_pmids"] == 0
+    assert manifest["expansion"]["A"]["candidate_count"] == 1
+    assert manifest["expansion"]["A"]["truncated"] is True
+    assert ("citations", "101", 1) not in europepmc.calls
+    assert all(kind == "references" for kind, _, _ in europepmc.calls)
+    assert "seed_unresolved:A:doi:10.1000/missing" in manifest["retrieval_warnings"]
+    assert "seed_outside_date_bounds:A:101" in manifest["retrieval_warnings"]
+    assert "seed_expansion_truncated:A" in manifest["retrieval_warnings"]
+
+    # Expansion with a year cutoff filters out-of-range candidates and records a warning.
+    pubmed2 = _FakePubMed(years={"101": 1980, "102": 1990, "103": 1975, "201": 1980})
+    europepmc2 = _FakeEuropePMC(
+        references={"101": ["102", "103"]},
+        citations={"101": []},
+    )
+    result2 = _stage(engine, pubmed2, europepmc2).run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(SeedPaper.from_text("101"),),
+        seed_papers_c=(SeedPaper.from_text("201"),),
+        seed_expansion=SeedExpansionConstraints(directions=frozenset({"references", "citations"})),
+        constraints=RetrievalConstraints(
+            before_year=1986,
+            max_papers_per_side=5,
+            citation_check_limit=0,
+        ),
+    )
+    assert result2.manifest["entity_a"]["included_pmids"] == ["101", "103"]
+    assert result2.manifest["expansion"]["A"]["filtered_by_date_bounds"] == 1
+
+
+def test_seed_mode_with_empty_resolved_side_records_failure(engine: Engine) -> None:
+    pubmed = _FakePubMed(doi_map={})
+    europepmc = _FakeEuropePMC()
+    stage = _stage(engine, pubmed, europepmc)
+
+    with pytest.raises(ValueError, match="no included papers for side\\(s\\): A"):
+        stage.run(
+            "Seed A",
+            "Seed C",
+            retrieval_mode=RetrievalMode.SEED_PAPERS,
+            seed_papers_a=(SeedPaper.from_text("10.1000/missing"),),
+            seed_papers_c=(SeedPaper.from_text("201"),),
+            constraints=RetrievalConstraints(citation_check_limit=0),
+        )
+
+    with session_scope(engine) as session:
+        runs = RunRepository(session).list_runs()
+        assert len(runs) == 1
+        assert runs[0].status is RunStatus.FAILED
+        manifest = runs[0].manifest
+        assert manifest["retrieval_warnings"] == [
+            "seed_corpus_empty:A",
+            "seed_unresolved:A:doi:10.1000/missing",
+        ]
+        assert manifest["seeds"]["A"][0]["status"] == "unresolved"
+
+
+def test_seed_expansion_cancellation_is_cooperative(engine: Engine) -> None:
+    token = CancellationToken()
+
+    def cancel_after_first_call(kind: str, pmid: str) -> None:
+        token.cancel()
+
+    pubmed = _FakePubMed()
+    europepmc = _FakeEuropePMC(
+        references={"101": ["102"]},
+        citations={"101": ["103"]},
+        on_call=cancel_after_first_call,
+    )
+    stage = _stage(engine, pubmed, europepmc, cancel_token=token)
+
+    with pytest.raises(PipelineCancelledError):
+        stage.run(
+            "Seed A",
+            "Seed C",
+            retrieval_mode=RetrievalMode.SEED_PAPERS,
+            seed_papers_a=(SeedPaper.from_text("101"),),
+            seed_papers_c=(SeedPaper.from_text("201"),),
+            constraints=RetrievalConstraints(citation_check_limit=0),
+        )
+
+    assert len(europepmc.calls) == 1
+
+
+def test_seed_mode_novelty_unchecked_cannot_be_novel() -> None:
+    from synapse.core.scoring import compute_novelty_score
+
+    breakdown = compute_novelty_score(
+        direct_cooccurrence_count=0,
+        direct_ratio=0.0,
+        overlap_count=0,
+        max_direct_overlap_ratio=0.01,
+        citation_cross_link_count=0,
+        citation_checked_count=10,
+        citation_error=None,
+        specificity_penalty=1.0,
+        direct_cooccurrence_checked=False,
+    )
+
+    values = {component.name: component.value for component in breakdown.components}
+    assert values["direct_absence"] == 0.0
+    assert breakdown.score == pytest.approx(50.0)
+    assert breakdown.status is NoveltyStatus.SEMI_NOVEL

@@ -28,6 +28,7 @@ from synapse.core.dossier import (
     Readout,
 )
 from synapse.core.queries import RetrievalConstraints
+from synapse.core.seeds import RetrievalMode, SeedExpansionConstraints
 from synapse.core.synthesis import (
     ChainStep,
     CritiqueOutput,
@@ -621,6 +622,68 @@ def test_runner_cancellation_marks_run_cancelled_and_resumes(engine: Engine, tmp
         assert run is not None
         assert run.status is RunStatus.COMPLETED
         assert run.manifest["pipeline"]["status"] == "completed"
+
+
+def test_runner_seed_paper_and_hybrid_modes(engine: Engine, tmp_path: Any) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    runner = _runner(engine, completion, tracker)
+    no_expansion = SeedExpansionConstraints(directions=frozenset())
+
+    seed_config = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=("101",),  # type: ignore[arg-type]
+        seed_papers_c=("201",),  # type: ignore[arg-type]
+        seed_expansion=no_expansion,
+        retrieval=RetrievalConstraints(citation_check_limit=0),
+        output_dir=tmp_path / "seed_reports",
+    )
+    seeded = runner.run(seed_config)
+
+    assert seeded.status == "completed"
+    assert seeded.stages["retrieval"] == "completed"
+    assert seeded.stages["dossier"] == "completed"
+    assert seeded.hypothesis is not None
+    assert tracker.pubmed_search_calls == 0
+    assert tracker.pubmed_fetch_calls == 1
+    assert tracker.client_builds == 1
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(seeded.run_id)
+        assert run is not None
+        assert run.entity_a_text == "Seed literature A"
+        assert run.manifest["retrieval_mode"] == "seed_papers"
+        assert run.manifest["entity_a"]["included_pmids"] == ["101"]
+        assert run.manifest["entity_c"]["included_pmids"] == ["201"]
+        assert run.manifest["disjointness"]["direct_cooccurrence_checked"] is False
+        assert run.manifest["retrieval_warnings"] == []
+
+    cached = runner.run(seed_config)
+    assert cached.cached is True
+    assert tracker.client_builds == 1
+
+    hybrid_config = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        retrieval_mode=RetrievalMode.HYBRID,
+        seed_papers_a=("102",),  # type: ignore[arg-type]
+        seed_papers_c=("202",),  # type: ignore[arg-type]
+        seed_expansion=no_expansion,
+        retrieval=RetrievalConstraints(citation_check_limit=0),
+        output_dir=tmp_path / "hybrid_reports",
+    )
+    hybrid = runner.run(hybrid_config)
+
+    assert hybrid.status == "completed"
+    assert hybrid.run_id != seeded.run_id
+    assert tracker.pubmed_search_calls >= 3
+    assert tracker.client_builds == 2
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(hybrid.run_id)
+        assert run is not None
+        assert run.manifest["retrieval_mode"] == "hybrid"
+        assert run.manifest["entity_a"]["seed_pmids"] == ["102"]
+        assert run.manifest["entity_c"]["seed_pmids"] == ["202"]
+        assert run.manifest["disjointness"]["direct_cooccurrence_checked"] is True
 
 
 def test_runner_budget_cap_and_resume_with_higher_budget(engine: Engine, tmp_path: Any) -> None:

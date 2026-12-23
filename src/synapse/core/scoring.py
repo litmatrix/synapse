@@ -204,9 +204,12 @@ def compute_novelty_score(
     specificity_penalty: float,
     novel_threshold: float = 70.0,
     semi_novel_threshold: float = 40.0,
+    direct_cooccurrence_checked: bool = True,
 ) -> NoveltyBreakdown:
     """Compute the novelty-rubric-v1 breakdown and status from Stage 1/3 evidence."""
-    if direct_cooccurrence_count == 0:
+    if not direct_cooccurrence_checked:
+        direct_absence = 0.0
+    elif direct_cooccurrence_count == 0:
         direct_absence = 1.0 if overlap_count == 0 else 0.75
     elif max_direct_overlap_ratio > 0 and direct_ratio <= max_direct_overlap_ratio:
         direct_absence = max(0.0, 0.5 * (1.0 - direct_ratio / max_direct_overlap_ratio))
@@ -233,8 +236,9 @@ def compute_novelty_score(
                 "direct_ratio": direct_ratio,
                 "overlap_count": overlap_count,
                 "max_direct_overlap_ratio": max_direct_overlap_ratio,
+                "direct_cooccurrence_checked": direct_cooccurrence_checked,
             },
-            "Absence of direct A-C co-mentions; partial credit only within tolerance.",
+            "Absence of direct A-C co-mentions; zero when not checked or outside tolerance.",
         ),
         (
             "citation_absence",
@@ -257,6 +261,7 @@ def compute_novelty_score(
 
     if (
         score >= novel_threshold
+        and direct_cooccurrence_checked
         and direct_cooccurrence_count == 0
         and citation_cross_link_count == 0
         and citation_error is None
