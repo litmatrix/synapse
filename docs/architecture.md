@@ -171,10 +171,15 @@ final scores, novelty status, protocol, and dossier.
 construction, and pipeline launching. Viewing existing dossiers requires no
 API keys or network.
 
-New runs execute as background jobs; the UI polls status and exposes a **Stop
-pipeline** action. Stop requests cooperative cancellation at the next safe
-checkpoint; the run becomes `cancelled` and completed stages are preserved for
-resume.
+New runs execute as background jobs; the UI polls detailed progress built from
+runner events and persisted manifests: a live five-stage stepper, progress bar,
+elapsed time, per-stage timings/summaries/details, LLM calls/cost, warnings, and
+a timestamped event log. The pipeline runner also emits structured progress
+events (`run_created`, `stage_started`, `stage_completed`, failures,
+cancellations, and completion). A **Stop pipeline** action requests cooperative
+cancellation at the next safe checkpoint; the run becomes `cancelled` and
+completed stages are preserved for resume. Dashboard startup configures Rich
+logging so pipeline stage/error logs also appear in the server terminal.
 
 ### 9. Evaluation
 

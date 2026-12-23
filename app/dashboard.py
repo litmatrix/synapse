@@ -11,6 +11,7 @@ from synapse.services import (
     DashboardService,
     RunDetail,
     RunListItem,
+    RunProgress,
     RunRequest,
     create_dashboard_service,
 )
@@ -460,6 +461,96 @@ def _run_label(item: RunListItem) -> str:
     return f"{item.entity_a} → {item.entity_c} · {item.status} · {item.run_id[:8]}{mode}{marker}"
 
 
+def _format_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "n/a"
+    total = int(max(0, seconds))
+    minutes, remainder = divmod(total, 60)
+    if minutes:
+        return f"{minutes}m {remainder:02d}s"
+    return f"{remainder}s"
+
+
+def _render_run_progress(progress: RunProgress) -> None:
+    elapsed = _format_duration(progress.elapsed_seconds)
+    summary_parts = [
+        f"Run `{progress.run_id[:8]}`",
+        f"mode `{progress.retrieval_mode}`",
+        f"elapsed {elapsed}",
+    ]
+    if progress.llm_budget_calls is not None:
+        summary_parts.append(f"LLM calls {progress.llm_calls}/{progress.llm_budget_calls}")
+    else:
+        summary_parts.append(f"LLM calls {progress.llm_calls}")
+    cost_text = f"cost ${progress.llm_cost_usd:.4f}"
+    if progress.llm_budget_cost_usd is not None:
+        cost_text += f" / ${progress.llm_budget_cost_usd:.2f}"
+    summary_parts.append(cost_text)
+    st.markdown(" · ".join(summary_parts))
+    st.progress(
+        max(0.0, min(1.0, progress.progress_ratio)),
+        text=f"{progress.completed_stages}/{progress.total_stages} stages complete",
+    )
+
+    icons = {
+        "completed": "✅",
+        "running": "⏳",
+        "failed": "❌",
+        "cancelled": "⛔",
+        "pending": "⬜",
+    }
+    if progress.stages:
+        columns = st.columns(len(progress.stages))
+        for column, stage in zip(columns, progress.stages, strict=True):
+            with column:
+                icon = icons.get(stage.status, "⬜")
+                st.markdown(f"**{icon} {stage.label}**")
+                stage_line = f"`{stage.status}`"
+                if stage.duration_seconds is not None:
+                    stage_line += f" · {stage.duration_seconds:.1f}s"
+                st.caption(stage_line)
+                if stage.summary:
+                    st.caption(stage.summary)
+                if stage.error:
+                    st.error(stage.error)
+
+    if progress.warnings:
+        with st.expander(f"Warnings ({len(progress.warnings)})"):
+            for warning in progress.warnings:
+                st.warning(warning)
+
+    with st.expander("Stage details"):
+        st.dataframe(
+            [
+                {
+                    "Stage": stage.label,
+                    "Status": stage.status,
+                    "Attempts": stage.attempts,
+                    "Duration": _format_duration(stage.duration_seconds),
+                    "Summary": stage.summary or "",
+                    "Error": stage.error or "",
+                }
+                for stage in progress.stages
+            ],
+            hide_index=True,
+        )
+
+    if progress.events:
+        st.markdown("**Live progress log**")
+        st.dataframe(
+            [
+                {
+                    "Time": event.timestamp[11:19]
+                    if len(event.timestamp) >= 19
+                    else event.timestamp,
+                    "Message": event.message,
+                }
+                for event in progress.events[-50:]
+            ],
+            hide_index=True,
+        )
+
+
 @st.fragment(run_every=1.0)
 def _render_active_job(service: DashboardService, job_id: str) -> None:
     job = service.get_job(job_id)
@@ -468,11 +559,14 @@ def _render_active_job(service: DashboardService, job_id: str) -> None:
         st.warning("The running pipeline job is no longer tracked.")
         return
     if job.state == "running":
+        if job.progress is not None:
+            _render_run_progress(job.progress)
+        else:
+            st.info("Pipeline is starting...")
         if job.cancel_requested:
             st.info("Stopping pipeline gracefully after the current operation...")
             st.button("Stopping...", disabled=True, key="stop_pipeline_pending")
         else:
-            st.info("Pipeline is running in the background.")
             if st.button("Stop pipeline", key="stop_pipeline_button"):
                 service.cancel_job(job_id)
                 st.rerun()

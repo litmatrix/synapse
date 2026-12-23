@@ -11,6 +11,7 @@ import copy
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -28,12 +29,19 @@ from synapse.core.seeds import (
     parse_seed_expansion_directions,
     parse_seed_lines,
 )
+from synapse.db.base import utcnow
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.models import Hypothesis, Run
-from synapse.db.repositories import HypothesisRepository, RunRepository
+from synapse.db.repositories import (
+    HypothesisRepository,
+    LLMCallRepository,
+    RunRepository,
+)
 from synapse.pipeline.clients import PipelineClients
 from synapse.pipeline.config import LLMRunOverrides, RunConfig
+from synapse.pipeline.logging import configure_logging
+from synapse.pipeline.progress import STAGE_LABELS, PipelineProgressEvent
 from synapse.pipeline.runner import PIPELINE_STAGES, PipelineError, PipelineRunner
 
 ClientsFactory = Callable[[Settings, Engine, RunConfig], PipelineClients]
@@ -129,6 +137,54 @@ class RunLaunchResult(_StrictModel):
 JobState = Literal["running", "completed", "failed", "cancelled"]
 
 
+class RunEvent(_StrictModel):
+    """A timestamped progress event emitted during a pipeline run."""
+
+    timestamp: str
+    kind: str
+    message: str
+    stage: str | None = None
+
+
+class StageProgress(_StrictModel):
+    """Progress snapshot for one pipeline stage."""
+
+    name: str
+    label: str
+    status: str
+    attempts: int = 0
+    started_at: str | None = None
+    finished_at: str | None = None
+    duration_seconds: float | None = None
+    error: str | None = None
+    summary: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunProgress(_StrictModel):
+    """Aggregated live progress for a background pipeline run."""
+
+    run_id: str
+    status: str
+    retrieval_mode: str = "entity_pair"
+    current_stage: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    elapsed_seconds: float | None = None
+    completed_stages: int = 0
+    total_stages: int = 5
+    progress_ratio: float = 0.0
+    stages: list[StageProgress] = Field(default_factory=list)
+    events: list[RunEvent] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    llm_calls: int = 0
+    llm_input_tokens: int = 0
+    llm_output_tokens: int = 0
+    llm_cost_usd: float = 0.0
+    llm_budget_calls: int | None = None
+    llm_budget_cost_usd: float | None = None
+
+
 class RunJobStatus(_StrictModel):
     """Snapshot of a background dashboard pipeline job."""
 
@@ -139,31 +195,50 @@ class RunJobStatus(_StrictModel):
     cached: bool = False
     error: str | None = None
     detail: RunDetail | None = None
+    progress: RunProgress | None = None
 
 
 @dataclass
 class _BackgroundJob:
     job_id: str
     token: CancellationToken
+    config_hash: str = ""
+    started_at: str = field(default_factory=lambda: utcnow().isoformat())
     done: threading.Event = field(default_factory=threading.Event)
     state: JobState = "running"
+    run_id: str | None = None
+    events: list[RunEvent] = field(default_factory=list)
     result: RunLaunchResult | None = None
+
+
+@dataclass(frozen=True)
+class _JobSnapshot:
+    job_id: str
+    state: JobState
+    cancel_requested: bool
+    config_hash: str
+    started_at: str
+    run_id: str | None
+    events: tuple[RunEvent, ...]
+    result: RunLaunchResult | None
 
 
 _JOBS: dict[str, _BackgroundJob] = {}
 _JOBS_LOCK = threading.Lock()
 
 
-def _job_status_locked(job: _BackgroundJob) -> RunJobStatus:
+def _snapshot_job_locked(job: _BackgroundJob) -> _JobSnapshot:
     result = job.result
-    return RunJobStatus(
+    run_id = job.run_id or (result.run_id if result is not None else None)
+    return _JobSnapshot(
         job_id=job.job_id,
         state=job.state,
         cancel_requested=job.token.is_cancelled,
-        run_id=result.run_id if result is not None else None,
-        cached=result.cached if result is not None else False,
-        error=result.error if result is not None else None,
-        detail=result.detail if result is not None else None,
+        config_hash=job.config_hash,
+        started_at=job.started_at,
+        run_id=run_id,
+        events=tuple(job.events),
+        result=result,
     )
 
 
@@ -234,6 +309,165 @@ def _stage_statuses(stages: dict[str, Any]) -> dict[str, str]:
         else:
             statuses[stage] = "pending"
     return statuses
+
+
+def _parse_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _duration_seconds(started_at: str | None, finished_at: str | None) -> float | None:
+    start = _parse_timestamp(started_at)
+    end = _parse_timestamp(finished_at)
+    if start is None or end is None:
+        return None
+    return round(max(0.0, (end - start).total_seconds()), 2)
+
+
+def _stage_progress_summary(
+    stage: str,
+    manifest: dict[str, Any],
+) -> tuple[str | None, dict[str, Any]]:
+    if stage == "retrieval":
+        entity_a = manifest.get("entity_a")
+        entity_c = manifest.get("entity_c")
+        entity_a = entity_a if isinstance(entity_a, dict) else {}
+        entity_c = entity_c if isinstance(entity_c, dict) else {}
+        if not entity_a and not entity_c:
+            return None, {}
+        papers_a = len(entity_a.get("included_pmids") or [])
+        papers_c = len(entity_c.get("included_pmids") or [])
+        mode = str(manifest.get("retrieval_mode") or "entity_pair")
+        raw_seeds = manifest.get("seeds")
+        seed_map = raw_seeds if isinstance(raw_seeds, dict) else {}
+        resolved_seeds = 0
+        unresolved_seeds = 0
+        for side in ("A", "C"):
+            entries = seed_map.get(side)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("resolved_pmid"):
+                    resolved_seeds += 1
+                else:
+                    unresolved_seeds += 1
+        raw_expansion = manifest.get("expansion")
+        expansion_map = raw_expansion if isinstance(raw_expansion, dict) else {}
+        expansion_candidates = 0
+        for side in ("A", "C"):
+            side_manifest = expansion_map.get(side)
+            if isinstance(side_manifest, dict):
+                expansion_candidates += int(side_manifest.get("candidate_count") or 0)
+        raw_warnings = manifest.get("retrieval_warnings")
+        warning_count = len(raw_warnings) if isinstance(raw_warnings, list) else 0
+        parts = [f"{mode}: A {papers_a} papers", f"C {papers_c} papers"]
+        if resolved_seeds or unresolved_seeds:
+            parts.append(f"{resolved_seeds} seeds resolved")
+        if unresolved_seeds:
+            parts.append(f"{unresolved_seeds} unresolved")
+        if warning_count:
+            parts.append(f"{warning_count} warnings")
+        details = {
+            "mode": mode,
+            "papers_a": papers_a,
+            "papers_c": papers_c,
+            "seeds_resolved": resolved_seeds,
+            "seeds_unresolved": unresolved_seeds,
+            "expansion_candidates": expansion_candidates,
+            "warnings": warning_count,
+        }
+        return " · ".join(parts), details
+
+    if stage == "entity_extraction":
+        section = manifest.get("entity_extraction")
+        if not isinstance(section, dict):
+            return None, {}
+        counts = section.get("counts")
+        counts = counts if isinstance(counts, dict) else {}
+        annotated = section.get("annotated_pmids")
+        annotated_count = len(annotated) if isinstance(annotated, list) else 0
+        entities = int(counts.get("entities_upserted") or 0)
+        mentions = int(counts.get("mentions_upserted") or 0)
+        pairs = int(counts.get("cooccurrence_pairs") or 0)
+        summary = (
+            f"{annotated_count} papers annotated · {entities} entities · "
+            f"{mentions} mentions · {pairs} co-occurrence pairs"
+        )
+        details = dict(counts)
+        details["annotated_papers"] = annotated_count
+        return summary, details
+
+    if stage == "bridge_scoring":
+        section = manifest.get("bridge_scoring")
+        if not isinstance(section, dict):
+            return None, {}
+        counts = section.get("counts")
+        counts = counts if isinstance(counts, dict) else {}
+        corpus = section.get("corpus")
+        corpus = corpus if isinstance(corpus, dict) else {}
+        stored = int(counts.get("bridges_stored") or 0)
+        scored = int(counts.get("candidates_scored") or 0)
+        summary = f"{stored} bridges stored from {scored} candidates"
+        details = dict(counts)
+        details.update(
+            {
+                "papers_a": corpus.get("papers_a"),
+                "papers_c": corpus.get("papers_c"),
+                "background_papers": corpus.get("background_papers"),
+            }
+        )
+        return summary, details
+
+    if stage == "synthesis":
+        section = manifest.get("synthesis")
+        if not isinstance(section, dict):
+            return None, {}
+        attempts = section.get("attempts")
+        attempts = attempts if isinstance(attempts, dict) else {}
+        critic = section.get("critic")
+        critic = critic if isinstance(critic, dict) else {}
+        verdict = critic.get("verdict")
+        llm = section.get("llm")
+        llm = llm if isinstance(llm, dict) else {}
+        summary = (
+            f"{int(attempts.get('synthesis') or 0)} synthesis attempts · critic {verdict or 'n/a'}"
+        )
+        details = {
+            "attempts": dict(attempts),
+            "critic_verdict": verdict,
+            "section_status": section.get("status"),
+            "llm": dict(llm),
+        }
+        return summary, details
+
+    if stage == "dossier":
+        section = manifest.get("dossier")
+        if not isinstance(section, dict):
+            return None, {}
+        confidence = section.get("confidence_score")
+        novelty = section.get("novelty_score")
+        novelty_status = section.get("novelty_status")
+        if confidence is not None and novelty is not None:
+            summary = (
+                f"Confidence {float(confidence):.1f} · Novelty {float(novelty):.1f}"
+                f" ({novelty_status or 'unknown'})"
+            )
+        else:
+            summary = str(section.get("status") or "completed")
+        return summary, {
+            "confidence_score": confidence,
+            "novelty_score": novelty,
+            "novelty_status": novelty_status,
+            "section_status": section.get("status"),
+        }
+
+    return None, {}
 
 
 class DashboardService:
@@ -423,9 +657,14 @@ class DashboardService:
         self,
         config: RunConfig,
         cancel_token: CancellationToken | None,
+        progress_callback: Callable[[PipelineProgressEvent], None] | None = None,
     ) -> RunLaunchResult:
         try:
-            result = self._get_runner().run(config, cancel_token=cancel_token)
+            result = self._get_runner().run(
+                config,
+                cancel_token=cancel_token,
+                progress_callback=progress_callback,
+            )
             return RunLaunchResult(
                 success=True,
                 run_id=result.run_id,
@@ -457,8 +696,176 @@ class DashboardService:
             return RunLaunchResult(success=False, error=str(exc))
         return self._execute_config(config, None)
 
+    def _find_run_id_for_job(self, snapshot: _JobSnapshot) -> str | None:
+        if snapshot.run_id is not None:
+            return snapshot.run_id
+        if not snapshot.config_hash:
+            return None
+        with session_scope(self._engine) as session:
+            matches = RunRepository(session).find_by_config_hash(snapshot.config_hash)
+            for run in matches:
+                if run.status.value in {"pending", "running"}:
+                    return run.id
+            if matches:
+                return matches[0].id
+        return None
+
+    def _build_run_progress(
+        self,
+        run_id: str,
+        snapshot: _JobSnapshot,
+    ) -> RunProgress | None:
+        with session_scope(self._engine) as session:
+            run = RunRepository(session).get(run_id)
+            if run is None:
+                return None
+            manifest = copy.deepcopy(dict(run.manifest or {}))
+            llm_calls = LLMCallRepository(session).list_for_run(run_id)
+            run_status = run.status.value
+            started_at = run.started_at or run.created_at
+            finished_at = run.finished_at
+            run_created_at = run.created_at.isoformat() if run.created_at is not None else None
+            run_started_iso = run.started_at.isoformat() if run.started_at is not None else None
+            run_finished_iso = run.finished_at.isoformat() if run.finished_at is not None else None
+            raw_config = (
+                run.config_snapshot.get("config")
+                if isinstance(run.config_snapshot, Mapping)
+                else None
+            )
+            config_data = raw_config if isinstance(raw_config, Mapping) else {}
+            configured_mode = config_data.get("retrieval_mode")
+
+        pipeline = manifest.get("pipeline")
+        pipeline = pipeline if isinstance(pipeline, dict) else {}
+        raw_stages = pipeline.get("stages")
+        raw_stages = raw_stages if isinstance(raw_stages, dict) else {}
+        current_stage = pipeline.get("current_stage")
+        current_stage = current_stage if isinstance(current_stage, str) else None
+
+        stages: list[StageProgress] = []
+        for stage in PIPELINE_STAGES:
+            entry = raw_stages.get(stage)
+            stage_data = entry if isinstance(entry, dict) else {}
+            status = str(stage_data.get("status") or "pending")
+            attempts = int(stage_data.get("attempts") or 0)
+            stage_started = stage_data.get("started_at")
+            stage_started = stage_started if isinstance(stage_started, str) else None
+            stage_finished = stage_data.get("finished_at")
+            stage_finished = stage_finished if isinstance(stage_finished, str) else None
+            stage_error = stage_data.get("error")
+            stage_error = stage_error if isinstance(stage_error, str) else None
+            summary, details = _stage_progress_summary(stage, manifest)
+            stages.append(
+                StageProgress(
+                    name=stage,
+                    label=STAGE_LABELS.get(stage, stage),
+                    status=status,
+                    attempts=attempts,
+                    started_at=stage_started,
+                    finished_at=stage_finished,
+                    duration_seconds=_duration_seconds(stage_started, stage_finished),
+                    error=stage_error,
+                    summary=summary,
+                    details=details,
+                )
+            )
+
+        completed_stages = sum(1 for stage in stages if stage.status == "completed")
+        total_stages = len(stages)
+        progress_ratio = round(completed_stages / total_stages, 3) if total_stages else 0.0
+        elapsed_seconds: float | None = None
+        if started_at is not None:
+            end_time = finished_at
+            if end_time is None and run_status == "running":
+                end_time = utcnow()
+            if end_time is not None:
+                elapsed_seconds = round(max(0.0, (end_time - started_at).total_seconds()), 1)
+
+        retrieval_mode = manifest.get("retrieval_mode")
+        if not isinstance(retrieval_mode, str) or not retrieval_mode:
+            retrieval_mode = (
+                str(configured_mode)
+                if isinstance(configured_mode, str) and configured_mode
+                else "entity_pair"
+            )
+        raw_warnings = manifest.get("retrieval_warnings")
+        warnings = (
+            [str(item) for item in raw_warnings if isinstance(item, str)]
+            if isinstance(raw_warnings, list)
+            else []
+        )
+
+        run_config = pipeline.get("run_config")
+        run_config = run_config if isinstance(run_config, dict) else {}
+        llm_overrides = run_config.get("llm")
+        llm_overrides = llm_overrides if isinstance(llm_overrides, dict) else {}
+        budget_calls = llm_overrides.get("max_calls")
+        budget_cost = llm_overrides.get("max_cost_usd")
+        llm_budget_calls = (
+            int(budget_calls)
+            if isinstance(budget_calls, int) and not isinstance(budget_calls, bool)
+            else self._settings.llm.max_calls
+        )
+        llm_budget_cost_usd = (
+            float(budget_cost)
+            if isinstance(budget_cost, int | float) and not isinstance(budget_cost, bool)
+            else self._settings.llm.max_cost_usd
+        )
+
+        return RunProgress(
+            run_id=run_id,
+            status=run_status,
+            retrieval_mode=retrieval_mode,
+            current_stage=current_stage,
+            started_at=run_started_iso or run_created_at,
+            finished_at=run_finished_iso,
+            elapsed_seconds=elapsed_seconds,
+            completed_stages=completed_stages,
+            total_stages=total_stages,
+            progress_ratio=progress_ratio,
+            stages=stages,
+            events=list(snapshot.events),
+            warnings=warnings,
+            llm_calls=len(llm_calls),
+            llm_input_tokens=sum(int(call.input_tokens or 0) for call in llm_calls),
+            llm_output_tokens=sum(int(call.output_tokens or 0) for call in llm_calls),
+            llm_cost_usd=round(sum(float(call.cost_usd or 0.0) for call in llm_calls), 6),
+            llm_budget_calls=llm_budget_calls,
+            llm_budget_cost_usd=llm_budget_cost_usd,
+        )
+
+    def _status_from_snapshot(self, snapshot: _JobSnapshot) -> RunJobStatus:
+        result = snapshot.result
+        run_id = self._find_run_id_for_job(snapshot)
+        progress = self._build_run_progress(run_id, snapshot) if run_id is not None else None
+        return RunJobStatus(
+            job_id=snapshot.job_id,
+            state=snapshot.state,
+            cancel_requested=snapshot.cancel_requested,
+            run_id=run_id,
+            cached=result.cached if result is not None else False,
+            error=result.error if result is not None else None,
+            detail=result.detail if result is not None else None,
+            progress=progress,
+        )
+
     def _run_job(self, job: _BackgroundJob, config: RunConfig) -> None:
-        outcome = self._execute_config(config, job.token)
+        def on_progress(event: PipelineProgressEvent) -> None:
+            with _JOBS_LOCK:
+                if event.run_id is not None and job.run_id is None:
+                    job.run_id = event.run_id
+                job.events.append(
+                    RunEvent(
+                        timestamp=event.timestamp,
+                        kind=event.kind,
+                        message=event.message,
+                        stage=event.stage,
+                    )
+                )
+                if len(job.events) > 200:
+                    job.events = job.events[-200:]
+
+        outcome = self._execute_config(config, job.token, on_progress)
         if outcome.cancelled:
             state: JobState = "cancelled"
         elif outcome.success:
@@ -467,6 +874,8 @@ class DashboardService:
             state = "failed"
         with _JOBS_LOCK:
             job.result = outcome
+            if outcome.run_id is not None:
+                job.run_id = outcome.run_id
             job.state = state
             job.done.set()
 
@@ -476,7 +885,11 @@ class DashboardService:
         except (LookupError, ValueError) as exc:
             return RunJobStatus(job_id="", state="failed", error=str(exc))
         job_id = str(uuid4())
-        job = _BackgroundJob(job_id=job_id, token=CancellationToken())
+        job = _BackgroundJob(
+            job_id=job_id,
+            token=CancellationToken(),
+            config_hash=config.fingerprint(),
+        )
         with _JOBS_LOCK:
             _prune_terminal_jobs_locked()
             _JOBS[job_id] = job
@@ -487,15 +900,18 @@ class DashboardService:
             daemon=True,
         )
         thread.start()
-        with _JOBS_LOCK:
-            return _job_status_locked(job)
+        status = self.get_job(job_id)
+        if status is not None:
+            return status
+        return RunJobStatus(job_id=job_id, state="running")
 
     def get_job(self, job_id: str) -> RunJobStatus | None:
         with _JOBS_LOCK:
             job = _JOBS.get(job_id)
             if job is None:
                 return None
-            return _job_status_locked(job)
+            snapshot = _snapshot_job_locked(job)
+        return self._status_from_snapshot(snapshot)
 
     def cancel_job(self, job_id: str) -> RunJobStatus | None:
         with _JOBS_LOCK:
@@ -504,7 +920,8 @@ class DashboardService:
                 return None
             if job.state == "running":
                 job.token.cancel()
-            return _job_status_locked(job)
+            snapshot = _snapshot_job_locked(job)
+        return self._status_from_snapshot(snapshot)
 
     def wait_for_job(self, job_id: str, timeout: float | None = None) -> RunJobStatus | None:
         with _JOBS_LOCK:
@@ -512,13 +929,13 @@ class DashboardService:
         if job is None:
             return None
         job.done.wait(timeout)
-        with _JOBS_LOCK:
-            return _job_status_locked(job)
+        return self.get_job(job_id)
 
 
 def create_dashboard_service(settings: Settings | None = None) -> DashboardService:
     """Build a dashboard service backed by the configured database."""
     resolved = settings or get_settings()
+    configure_logging(resolved.log_level)
     ensure_runtime_dirs(resolved)
     run_migrations(resolved.db.url)
     engine = create_db_engine(resolved.db.url)
