@@ -264,7 +264,14 @@ def test_dashboard_can_stop_background_pipeline_gracefully(
     submit.click().run()
     try:
         assert entered.wait(timeout=5)
-        _run_until(at, lambda: any(button.label == "Stop pipeline" for button in at.button))
+        # "Stop pipeline" also renders before progress exists, so wait for both.
+        _run_until(
+            at,
+            lambda: (
+                any(button.label == "Stop pipeline" for button in at.button)
+                and "Live progress log" in _markdown_text(at)
+            ),
+        )
         assert "Live progress log" in _markdown_text(at)
         assert len(at.progress) >= 1
 
