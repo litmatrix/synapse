@@ -254,7 +254,8 @@ def test_dashboard_can_stop_background_pipeline_gracefully(
     try:
         assert entered.wait(timeout=5)
         _run_until(at, lambda: any(button.label == "Stop pipeline" for button in at.button))
-        assert "Pipeline is running in the background." in _info_text(at)
+        assert "Live progress log" in _markdown_text(at)
+        assert len(at.progress) >= 1
 
         stop = next(button for button in at.button if button.label == "Stop pipeline")
         stop.click().run()
@@ -318,6 +319,59 @@ def test_dashboard_runs_seed_paper_mode_from_form(
     assert "pmid:201" in frames
     assert "included" in frames
     assert "101" in frames
+
+
+def test_dashboard_shows_live_stage_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    _configure_env(tmp_path, monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    blocked = False
+
+    def before_call(kwargs: dict[str, object]) -> None:
+        nonlocal blocked
+        if not blocked:
+            blocked = True
+            entered.set()
+            assert release.wait(timeout=5)
+
+    fakes = pipeline_fakes(before_completion_call=before_call)
+    monkeypatch.setattr(runner_module, "build_pipeline_clients", fakes.factory)
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    at.text_input(key="new_entity_a").input("fish oil")
+    at.text_input(key="new_entity_c").input("raynaud")
+    submit = next(button for button in at.button if button.label == "Run pipeline")
+    submit.click().run()
+    try:
+        assert entered.wait(timeout=5)
+        _run_until(
+            at,
+            lambda: (
+                "Live progress log" in _markdown_text(at)
+                and "Grounded synthesis" in _markdown_text(at)
+            ),
+        )
+        marks = _markdown_text(at)
+        assert not at.exception
+        assert "✅ Retrieval" in marks
+        assert "Grounded synthesis" in marks
+        assert "Live progress log" in marks
+        assert "⏳" in marks
+        assert len(at.progress) >= 1
+        assert "Retrieval" in _dataframe_text(at)
+    finally:
+        release.set()
+
+    _run_until(
+        at,
+        lambda: any(
+            success.value == "Run completed and dossier generated." for success in at.success
+        ),
+    )
+    assert not at.exception
 
 
 def test_dashboard_shows_failed_run_status_without_crashing(
