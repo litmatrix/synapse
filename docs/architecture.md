@@ -1,9 +1,59 @@
 # Synapse Architecture
 
-Synapse takes a literature-based discovery query `(entity A, entity C)` and runs
-a five-stage pipeline: retrieve A and C literatures separately, extract
-entities, rank bridging mediators B, synthesize a cited A → B → C hypothesis
-with an independent critic, and generate a scored validation dossier.
+Synapse supports two discovery modes: the default **biomedical 5-stage
+pipeline** over PubMed/PubTator3/Europe PMC, and **local corpus mode** over
+uploaded PDF/DOCX/Markdown/text documents using the engineering domain profile
+without PubMed. Both share the CLI, Streamlit dashboard, LLM client, database,
+and domain-profile abstractions.
+
+## Local corpus architecture
+
+```mermaid
+flowchart LR
+    UP["Upload PDF · DOCX · Markdown · text"] --> Q["ingestion_jobs queue<br/>hash dedupe · upload files"]
+    Q --> PARSE["Parser + OCR fallback<br/>sections · chunks · page provenance<br/>metadata · references"]
+    PARSE --> DOCS[("papers · document_sections<br/>document_chunks · document_references")]
+    DOCS --> EXT["Bounded chunk batches<br/>engineering profile extraction"]
+    EXT --> KN[("document_concepts<br/>document_claims")]
+    DOCS --> GRAPH["Document-concept-claim graph<br/>concept bridges · BM25 evidence"]
+    KN --> GRAPH
+    GRAPH --> SYN["Grounded local synthesis<br/>quote/chain verification"]
+    SYN --> LR[("local_runs<br/>report.json · report.md")]
+    LLM["LLMClient<br/>budgeted structured outputs"] --> EXT
+    LLM --> SYN
+```
+
+### Local corpus flow
+
+1. **Upload/queue** — `LocalCorpusService.enqueue_upload` validates media type and
+   size, hashes content, deduplicates completed uploads, stores the file under
+   `SYNAPSE_INGESTION__UPLOAD_DIR`, and inserts a pending `ingestion_jobs` row.
+   `synapse corpus add/process`, `process_pending_jobs`, and the dashboard
+   Corpus tab drain the queue.
+2. **Parse** — `core/ingestion.py` parses PDF (PyMuPDF, with rendered-page
+   Tesseract OCR fallback below `ocr_min_chars`), DOCX (`python-docx` with
+   headings/tables), Markdown headings, and plain text. It records warnings,
+   page counts, metadata, section/chunk offsets, page provenance, and parsed
+   DOI/PMID/year/title references. `process_job` persists the uploaded document
+   as a `papers` row (`PaperSource.MANUAL`, `source_id=<job id>`) and replaces
+   its document structure and references transactionally.
+3. **Extract knowledge** — chunks are grouped by extraction batch char/chunk
+   caps and max batches per document. Each batch calls the domain profile's
+   concept types and claim relations through `LLMClient.complete_structured`.
+   `verify_batch_knowledge` drops invalid concept types, invalid predicates,
+   and any item whose quote is not grounded in the referenced chunk. Verified
+   items are aggregated into per-document concepts and deduplicated claims and
+   cached by profile/prompt version in the job metadata marker.
+4. **Local discovery** — `run_discovery` selects completed documents, ensures
+   extraction, and loads all local concepts/claims/chunks. `build_local_graph`
+   creates document nodes, concept nodes, document-concept edges, and claim
+   edges, computing weighted betweenness centrality. BM25 retrieves evidence
+   chunks; `relevant_concepts_and_bridges` ranks query-relevant concepts and
+   cross-document bridges. `synthesis_messages` prompts for a typed
+   `LocalDiscoveryDraft`; `verify_synthesis_draft` enforces known concept
+   chains (at least two distinct known concepts) and exact quote/chunk
+   grounding, dropping invalid hypotheses/evidence. Results are written to
+   `local_runs` and `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`.
 
 ## Detailed architecture
 
@@ -174,11 +224,13 @@ prompt versions, and rubrics.
 Biomedical assumptions are isolated in the default `biomedical` domain profile:
 concept types/defaults, claim relations and chain roles, validation-template
 prompt text and sections, scoring weights/rubric versions, and allowed
-document/citation sources. The pipeline core consumes domain-neutral profile,
-document, section, chunk, validation-template, and scoring models; additional
-profiles can be registered without changing pipeline orchestration. Existing
-biomedical config fingerprints remain stable, while non-default profiles are
-included in fingerprints and run manifests.
+document/citation sources. `engineering` is the second profile and the default
+for local corpus mode, adding technical concept types, relations, validation
+sections, and engineering rubric versions. The pipeline core consumes
+domain-neutral profile, document, section, chunk, validation-template, and
+scoring models; additional profiles can be registered without changing
+pipeline orchestration. Existing biomedical config fingerprints remain stable,
+while non-default profiles are included in fingerprints and run manifests.
 
 ### 9. Dashboard and cancellation
 
@@ -203,3 +255,16 @@ logging so pipeline stage/error logs also appear in the server terminal.
 metrics such as recovery@k, concept recall, citation validity, novelty false
 positives, and cost, then writes `evaluation_report.json` and
 `evaluation_report.md`.
+
+### 11. Local corpus mode
+
+`synapse corpus` and the dashboard **Corpus** tab bypass the PubMed stages
+entirely. `LocalCorpusService` owns upload validation/deduplication, the
+`ingestion_jobs` queue, parser/OCR execution, paper/document/reference
+persistence, bounded engineering-profile concept/claim extraction, local graph
+and BM25 retrieval, verified synthesis, and `local_runs` report artifacts under
+`SYNAPSE_REPORT_DIR/local/<run_id>/`. New tables (`ingestion_jobs`,
+`document_references`, `document_concepts`, `document_claims`, `local_runs`)
+are created by migration `0006`. Local LLM calls log to `llm_calls` with
+`run_id=NULL` so they remain separate from biomedical runs while preserving
+prompt/model provenance.

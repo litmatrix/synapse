@@ -9,11 +9,15 @@ Synapse retrieves the two literatures separately, extracts normalized
 biomedical entities, ranks bridging mediators `B`, and synthesizes a
 cited, testable mechanistic hypothesis.
 
-> Status: early development. All five pipeline stages are implemented and
-> orchestrated through the `synapse run` CLI with resumable run state, cached
-> reruns, budget caps, and JSON/Markdown dossiers. A Swanson benchmark and
-> report harness is available through `synapse eval`, and a thin Streamlit
-> dashboard displays stored runs, dossiers, bridges, and provenance.
+> Status: early development. All five biomedical pipeline stages are implemented
+> and orchestrated through the `synapse run` CLI with resumable run state, cached
+> reruns, budget caps, and JSON/Markdown dossiers. A Swanson benchmark and report
+> harness is available through `synapse eval`, and a thin Streamlit dashboard
+> displays stored runs, dossiers, bridges, provenance, and a local corpus tab.
+> **Phase 2 local corpus mode** adds PDF/DOCX/Markdown/text upload, ingestion
+> queueing, parsing with OCR fallback, grounded concept/claim extraction,
+> document-concept-claim graphs, and PubMed-free local discovery for engineering
+> and scientific documents.
 
 ## Architecture
 
@@ -32,6 +36,12 @@ flowchart LR
     Pipeline --> LLM["LLM provider<br/>via LiteLLM"]
     Pipeline --> DB[("Database")]
     Pipeline --> Files["Dossier files<br/>JSON · Markdown"]
+
+    User --> Local["Local corpus service<br/>upload · parse · extract · discover"]
+    Local --> Ingest["PDF · DOCX · Markdown · text<br/>queue · OCR · references"]
+    Ingest --> DB
+    Local --> LLM
+    Local --> LocalFiles["Local reports<br/>report.json · report.md"]
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the detailed architecture
@@ -40,7 +50,10 @@ diagram and stage-by-stage walkthrough.
 ## Requirements
 
 - Python 3.11 (managed by [`uv`](https://docs.astral.sh/uv/))
-- An LLM provider API key (for later stages; see `.env.example`)
+- An LLM provider API key (for later stages and local-corpus extraction/synthesis; see `.env.example`)
+- Optional: the `tesseract` binary for OCR fallback on scanned PDF pages
+  (`pytesseract` and `Pillow` are installed by `uv sync`; without the binary,
+  scanned pages emit `ocr_unavailable` warnings and other pages still parse)
 
 ## Setup
 
@@ -91,6 +104,17 @@ uv run synapse run --a "fish oil" --c "raynaud" \
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
 uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
+
+# Local corpus mode: upload/parse PDF, DOCX, Markdown, text (no PubMed)
+uv run synapse corpus add paper.pdf engineering-notes.md
+uv run synapse corpus add scan.pdf --no-process   # enqueue only
+uv run synapse corpus process                     # drain ingestion queue
+uv run synapse corpus list --jobs                 # documents + queue provenance
+
+# PubMed-free discovery over uploaded documents (engineering profile by default)
+uv run synapse corpus run "How can coolant flow prevent thermal runaway?" \
+  --document-id 1 --document-id 2 \
+  --json-out ./local-report.json --markdown-out ./local-report.md
 ```
 
 `synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
@@ -136,6 +160,58 @@ server with Ctrl+C in the shell.
   causal chain, experimental protocol, bridge network, citations, verification
   reports, models/prompt/rubric versions, seed resolution/expansion provenance,
   and JSON/Markdown dossier downloads.
+- The **Corpus** tab uploads PDF/DOCX/Markdown/text files, processes the
+  ingestion queue, lists documents with section/chunk/reference/concept/claim
+  counts, inspects chunks/references/concepts/claims, runs engineering local
+  discovery with optional document restriction, and displays/downloads the
+  grounded report JSON and Markdown.
+
+## Local Corpus Mode
+
+`synapse corpus` and the dashboard **Corpus** tab provide literature discovery
+over local uploaded documents without PubMed or other external literature APIs.
+The first supported technical domain is **engineering/scientific documents**
+via the `engineering` domain profile (`--domain-profile engineering` is the
+local default).
+
+- **Upload & queue** (`core/ingestion.py`, `services/local_corpus.py`): supports
+  PDF, DOCX, Markdown (`.md`/`.markdown`), and plain text. Uploads are validated
+  for media type and byte size, content-hash deduplicated against completed
+  jobs, stored under `SYNAPSE_INGESTION__UPLOAD_DIR`, and queued in
+  `ingestion_jobs` for immediate or deferred processing.
+- **Parsing & provenance**: PDFs are parsed page-by-page with `pymupdf` and
+  fall back to `pytesseract` OCR for pages below `ocr_min_chars` (recording
+  `ocr_used`/`ocr_unavailable` warnings); DOCX uses `python-docx` including
+  headings and tables; Markdown is split by headings; text is plain UTF-8.
+  Parsed documents are persisted as `papers` rows (`source=manual`,
+  `source_id=<job id>`) with offset-preserving `document_sections` and
+  `document_chunks` (including page provenance), extracted metadata, and
+  DOI/PMID/year/title references in `document_references`. Chunk size/overlap
+  and per-document chunk caps are configurable; truncation is recorded as a
+  warning.
+- **Grounded knowledge extraction** (`core/local_corpus.py`): chunks are
+  batched within configured char/chunk/batch caps and sent through the bounded
+  `LLMClient` structured-output interface against the active domain profile's
+  concept types and claim predicates. Every concept/claim quote is verified
+  against its exact chunk; invalid types, predicates, and ungrounded items are
+  dropped with warnings. Aggregated concepts/claims persist in
+  `document_concepts`/`document_claims` with mention counts, confidence, and
+  evidence quotes; successful extractions are cached per profile/prompt version.
+- **Local discovery**: builds a document-concept-claim NetworkX graph, ranks
+  query-relevant concepts and cross-document bridge candidates using
+  betweenness centrality, claim support, document spread, and lexical
+  relevance, retrieves top evidence chunks with deterministic BM25, and asks
+  the LLM for a typed `LocalDiscoveryDraft`. Mechanism chains and evidence
+  quotes are programmatically verified against the exact local chunks. Reports
+  persist to `local_runs` and to
+  `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`; failures are
+  recorded on the run and surfaced with the error.
+
+Engineering concepts cover systems, components, materials, processes, methods,
+metrics, parameters, constraints, failure modes, tools, and other; claims use
+the engineering relation vocabulary and chain roles (`cause`, `mechanism`,
+`effect`). Local corpus LLM calls are logged in `llm_calls` with `run_id=NULL`
+because they are separate from biomedical pipeline runs.
 
 ## Evaluation & Swanson Benchmark
 
@@ -246,12 +322,15 @@ being hard-coded throughout the pipeline core. A profile defines:
 
 `src/synapse/domains/biomedical.py` registers `biomedical` as the default
 profile, preserving existing PubTator3 concept types, protocol prompt wording,
-rubric versions, scoring weights, and Swanson evaluation behavior. Profiles are
-looked up through `synapse.domains.registry`; a `RunConfig` selects one with
-`domain_profile` (CLI: `--domain-profile biomedical`). Non-default profiles are
-included in config fingerprints and snapshots, while entity-pair biomedical
-fingerprints remain unchanged. Domain/profile/schema versions are recorded in
-manifests and dossier provenance.
+rubric versions, scoring weights, and Swanson evaluation behavior.
+`src/synapse/domains/engineering.py` adds the `engineering` profile used by
+local corpus mode (technical concept types, engineering claim relations,
+validation template, and scoring rubrics). Profiles are looked up through
+`synapse.domains.registry`; a `RunConfig` selects one with `domain_profile`
+(CLI: `--domain-profile biomedical`). Non-default profiles are included in
+config fingerprints and snapshots, while entity-pair biomedical fingerprints
+remain unchanged. Domain/profile/schema versions are recorded in manifests and
+dossier provenance.
 
 Generic document foundations live in `domains/base.py` (`SourceDocument`,
 `DocumentSection`, `DocumentChunk`) and `core/documents.py` (deterministic
@@ -354,7 +433,10 @@ Key tables:
 
 - `papers` + `papers_fts` (FTS5 full-text search over title and abstract)
 - `document_sections` and `document_chunks` (generic source document structure
-  and provenance-preserving chunks)
+  and provenance-preserving chunks, including local PDF page provenance)
+- `ingestion_jobs`, `document_references`, `document_concepts`,
+  `document_claims`, and `local_runs` (local corpus queue, parsed references,
+  grounded knowledge, and discovery runs/reports)
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
 - `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
 - `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
@@ -384,7 +466,15 @@ SYNAPSE_PUBMED__API_KEY=...
 SYNAPSE_LLM__MODEL=gpt-4o-mini
 SYNAPSE_LLM__API_KEY=...        # optional: keep the provider key in .env
 SYNAPSE_REPORT_DIR=./data/reports
+SYNAPSE_INGESTION__UPLOAD_DIR=./data/uploads
 ```
+
+Local corpus limits are configurable under `SYNAPSE_INGESTION__*`:
+`MAX_UPLOAD_BYTES` (default 50 MiB), `OCR_MIN_CHARS` (40),
+`CHUNK_CHARS`/`CHUNK_OVERLAP` (1200/200), `MAX_CHUNKS_PER_DOCUMENT` (200),
+`EXTRACTION_BATCH_CHARS`/`EXTRACTION_BATCH_CHUNKS` (6000/8),
+`MAX_BATCHES_PER_DOCUMENT` (20), `MAX_EVIDENCE_CHUNKS` (8), `MAX_BRIDGES` (10),
+`MAX_HYPOTHESES` (3), and `MAX_SYNTHESIS_CHARS` (5000).
 
 See `.env.example` for the full list.
 
@@ -452,6 +542,8 @@ src/synapse/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
+│   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
+│   ├── local_corpus.py # grounded local extraction, graph, retrieval, synthesis helpers
 │   ├── disjointness.py # overlap and citation cross-link metrics
 │   ├── retrieval.py   # Stage 1 entity-pair/seed/hybrid retrieval and manifest persistence
 │   ├── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
@@ -467,16 +559,18 @@ src/synapse/
 ├── domains/
 │   ├── base.py        # domain-neutral schemas, document/chunk models, scoring profiles
 │   ├── biomedical.py  # default biomedical domain pack
+│   ├── engineering.py # engineering/scientific local-corpus domain pack
 │   └── registry.py    # domain profile lookup/registration
 ├── services/
 │   ├── __init__.py
-│   └── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
+│   ├── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
+│   └── local_corpus.py # upload queue, extraction, and local discovery service
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
     ├── models.py      # SQLAlchemy ORM models including document sections/chunks
     ├── migrations.py  # programmatic Alembic helpers
-    └── repositories/  # paper, document, entity, mention, co-occurrence, run, cache repos
+    └── repositories/  # paper, document, local corpus, entity, mention, run, cache repos
 tests/                 # offline unit, integration, and dashboard AppTest suites
 app/dashboard.py       # thin Streamlit dashboard over synapse.services
 ```
