@@ -225,20 +225,55 @@ retrieval warnings.
   seeds, expansion settings, and final A/C PMIDs; the full manifest is stored
   in `runs.manifest`, normalized papers are upserted into `papers`, and run
   membership into `run_papers`.
+- Fetched abstracts are also persisted as generic `document_sections` and
+  `document_chunks` with source offsets when a document has no stored
+  structure yet, providing the storage foundation for future PDF/full-text
+  ingestion.
+
+## Domain Profiles
+
+Biomedical behavior is packaged as the first **domain profile** rather than
+being hard-coded throughout the pipeline core. A profile defines:
+
+- allowed document sources and default extractor/citation source;
+- a versioned **concept schema** (concept types, default allowed types,
+  identifier pattern);
+- a versioned **claim schema** (relation vocabulary and chain roles);
+- a versioned **validation template** (prompt instructions, schema name, and
+  required/optional validation sections);
+- configurable **scoring dimensions** (confidence/novelty weights, critic issue
+  penalties, rubric versions, bridge-scoring version).
+
+`src/synapse/domains/biomedical.py` registers `biomedical` as the default
+profile, preserving existing PubTator3 concept types, protocol prompt wording,
+rubric versions, scoring weights, and Swanson evaluation behavior. Profiles are
+looked up through `synapse.domains.registry`; a `RunConfig` selects one with
+`domain_profile` (CLI: `--domain-profile biomedical`). Non-default profiles are
+included in config fingerprints and snapshots, while entity-pair biomedical
+fingerprints remain unchanged. Domain/profile/schema versions are recorded in
+manifests and dossier provenance.
+
+Generic document foundations live in `domains/base.py` (`SourceDocument`,
+`DocumentSection`, `DocumentChunk`) and `core/documents.py` (deterministic
+section/chunk helpers); `DocumentRepository` reads and writes sections/chunks
+alongside the existing `papers` table.
 
 ## Entity Extraction (Stage 2)
 
 `core/extraction.py` annotates a run's included A/C papers from PubTator3:
 
-- Filters annotations to configurable allowed entity types (default: `GENE`,
-  `CHEMICAL`, `DISEASE`, `PATHWAY`) and validates `PREFIX:ID` identifiers;
-  skipped types and malformed identifiers are counted in the manifest.
+- Filters annotations using the active domain profile's default concept types
+  (`GENE`, `CHEMICAL`, `DISEASE`, `PATHWAY` for biomedical) or explicit
+  `allowed_concept_types`/`allowed_entity_types` overrides, and validates
+  `PREFIX:ID` identifiers; skipped types and malformed identifiers are counted
+  in the manifest.
 - Upserts canonical entities and aliases (canonical name plus every distinct
   surface form retained by the PubTator3 client).
 - Populates aggregated `mentions` for each paper/entity pair and rebuilds
   run-scoped `entity_cooccurrence` using the Stage 1 corpus scope key.
-- Records stage counts, missing annotations, and errors under
-  `runs.manifest["entity_extraction"]` without changing the Stage 1 manifest.
+- Records concept-schema metadata, stage counts, missing annotations, and
+  errors under `runs.manifest["entity_extraction"]` without changing the Stage 1
+  manifest.
 - Precision spot-check results and caveats are documented in
   `docs/validation/entity-extraction-spotcheck.md`.
 
@@ -284,18 +319,21 @@ per-attempt provenance logging in `llm_calls`.
 ## Dossier & Scoring (Stage 5)
 
 `core/scoring.py` computes deterministic, versioned confidence and novelty
-scores with per-component breakdowns and inputs (`confidence-rubric-v1`,
-`novelty-rubric-v1`).
+scores with per-component breakdowns and inputs. Weights, critic issue
+penalties, and rubric versions come from the active domain profile's scoring
+configuration (`confidence-rubric-v1`, `novelty-rubric-v1` for biomedical).
 
 `core/dossier.py` completes the hypothesis:
 
-- Generates a typed validation protocol via LiteLLM (`protocol-v1`) covering
-  models, cell lines, doses, controls, readouts, falsification criteria,
-  timeline, and limitations; every item links to causal-chain steps and cites
-  only verified run-corpus PMIDs, with a bounded repair loop.
+- Generates a typed validation plan using the active domain profile's
+  validation template (`protocol-v1` for biomedical, covering models, cell
+  lines, doses, controls, readouts, falsification criteria, timeline, and
+  limitations). Every item links to causal-chain steps and cites only verified
+  run-corpus PMIDs, with a bounded repair loop.
 - Builds a schema-validated `Dossier` (`dossier-v1`) with scores, bridge
   network, causal chain, protocol, citation traceability table, verification
-  and critic reports, and model/prompt/rubric provenance.
+  and critic reports, model/prompt/rubric provenance, and domain/concept/claim
+  schema versions.
 - Renders deterministic Markdown from the validated dossier and writes
   `dossier.json` + `dossier.md` to `SYNAPSE_REPORT_DIR/<run_id>/`.
 - Updates the existing hypothesis row in place with final scores, novelty
@@ -315,6 +353,8 @@ uv run alembic upgrade head
 Key tables:
 
 - `papers` + `papers_fts` (FTS5 full-text search over title and abstract)
+- `document_sections` and `document_chunks` (generic source document structure
+  and provenance-preserving chunks)
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
 - `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
 - `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
@@ -411,6 +451,7 @@ src/synapse/
 ├── core/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
+│   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── disjointness.py # overlap and citation cross-link metrics
 │   ├── retrieval.py   # Stage 1 entity-pair/seed/hybrid retrieval and manifest persistence
 │   ├── extraction.py  # Stage 2 PubTator3 entity extraction and aliases
@@ -423,15 +464,19 @@ src/synapse/
 │   ├── clients.py     # orchestrated client bundle (scoped cache, budgeted LLM)
 │   ├── runner.py      # resumable/cached stage orchestration
 │   └── logging.py     # Rich logging setup
+├── domains/
+│   ├── base.py        # domain-neutral schemas, document/chunk models, scoring profiles
+│   ├── biomedical.py  # default biomedical domain pack
+│   └── registry.py    # domain profile lookup/registration
 ├── services/
 │   ├── __init__.py
 │   └── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
-    ├── models.py      # SQLAlchemy ORM models
+    ├── models.py      # SQLAlchemy ORM models including document sections/chunks
     ├── migrations.py  # programmatic Alembic helpers
-    └── repositories/  # paper, entity, mention, co-occurrence, run, cache repos
+    └── repositories/  # paper, document, entity, mention, co-occurrence, run, cache repos
 tests/                 # offline unit, integration, and dashboard AppTest suites
 app/dashboard.py       # thin Streamlit dashboard over synapse.services
 ```

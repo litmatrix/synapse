@@ -39,7 +39,7 @@ flowchart TB
     end
 
     subgraph Storage["Persistence"]
-        DB[("SQLite / PostgreSQL<br/>papers · entities · mentions · cooccurrence<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
+        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
         ART["Report artifacts<br/>SYNAPSE_REPORT_DIR/run_id/<br/>dossier.json · dossier.md"]
         REPORT["Evaluation report<br/>evaluation_report.json/.md"]
     end
@@ -126,15 +126,17 @@ explicit seeds are retained with a warning when out of range. Direct A/C
 co-mention papers are excluded from both corpora. Metadata and abstracts are
 fetched, bounded cross-citations are checked via Europe PMC, and
 overlap/disjointness metrics are computed. Seed-only runs mark direct
-co-occurrence as unchecked in novelty scoring. Normalized papers, run
-membership, corpus scope key/hash, seed resolution/expansion provenance, and the
-retrieval manifest are persisted.
+co-occurrence as unchecked in novelty scoring. Normalized papers and abstract
+sections/chunks (offset-preserving generic document structure) are persisted,
+along with run membership, corpus scope key/hash, seed resolution/expansion
+provenance, and the retrieval manifest.
 
 ### 4. Stage 2 — Entity Extraction
 
-PubTator3 annotates included papers. Stage 2 filters entity types and malformed
-identifiers, upserts entities, aliases, and mentions, and rebuilds scope-keyed
-co-occurrence.
+PubTator3 annotates included papers. Stage 2 filters concepts using the active
+domain profile's concept schema (or explicit overrides), upserts entities,
+aliases, and mentions, and rebuilds scope-keyed co-occurrence. Concept-schema
+metadata is recorded in the stage manifest.
 
 ### 5. Stage 3 — Bridge Scoring
 
@@ -155,16 +157,30 @@ synthesis/critic/verification provenance are persisted.
 
 ### 7. Stage 5 — Scoring, Protocol, and Dossier
 
-Computes deterministic confidence and novelty scores with component breakdowns.
-Generates a typed experimental protocol via the LLM and verifies linked chain
-steps, readouts, and PMIDs. Builds a citation traceability table mapping every
-emitted PMID to where it was used and creates a validated `dossier-v1`
-containing hypothesis, bridge network, scores, protocol, citations, provenance,
-and warnings. Writes `dossier.json` and `dossier.md` under
-`SYNAPSE_REPORT_DIR/<run_id>/`, then updates the hypothesis row in place with
-final scores, novelty status, protocol, and dossier.
+Computes deterministic confidence and novelty scores using the active domain
+profile's configurable weights, critic penalties, and rubric versions.
+Generates a typed validation plan from the domain profile's validation
+template and verifies linked chain steps, protocol items, and PMIDs. Builds a
+citation traceability table mapping every emitted PMID to where it was used and
+creates a validated `dossier-v1` containing hypothesis, bridge network, scores,
+protocol, citations, provenance, and warnings. Writes `dossier.json` and
+`dossier.md` under `SYNAPSE_REPORT_DIR/<run_id>/`, then updates the hypothesis
+row in place with final scores, novelty status, protocol, and dossier. Dossier
+provenance records the domain profile, concept/claim schema versions, models,
+prompt versions, and rubrics.
 
-### 8. Dashboard and cancellation
+### 8. Domain Profiles
+
+Biomedical assumptions are isolated in the default `biomedical` domain profile:
+concept types/defaults, claim relations and chain roles, validation-template
+prompt text and sections, scoring weights/rubric versions, and allowed
+document/citation sources. The pipeline core consumes domain-neutral profile,
+document, section, chunk, validation-template, and scoring models; additional
+profiles can be registered without changing pipeline orchestration. Existing
+biomedical config fingerprints remain stable, while non-default profiles are
+included in fingerprints and run manifests.
+
+### 9. Dashboard and cancellation
 
 `app/dashboard.py` imports only Streamlit and `synapse.services`.
 `DashboardService` owns all database reads, dossier validation, config
@@ -181,7 +197,7 @@ cancellation at the next safe checkpoint; the run becomes `cancelled` and
 completed stages are preserved for resume. Dashboard startup configures Rich
 logging so pipeline stage/error logs also appear in the server terminal.
 
-### 9. Evaluation
+### 10. Evaluation
 
 `synapse eval` runs golden Swanson cases through `PipelineRunner`, collects
 metrics such as recovery@k, concept recall, citation validity, novelty false
