@@ -8,6 +8,8 @@ from pydantic import ValidationError
 from synapse.config import LLMSettings
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import RetrievalMode, SeedExpansionConstraints, SeedPaper
+from synapse.domains import registry as domain_registry
+from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 from synapse.pipeline.config import RunConfig, code_versions
 
 
@@ -155,6 +157,38 @@ def test_fingerprint_survives_snapshot_roundtrip() -> None:
 
     assert reloaded.fingerprint() == original.fingerprint()
     assert reloaded.fingerprint() == snapshot["config_hash"]
+
+
+def test_domain_profile_config_validation_and_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = RunConfig(entity_a_text="fish oil", entity_c_text="raynaud")
+    assert base.domain_profile == "biomedical"
+
+    with pytest.raises(ValidationError, match="unknown domain profile"):
+        RunConfig(
+            entity_a_text="fish oil",
+            entity_c_text="raynaud",
+            domain_profile="missing-domain",
+        )
+
+    custom_profile = BIOMEDICAL_PROFILE.model_copy(update={"name": "custom-test", "version": "7"})
+    monkeypatch.setitem(domain_registry._PROFILES, "custom-test", custom_profile)
+    custom = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        domain_profile="custom-test",
+    )
+    assert custom.fingerprint() != base.fingerprint()
+    snapshot = custom.to_snapshot()
+    assert snapshot["config"]["domain_profile"] == "custom-test"
+    reloaded = RunConfig.model_validate(snapshot["config"])
+    assert reloaded.domain_profile == "custom-test"
+    assert reloaded.fingerprint() == custom.fingerprint()
+    assert custom._fingerprint_payload()["domain_profile"] == {
+        "name": "custom-test",
+        "version": "7",
+    }
 
 
 def test_entity_pair_fingerprint_is_unchanged_by_seed_fields() -> None:

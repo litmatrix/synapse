@@ -341,6 +341,31 @@ def test_run_cli_seed_resume_uses_stored_config(
     assert tracker.pubmed_search_calls == 0
 
 
+def test_run_cli_rejects_unknown_domain_profile(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    result = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--a",
+            "fish oil",
+            "--c",
+            "raynaud",
+            "--domain-profile",
+            "missing-domain",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "unknown domain profile" in result.output
+    assert tracker.client_builds == 0
+
+
 def test_run_cli_requires_entities_or_resume(
     cli_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

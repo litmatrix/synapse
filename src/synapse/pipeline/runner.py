@@ -30,6 +30,7 @@ from synapse.db.repositories import (
     LLMCallRepository,
     RunRepository,
 )
+from synapse.domains.registry import get_domain_profile
 from synapse.pipeline.clients import PipelineClients, build_pipeline_clients
 from synapse.pipeline.config import RunConfig
 from synapse.pipeline.progress import (
@@ -103,10 +104,13 @@ def _empty_stage_state() -> dict[str, Any]:
 
 
 def _pipeline_initial_state(config: RunConfig, config_hash: str) -> dict[str, Any]:
+    profile = get_domain_profile(config.domain_profile)
     return {
         "status": "running",
         "config_hash": config_hash,
         "pipeline_version": config.pipeline_version,
+        "domain_profile": profile.name,
+        "domain_profile_version": profile.version,
         "run_config": config.model_dump(mode="json"),
         "started_at": utcnow().isoformat(),
         "finished_at": None,
@@ -561,6 +565,7 @@ class PipelineRunner:
         output_dir: Path,
         cancel_token: CancellationToken | None = None,
     ) -> None:
+        domain_profile = get_domain_profile(config.domain_profile)
         if stage == "retrieval":
             RetrievalStage(
                 engine=self._engine,
@@ -586,12 +591,14 @@ class PipelineRunner:
                 pubtator=clients.pubtator,
                 pipeline_version=config.pipeline_version,
                 cancel_token=cancel_token,
+                domain_profile=domain_profile,
             ).run(run_id, constraints=config.extraction)
         elif stage == "bridge_scoring":
             BridgeScoringStage(
                 engine=self._engine,
                 pipeline_version=config.pipeline_version,
                 cancel_token=cancel_token,
+                domain_profile=domain_profile,
             ).run(run_id, constraints=config.bridges)
         elif stage == "synthesis":
             SynthesisStage(
@@ -607,6 +614,7 @@ class PipelineRunner:
                 output_dir=output_dir,
                 pipeline_version=config.pipeline_version,
                 cancel_token=cancel_token,
+                domain_profile=domain_profile,
             ).run(run_id, constraints=config.dossier)
         else:
             raise ValueError(f"unknown pipeline stage: {stage}")

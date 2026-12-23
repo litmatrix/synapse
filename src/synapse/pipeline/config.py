@@ -27,6 +27,7 @@ from synapse.core.synthesis import (
     SYNTHESIS_PROMPT_VERSION,
     SynthesisConstraints,
 )
+from synapse.domains.registry import DEFAULT_DOMAIN_PROFILE, get_domain_profile
 
 PIPELINE_VERSION = __version__
 
@@ -60,6 +61,7 @@ class RunConfig(_StrictModel):
 
     entity_a_text: str = ""
     entity_c_text: str = ""
+    domain_profile: str = DEFAULT_DOMAIN_PROFILE
     a_synonyms: tuple[str, ...] = ()
     c_synonyms: tuple[str, ...] = ()
     retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR
@@ -146,6 +148,14 @@ class RunConfig(_StrictModel):
             raise ValueError(f"seed paper cannot appear on both sides: {first}")
         return self
 
+    @model_validator(mode="after")
+    def _validate_domain_profile(self) -> RunConfig:
+        try:
+            get_domain_profile(self.domain_profile)
+        except LookupError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
     def _fingerprint_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "entity_a_text": self.entity_a_text,
@@ -153,8 +163,8 @@ class RunConfig(_StrictModel):
             "a_synonyms": list(self.a_synonyms),
             "c_synonyms": list(self.c_synonyms),
             "retrieval": _canonicalize(self.retrieval.model_dump()),
-            "extraction": _canonicalize(self.extraction.model_dump()),
-            "bridges": _canonicalize(self.bridges.model_dump()),
+            "extraction": _canonicalize(self.extraction.model_dump(exclude_none=True)),
+            "bridges": _canonicalize(self.bridges.model_dump(exclude_none=True)),
             "synthesis": _canonicalize(self.synthesis.model_dump()),
             "dossier": _canonicalize(self.dossier.model_dump()),
             "llm": {
@@ -174,6 +184,12 @@ class RunConfig(_StrictModel):
                     "retrieval_extension_version": "seed-hybrid-v1",
                 }
             )
+        if self.domain_profile != DEFAULT_DOMAIN_PROFILE:
+            profile = get_domain_profile(self.domain_profile)
+            payload["domain_profile"] = {
+                "name": profile.name,
+                "version": profile.version,
+            }
         return payload
 
     def fingerprint(self) -> str:
