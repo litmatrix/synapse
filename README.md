@@ -125,10 +125,13 @@ server with Ctrl+C in the shell.
   per line. Submitting a configuration that already completed reuses the cached
   run without external calls; a fresh run requires the configured source and
   LLM providers.
-- Runs execute in a background job while the UI updates. **Stop pipeline**
-  requests cooperative cancellation, stops at the next safe pipeline boundary,
-  marks the run `cancelled`, and preserves completed stages so running the same
-  query again resumes from the first incomplete stage.
+- Runs execute in a background job while the UI updates. The active-run panel
+  shows a live five-stage stepper, progress bar, elapsed time, LLM call/cost
+  usage, stage summaries/details, retrieval warnings, and a timestamped progress
+  log. **Stop pipeline** requests cooperative cancellation, stops at the next
+  safe pipeline boundary, marks the run `cancelled`, and preserves completed
+  stages so running the same query again resumes from the first incomplete
+  stage.
 - **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
   causal chain, experimental protocol, bridge network, citations, verification
   reports, models/prompt/rubric versions, seed resolution/expansion provenance,
