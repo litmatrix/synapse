@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.29.0",
     "litellm>=1.114.1",
     "networkx>=3.6.1",
+    "pillow>=11.0.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "pymupdf>=1.26.0",
@@ -67,7 +68,7 @@ files = ["src"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["litellm.*", "xmltodict.*"]
+module = ["litellm.*", "xmltodict.*", "pytesseract.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
