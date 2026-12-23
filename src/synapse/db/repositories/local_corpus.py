@@ -93,6 +93,29 @@ class IngestionRepository:
         )
         return list(self.session.scalars(stmt))
 
+    def list_completed_jobs(self) -> list[IngestionJob]:
+        stmt = (
+            select(IngestionJob)
+            .where(
+                IngestionJob.status == "completed",
+                IngestionJob.document_id.is_not(None),
+            )
+            .order_by(IngestionJob.created_at.desc(), IngestionJob.id)
+        )
+        return list(self.session.scalars(stmt))
+
+    def get_completed_by_document_id(self, document_id: int) -> IngestionJob | None:
+        stmt = (
+            select(IngestionJob)
+            .where(
+                IngestionJob.status == "completed",
+                IngestionJob.document_id == document_id,
+            )
+            .order_by(IngestionJob.created_at.desc(), IngestionJob.id)
+            .limit(1)
+        )
+        return self.session.scalar(stmt)
+
     def claim_job(self, job_id: str) -> bool:
         result = self.session.execute(
             update(IngestionJob)

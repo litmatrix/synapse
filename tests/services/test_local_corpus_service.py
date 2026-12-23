@@ -1,0 +1,668 @@
+"""Tests for local corpus ingestion, knowledge extraction, and discovery services."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pymupdf
+import pytest
+from pydantic import BaseModel
+from sqlalchemy.engine import Engine
+
+from synapse.clients.llm import LLMClient
+from synapse.config import IngestionSettings, LLMSettings, Settings
+from synapse.core.local_corpus import (
+    LocalDiscoveryDraft,
+    LocalDiscoveryReport,
+    LocalEvidenceReference,
+    LocalHypothesis,
+)
+from synapse.db.engine import session_scope
+from synapse.db.repositories import IngestionRepository
+from synapse.domains.base import (
+    DocumentKnowledge,
+    ExtractedClaim,
+    ExtractedConcept,
+)
+from synapse.services import (
+    LocalCorpusError,
+    LocalCorpusService,
+)
+
+
+class _FakeCompletion:
+    def __init__(
+        self,
+        *,
+        knowledge_fn: Callable[[str], DocumentKnowledge] | None = None,
+        draft_fn: Callable[[str], LocalDiscoveryDraft] | None = None,
+    ) -> None:
+        self.knowledge_fn = knowledge_fn
+        self.draft_fn = draft_fn
+        self.calls: list[dict[str, Any]] = []
+        self.schema_calls: list[str] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        schema = kwargs["response_format"]
+        assert isinstance(schema, type) and issubclass(schema, BaseModel)
+        self.schema_calls.append(schema.__name__)
+        messages = kwargs["messages"]
+        content = "\n".join(str(message["content"]) for message in messages)
+        if schema is DocumentKnowledge:
+            assert self.knowledge_fn is not None
+            payload: BaseModel = self.knowledge_fn(content)
+        elif schema is LocalDiscoveryDraft:
+            assert self.draft_fn is not None
+            payload = self.draft_fn(content)
+        else:
+            raise AssertionError(f"unexpected schema: {schema}")
+        message = SimpleNamespace(content=payload.model_dump_json(), parsed=None)
+        usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message)],
+            usage=usage,
+            model="fake-model",
+            _hidden_params={"custom_llm_provider": "fake"},
+        )
+
+
+def _llm(engine: Engine, completion: _FakeCompletion) -> LLMClient:
+    return LLMClient(
+        settings=LLMSettings(api_key="test-key"),
+        engine=engine,
+        completion_fn=completion,
+        cost_fn=lambda **_: 0.001,
+        supports_schema_fn=lambda _model: True,
+        sleep=lambda _: None,
+        rng=lambda: 0.0,
+    )
+
+
+def _settings(
+    tmp_path: Path,
+    *,
+    ingestion: IngestionSettings | None = None,
+) -> Settings:
+    return Settings(
+        _env_file=None,
+        report_dir=tmp_path / "reports",
+        ingestion=ingestion
+        or IngestionSettings(
+            upload_dir=tmp_path / "uploads",
+            chunk_chars=1200,
+            chunk_overlap=200,
+        ),
+    )
+
+
+def _service(
+    tmp_path: Path,
+    engine: Engine,
+    *,
+    completion: _FakeCompletion | None = None,
+    ingestion: IngestionSettings | None = None,
+    ocr_fn: Callable[[bytes, int], str] | None = None,
+) -> tuple[LocalCorpusService, _FakeCompletion]:
+    fake = completion or _FakeCompletion()
+    service = LocalCorpusService(
+        engine=engine,
+        settings=_settings(tmp_path, ingestion=ingestion),
+        llm=_llm(engine, fake),
+        ocr_fn=ocr_fn,
+    )
+    return service, fake
+
+
+def _pdf_bytes(pages: list[str], *, title: str = "Engineering Report") -> bytes:
+    document = pymupdf.open()
+    for text in pages:
+        page = document.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+    document.set_metadata({"title": title, "author": "Ada Lovelace"})
+    data = document.tobytes()
+    document.close()
+    return bytes(data)
+
+
+def _doc1_knowledge(content: str) -> DocumentKnowledge:
+    return DocumentKnowledge(
+        concepts=[
+            ExtractedConcept(
+                name="Pump",
+                concept_type="COMPONENT",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="Pump forces coolant flow",
+            ),
+            ExtractedConcept(
+                name="Coolant Flow",
+                concept_type="PROCESS",
+                confidence=0.95,
+                chunk_index=0,
+                evidence_quote="coolant flow through the cold plate",
+            ),
+            ExtractedConcept(
+                name="Peak Cell Temperature",
+                concept_type="METRIC",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="Coolant flow lowers peak cell temperature",
+            ),
+        ],
+        claims=[
+            ExtractedClaim(
+                subject="Pump",
+                predicate="causes",
+                object="Coolant Flow",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="Pump forces coolant flow",
+            ),
+            ExtractedClaim(
+                subject="Coolant Flow",
+                predicate="affects",
+                object="Peak Cell Temperature",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="Coolant flow lowers peak cell temperature",
+            ),
+        ],
+    )
+
+
+def _doc2_knowledge(content: str) -> DocumentKnowledge:
+    return DocumentKnowledge(
+        concepts=[
+            ExtractedConcept(
+                name="Coolant Flow",
+                concept_type="PROCESS",
+                confidence=0.95,
+                chunk_index=0,
+                evidence_quote="Coolant flow prevents thermal runaway",
+            ),
+            ExtractedConcept(
+                name="Thermal Runaway",
+                concept_type="FAILURE_MODE",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="thermal runaway in lithium-ion packs",
+            ),
+        ],
+        claims=[
+            ExtractedClaim(
+                subject="Coolant Flow",
+                predicate="prevents",
+                object="Thermal Runaway",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="Coolant flow prevents thermal runaway",
+            ),
+        ],
+    )
+
+
+def _discovery_knowledge(content: str) -> DocumentKnowledge:
+    if "Pump forces" in content:
+        return _doc1_knowledge(content)
+    return _doc2_knowledge(content)
+
+
+def _grounded_draft(content: str) -> LocalDiscoveryDraft:
+    assert "Can coolant flow prevent thermal runaway?" in content
+    return LocalDiscoveryDraft(
+        summary="The uploaded reports support a coolant-flow mechanism.",
+        hypotheses=[
+            LocalHypothesis(
+                statement=(
+                    "Coolant flow may prevent thermal runaway by lowering peak cell temperature."
+                ),
+                mechanism_chain=["Coolant Flow", "Peak Cell Temperature", "Thermal Runaway"],
+                rationale="Both reports connect coolant flow to lower temperature and safety.",
+                confidence=0.82,
+                assumptions=["Steady-state coolant loop."],
+                limitations=["Only two local reports."],
+                validation_plan=["Measure pack temperature under varied coolant flow."],
+                evidence=[
+                    LocalEvidenceReference(
+                        document_id=1,
+                        chunk_index=0,
+                        quote="Coolant flow lowers peak cell temperature.",
+                    ),
+                    LocalEvidenceReference(
+                        document_id=2,
+                        chunk_index=0,
+                        quote="Coolant flow prevents thermal runaway in lithium-ion packs.",
+                    ),
+                ],
+            )
+        ],
+    )
+
+
+def test_enqueue_process_documents_dedup_and_retrieve_provenance(
+    tmp_path: Path, engine: Engine
+) -> None:
+    service, fake = _service(tmp_path, engine)
+    markdown = b"""# Battery Thermal Study
+
+## Methods
+A coolant channel model evaluates heat transfer performance.
+Fast charging increases cell heat generation.
+
+## References
+[1] Smith, J. (2024). "Battery thermal management". doi:10.1000/thermal. PMID: 12345678.
+"""
+    job = service.enqueue_upload("battery.md", markdown)
+    assert job.status == "pending"
+    assert job.media_type == "markdown"
+    assert job.deduplicated is False
+    assert job.job_id
+    stored_path = _settings(tmp_path).ingestion.upload_dir / f"{job.job_id}.md"
+    assert stored_path.is_file()
+    assert stored_path.read_bytes() == markdown
+
+    pending = service.process_pending_jobs()
+    assert len(pending) == 1
+    completed = pending[0]
+    assert completed.status == "completed"
+    assert completed.document_id == 1
+    assert completed.error is None
+    assert completed.parsed_metadata["section_count"] == 2
+    assert completed.parsed_metadata["reference_count"] == 1
+    assert completed.parsed_metadata["chunk_count"] == len(service.get_document(1).chunks)
+    assert not fake.calls
+
+    with session_scope(engine) as session:
+        stored_job = IngestionRepository(session).get_job(job.job_id)
+        assert stored_job is not None
+        assert Path(stored_job.file_path).is_file()
+
+    assert service.get_job(job.job_id).status == "completed"
+    jobs = service.list_jobs()
+    assert [item.job_id for item in jobs] == [job.job_id]
+
+    documents = service.list_documents()
+    assert len(documents) == 1
+    summary = documents[0]
+    assert summary.document_id == 1
+    assert summary.job_id == job.job_id
+    assert summary.filename == "battery.md"
+    assert summary.media_type == "markdown"
+    assert summary.title == "Battery Thermal Study"
+    assert summary.section_count == 2
+    assert summary.chunk_count >= 2
+    assert summary.reference_count == 1
+    assert summary.concept_count == 0
+    assert summary.claim_count == 0
+    assert summary.knowledge_extracted is False
+
+    detail = service.get_document(1)
+    assert [section.title for section in detail.sections] == ["Methods", "References"]
+    assert len(detail.chunks) == summary.chunk_count
+    assert all(chunk.start_offset is not None for chunk in detail.chunks)
+    assert all(chunk.end_offset is not None for chunk in detail.chunks)
+    assert all(chunk.page is None for chunk in detail.chunks)
+    assert len(detail.references) == 1
+    reference = detail.references[0]
+    assert reference.doi == "10.1000/thermal"
+    assert reference.pmid == "12345678"
+    assert reference.year == 2024
+    assert reference.title == "Battery thermal management"
+
+    duplicate = service.enqueue_upload("renamed.md", markdown)
+    assert duplicate.deduplicated is True
+    assert duplicate.job_id == job.job_id
+    assert duplicate.document_id == 1
+    assert len(service.list_jobs()) == 1
+
+    reprocessed = service.process_job(job.job_id)
+    assert reprocessed.status == "completed"
+    assert reprocessed.document_id == 1
+    assert service.process_pending_jobs() == []
+
+
+def test_service_records_failed_parse_and_rejects_bad_uploads(
+    tmp_path: Path, engine: Engine
+) -> None:
+    service, _ = _service(tmp_path, engine)
+    with pytest.raises(LocalCorpusError, match="unsupported"):
+        service.enqueue_upload("archive.zip", b"not a document")
+    with pytest.raises(LocalCorpusError, match="empty"):
+        service.enqueue_upload("empty.md", b"")
+    with pytest.raises(LocalCorpusError, match="filename"):
+        service.enqueue_upload("   ", b"some text")
+    with pytest.raises(LookupError):
+        service.get_job("missing")
+    with pytest.raises(LookupError):
+        service.get_document(999)
+
+    blank = service.enqueue_upload("blank.md", b"   \n\t")
+    blank_summary = service.process_job(blank.job_id)
+    assert blank_summary.status == "failed"
+    assert blank_summary.error is not None
+    assert "no text" in blank_summary.error.lower()
+    assert blank_summary.document_id is None
+    assert service.process_job(blank.job_id).status == "failed"
+    assert service.list_documents() == []
+    assert service.list_jobs()[0].status == "failed"
+
+
+def test_service_processes_pdf_ocr_fallback_with_page_provenance(
+    tmp_path: Path, engine: Engine
+) -> None:
+    ocr_calls: list[int] = []
+
+    def fake_ocr(png: bytes, page: int) -> str:
+        ocr_calls.append(page)
+        assert png.startswith(b"\x89PNG")
+        return "Coolant channels reduce peak cell temperature during fast charging."
+
+    service, _ = _service(
+        tmp_path,
+        engine,
+        ingestion=IngestionSettings(
+            upload_dir=tmp_path / "uploads",
+            ocr_min_chars=40,
+            chunk_chars=100,
+            chunk_overlap=20,
+        ),
+        ocr_fn=fake_ocr,
+    )
+    job = service.enqueue_upload("scan.bin", _pdf_bytes([""]), media_type="application/pdf")
+    assert job.media_type == "pdf"
+    completed = service.process_job(job.job_id)
+    assert completed.status == "completed"
+    assert completed.ocr_used is True
+    assert ocr_calls == [1]
+    assert "ocr_used:page:1" in completed.warnings
+    assert completed.total_pages == 1
+    detail = service.get_document(completed.document_id or 0)
+    assert detail.ocr_used is True
+    assert detail.title == "Engineering Report"
+    assert detail.authors == ["Ada Lovelace"]
+    assert detail.chunks
+    assert all(chunk.page == 1 for chunk in detail.chunks)
+    assert "Coolant channels reduce" in " ".join(chunk.text for chunk in detail.chunks)
+
+
+def test_extract_document_knowledge_filters_grounding_caches_and_replaces(
+    tmp_path: Path, engine: Engine
+) -> None:
+    def knowledge_fn(content: str) -> DocumentKnowledge:
+        base = _doc1_knowledge(content)
+        return base.model_copy(
+            update={
+                "concepts": [
+                    *base.concepts,
+                    ExtractedConcept(
+                        name="Hallucinated Coating",
+                        concept_type="MATERIAL",
+                        confidence=0.9,
+                        chunk_index=0,
+                        evidence_quote="a quote that is not present",
+                    ),
+                    ExtractedConcept(
+                        name="Pump",
+                        concept_type="NOT_ALLOWED",
+                        confidence=0.8,
+                        chunk_index=0,
+                        evidence_quote="Pump forces coolant flow",
+                    ),
+                ],
+                "claims": [
+                    *base.claims,
+                    ExtractedClaim(
+                        subject="Pump",
+                        predicate="improves",
+                        object="Efficiency",
+                        confidence=0.7,
+                        chunk_index=0,
+                        evidence_quote="not present either",
+                    ),
+                ],
+            }
+        )
+
+    service, fake = _service(
+        tmp_path,
+        engine,
+        completion=_FakeCompletion(knowledge_fn=knowledge_fn),
+    )
+    markdown = b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. Coolant flow lowers peak cell temperature."
+    job = service.enqueue_upload("cooling.md", markdown)
+    processed = service.process_job(job.job_id)
+    document_id = processed.document_id
+    assert document_id is not None
+
+    result = service.extract_document_knowledge(document_id)
+    assert result.cached is False
+    assert result.concept_count == 3
+    assert result.claim_count == 2
+    assert any("ungrounded_concept:Hallucinated Coating" in w for w in result.warnings)
+    assert any("invalid_concept_type:Pump:NOT_ALLOWED" in w for w in result.warnings)
+    assert len(fake.calls) == 1
+    assert fake.schema_calls == ["DocumentKnowledge"]
+
+    cached = service.extract_document_knowledge(document_id)
+    assert cached.cached is True
+    assert cached.concept_count == 3
+    assert cached.claim_count == 2
+    assert cached.warnings == result.warnings
+    assert len(fake.calls) == 1
+
+    forced = service.extract_document_knowledge(document_id, force=True)
+    assert forced.cached is False
+    assert len(fake.calls) == 2
+
+    detail = service.get_document(document_id)
+    assert detail.knowledge_extracted is True
+    assert detail.concept_count == 3
+    assert detail.claim_count == 2
+    assert {concept.name for concept in detail.concepts} == {
+        "Pump",
+        "Coolant Flow",
+        "Peak Cell Temperature",
+    }
+    pump = next(concept for concept in detail.concepts if concept.name == "Pump")
+    assert pump.evidence_quotes
+    assert {claim.predicate for claim in detail.claims} == {"causes", "affects"}
+    assert any("knowledge_extraction" in item.parsed_metadata for item in service.list_jobs())
+
+    with pytest.raises(LookupError, match="not found"):
+        service.extract_document_knowledge(999)
+
+
+def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
+    tmp_path: Path, engine: Engine
+) -> None:
+    completion = _FakeCompletion(
+        knowledge_fn=_discovery_knowledge,
+        draft_fn=_grounded_draft,
+    )
+    service, fake = _service(tmp_path, engine, completion=completion)
+    doc1 = service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    doc2 = service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow prevents thermal runaway in lithium-ion packs. Thermal runaway degrades pack safety.",
+        ).job_id
+    )
+    assert doc1.document_id == 1
+    assert doc2.document_id == 2
+
+    detail = service.run_discovery("Can coolant flow prevent thermal runaway?")
+
+    assert detail.status == "completed"
+    assert detail.error is None
+    assert detail.domain_profile == "engineering"
+    assert detail.document_ids == [1, 2]
+    assert detail.hypothesis_count == 1
+    assert detail.warning_count == 0
+    assert detail.warnings == []
+    report = detail.report
+    assert report is not None
+    assert report.run_id == detail.run_id
+    assert report.query == "Can coolant flow prevent thermal runaway?"
+    assert report.summary == "The uploaded reports support a coolant-flow mechanism."
+    assert len(report.hypotheses) == 1
+    hypothesis = report.hypotheses[0]
+    assert hypothesis.mechanism_chain == [
+        "Coolant Flow",
+        "Peak Cell Temperature",
+        "Thermal Runaway",
+    ]
+    assert len(hypothesis.evidence) == 2
+    assert report.relevant_concepts[0] in {"Coolant Flow", "Thermal Runaway"}
+    bridge_names = {bridge.normalized_name for bridge in report.bridges}
+    assert "coolant flow" in bridge_names
+    coolant_bridge = next(
+        bridge for bridge in report.bridges if bridge.normalized_name == "coolant flow"
+    )
+    assert coolant_bridge.document_count == 2
+    assert coolant_bridge.document_ids == [1, 2]
+    assert coolant_bridge.supporting_claims
+    assert report.graph.document_count == 2
+    assert report.graph.concept_count == 4
+    assert report.graph.claim_count == 3
+    assert len(report.evidence_chunks) == 2
+    assert {chunk.document_id for chunk in report.evidence_chunks} == {1, 2}
+
+    json_path = Path(detail.report_json_path or "")
+    markdown_path = Path(detail.report_markdown_path or "")
+    assert json_path == tmp_path / "reports" / "local" / detail.run_id / "report.json"
+    assert markdown_path == tmp_path / "reports" / "local" / detail.run_id / "report.md"
+    assert json_path.is_file()
+    assert markdown_path.is_file()
+    assert LocalDiscoveryReport.model_validate_json(json_path.read_text(encoding="utf-8")) == report
+    assert "# Synapse Local Corpus Discovery Report" in markdown_path.read_text(encoding="utf-8")
+    assert service.get_local_run_report_json(detail.run_id) == json_path.read_text(encoding="utf-8")
+    assert service.get_local_run_report_markdown(detail.run_id) == markdown_path.read_text(
+        encoding="utf-8"
+    )
+
+    assert [item.run_id for item in service.list_local_runs()] == [detail.run_id]
+    assert service.get_local_run(detail.run_id).report == report
+    assert fake.schema_calls == [
+        "DocumentKnowledge",
+        "DocumentKnowledge",
+        "LocalDiscoveryDraft",
+    ]
+    assert "Research query: Can coolant flow prevent thermal runaway?" in "\n".join(
+        str(message["content"]) for message in fake.calls[-1]["messages"]
+    )
+
+    # A second run reuses extracted knowledge and only calls synthesis again.
+    second = service.run_discovery("Can coolant flow prevent thermal runaway?")
+    assert second.status == "completed"
+    assert fake.schema_calls == [
+        "DocumentKnowledge",
+        "DocumentKnowledge",
+        "LocalDiscoveryDraft",
+        "LocalDiscoveryDraft",
+    ]
+
+    # Force extraction re-runs knowledge extraction for both documents.
+    forced = service.run_discovery(
+        "Can coolant flow prevent thermal runaway?",
+        document_ids=[1, 2],
+        force_extract=True,
+    )
+    assert forced.status == "completed"
+    assert fake.schema_calls[-3:] == [
+        "DocumentKnowledge",
+        "DocumentKnowledge",
+        "LocalDiscoveryDraft",
+    ]
+    assert len(service.list_local_runs()) == 3
+
+    # Artifact getters fall back to the stored report when files are removed.
+    json_path.unlink()
+    markdown_path.unlink()
+    assert (
+        LocalDiscoveryReport.model_validate_json(service.get_local_run_report_json(detail.run_id))
+        == report
+    )
+    assert "# Synapse Local Corpus Discovery Report" in service.get_local_run_report_markdown(
+        detail.run_id
+    )
+
+
+def test_run_discovery_validation_and_failed_grounding_marks_run_failed(
+    tmp_path: Path, engine: Engine
+) -> None:
+    def ungrounded_draft(content: str) -> LocalDiscoveryDraft:
+        return LocalDiscoveryDraft(
+            summary="Fabricated.",
+            hypotheses=[
+                LocalHypothesis(
+                    statement="Coolant flow prevents thermal runaway.",
+                    mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+                    rationale="Fabricated evidence.",
+                    confidence=0.9,
+                    validation_plan=["Check it."],
+                    evidence=[
+                        LocalEvidenceReference(
+                            document_id=1,
+                            chunk_index=0,
+                            quote="this quote is not in the document",
+                        )
+                    ],
+                )
+            ],
+        )
+
+    service, fake = _service(
+        tmp_path,
+        engine,
+        completion=_FakeCompletion(
+            knowledge_fn=_discovery_knowledge,
+            draft_fn=ungrounded_draft,
+        ),
+    )
+    with pytest.raises(LocalCorpusError, match="no uploaded documents"):
+        service.run_discovery("anything?")
+    with pytest.raises(LocalCorpusError, match="empty"):
+        service.run_discovery("   ")
+    with pytest.raises(LookupError, match="unknown domain profile"):
+        service.run_discovery("anything?", domain_profile="not-a-profile")
+
+    processed = service.process_job(
+        service.enqueue_upload(
+            "battery.md",
+            b"# Battery Cooling\n\nPump forces coolant flow. Coolant flow prevents thermal runaway.",
+        ).job_id
+    )
+    document_id = processed.document_id
+    assert document_id is not None
+    with pytest.raises(LocalCorpusError, match="documents not found"):
+        service.run_discovery("query", document_ids=[document_id, 999])
+    with pytest.raises(LocalCorpusError, match="no documents selected"):
+        service.run_discovery("query", document_ids=[])
+
+    with pytest.raises(LocalCorpusError, match="no grounded hypotheses"):
+        service.run_discovery("Can coolant flow prevent thermal runaway?")
+
+    runs = service.list_local_runs()
+    assert len(runs) == 1
+    failed = runs[0]
+    assert failed.status == "failed"
+    assert failed.error is not None
+    assert "no grounded hypotheses" in failed.error
+    failed_detail = service.get_local_run(failed.run_id)
+    assert failed_detail.report is None
+    assert failed_detail.error == failed.error
+    assert not (tmp_path / "reports" / "local" / failed.run_id / "report.json").exists()
+    with pytest.raises(LocalCorpusError, match="no report"):
+        service.get_local_run_report_json(failed.run_id)
+    assert fake.schema_calls.count("DocumentKnowledge") == 1
+    assert fake.schema_calls.count("LocalDiscoveryDraft") == 1
