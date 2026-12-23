@@ -19,6 +19,7 @@ from synapse.core.synthesis import (
     EvidenceQuote,
 )
 from synapse.db.base import NoveltyStatus
+from synapse.domains.base import ScoringProfile
 
 
 def _step(
@@ -277,6 +278,71 @@ def test_novelty_status_requires_zero_links_for_novel() -> None:
     )
     assert breakdown.score >= 70.0
     assert breakdown.status is NoveltyStatus.SEMI_NOVEL
+
+
+def test_custom_scoring_profile_changes_weights_penalties_and_versions() -> None:
+    profile = ScoringProfile(
+        confidence_rubric_version="confidence-custom-v1",
+        confidence_weights={
+            "evidence_support": 0.10,
+            "chain_citation": 0.15,
+            "verification": 0.15,
+            "mechanistic_completeness": 0.10,
+            "critic_assessment": 0.50,
+        },
+        novelty_rubric_version="novelty-custom-v1",
+        novelty_weights={
+            "direct_absence": 0.20,
+            "citation_absence": 0.30,
+            "bridge_specificity": 0.50,
+        },
+        critic_issue_penalties={"high": 0.5, "medium": 0.2, "low": 0.05},
+        bridge_scoring_version="bridge-custom-v1",
+    )
+    chain = [
+        _step(1, "A_to_B", pmids=["101"], quote=False),
+        _step(2, "B_to_C", pmids=["201"], quote=False),
+    ]
+    critic = _critic(
+        "revise",
+        issues=[CriticIssue(step=1, severity="high", issue="weak")],
+    )
+
+    base_confidence = compute_confidence_score(
+        paper_count_a=1,
+        paper_count_c=1,
+        chain=chain,
+        verification_passed=False,
+        critic=critic,
+        verified_pmids={"101", "201"},
+    )
+    custom_confidence = compute_confidence_score(
+        paper_count_a=1,
+        paper_count_c=1,
+        chain=chain,
+        verification_passed=False,
+        critic=critic,
+        verified_pmids={"101", "201"},
+        scoring_profile=profile,
+    )
+    assert custom_confidence.rubric_version == "confidence-custom-v1"
+    assert custom_confidence.score != base_confidence.score
+
+    novelty_kwargs = {
+        "direct_cooccurrence_count": 1,
+        "direct_ratio": 0.005,
+        "overlap_count": 0,
+        "max_direct_overlap_ratio": 0.01,
+        "citation_cross_link_count": 1,
+        "citation_checked_count": 10,
+        "citation_error": None,
+        "specificity_penalty": 1.0,
+    }
+    base_novelty = compute_novelty_score(**novelty_kwargs)
+    custom_novelty = compute_novelty_score(**novelty_kwargs, scoring_profile=profile)
+    assert custom_novelty.rubric_version == "novelty-custom-v1"
+    assert custom_novelty.score != base_novelty.score
+    assert custom_novelty.score == pytest.approx((0.20 * 0.25 + 0.30 * 0.9 + 0.50) * 100)
 
 
 def test_scores_are_deterministic() -> None:

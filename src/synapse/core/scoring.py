@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from synapse.core.synthesis import ChainStep, CritiqueOutput
 from synapse.db.base import NoveltyStatus
+from synapse.domains.base import ScoringProfile
 
 CONFIDENCE_RUBRIC_VERSION: Literal["confidence-rubric-v1"] = "confidence-rubric-v1"
 NOVELTY_RUBRIC_VERSION: Literal["novelty-rubric-v1"] = "novelty-rubric-v1"
@@ -43,14 +44,14 @@ class ScoreComponent(_StrictModel):
 
 class ConfidenceBreakdown(_StrictModel):
     score: float = Field(ge=0.0, le=100.0)
-    rubric_version: Literal["confidence-rubric-v1"] = "confidence-rubric-v1"
+    rubric_version: str = CONFIDENCE_RUBRIC_VERSION
     components: list[ScoreComponent]
 
 
 class NoveltyBreakdown(_StrictModel):
     score: float = Field(ge=0.0, le=100.0)
     status: NoveltyStatus
-    rubric_version: Literal["novelty-rubric-v1"] = "novelty-rubric-v1"
+    rubric_version: str = NOVELTY_RUBRIC_VERSION
     components: list[ScoreComponent]
     thresholds: dict[str, float]
 
@@ -91,8 +92,20 @@ def compute_confidence_score(
     verification_passed: bool,
     critic: CritiqueOutput,
     verified_pmids: Collection[str] | None = None,
+    scoring_profile: ScoringProfile | None = None,
 ) -> ConfidenceBreakdown:
-    """Compute the confidence-rubric-v1 breakdown from verified synthesis inputs."""
+    """Compute the confidence breakdown from verified synthesis inputs."""
+    weights = (
+        scoring_profile.confidence_weights if scoring_profile is not None else CONFIDENCE_WEIGHTS
+    )
+    penalties = (
+        scoring_profile.critic_issue_penalties if scoring_profile is not None else _ISSUE_PENALTIES
+    )
+    rubric_version = (
+        scoring_profile.confidence_rubric_version
+        if scoring_profile is not None
+        else CONFIDENCE_RUBRIC_VERSION
+    )
     allowed_pmids: set[str] | None = set(verified_pmids) if verified_pmids is not None else None
 
     def _allowed(pmid: str) -> bool:
@@ -131,7 +144,7 @@ def compute_confidence_score(
         "medium": sum(1 for issue in critic.issues if issue.severity == "medium"),
         "low": sum(1 for issue in critic.issues if issue.severity == "low"),
     }
-    penalty = sum(count * _ISSUE_PENALTIES[severity] for severity, count in issue_counts.items())
+    penalty = sum(count * penalties[severity] for severity, count in issue_counts.items())
     critic_assessment = max(0.0, base - penalty)
 
     raw_components: list[tuple[str, float, dict[str, Any], str]] = [
@@ -184,10 +197,10 @@ def compute_confidence_score(
             "Critic verdict base minus severity-weighted issue penalties.",
         ),
     ]
-    components, score = _finalize(raw_components, CONFIDENCE_WEIGHTS)
+    components, score = _finalize(raw_components, weights)
     return ConfidenceBreakdown(
         score=score,
-        rubric_version=CONFIDENCE_RUBRIC_VERSION,
+        rubric_version=rubric_version,
         components=components,
     )
 
@@ -205,8 +218,15 @@ def compute_novelty_score(
     novel_threshold: float = 70.0,
     semi_novel_threshold: float = 40.0,
     direct_cooccurrence_checked: bool = True,
+    scoring_profile: ScoringProfile | None = None,
 ) -> NoveltyBreakdown:
-    """Compute the novelty-rubric-v1 breakdown and status from Stage 1/3 evidence."""
+    """Compute the novelty breakdown and status from Stage 1/3 evidence."""
+    weights = scoring_profile.novelty_weights if scoring_profile is not None else NOVELTY_WEIGHTS
+    rubric_version = (
+        scoring_profile.novelty_rubric_version
+        if scoring_profile is not None
+        else NOVELTY_RUBRIC_VERSION
+    )
     if not direct_cooccurrence_checked:
         direct_absence = 0.0
     elif direct_cooccurrence_count == 0:
@@ -257,7 +277,7 @@ def compute_novelty_score(
             "T5 specificity penalty for the primary bridge entity.",
         ),
     ]
-    components, score = _finalize(raw_components, NOVELTY_WEIGHTS)
+    components, score = _finalize(raw_components, weights)
 
     if (
         score >= novel_threshold
@@ -275,7 +295,7 @@ def compute_novelty_score(
     return NoveltyBreakdown(
         score=score,
         status=status,
-        rubric_version=NOVELTY_RUBRIC_VERSION,
+        rubric_version=rubric_version,
         components=components,
         thresholds={
             "novel": novel_threshold,

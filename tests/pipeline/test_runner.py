@@ -43,6 +43,8 @@ from synapse.db.repositories import (
     LLMCallRepository,
     RunRepository,
 )
+from synapse.domains import registry as domain_registry
+from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.runner import PipelineError, PipelineRunner
 
@@ -622,6 +624,64 @@ def test_runner_cancellation_marks_run_cancelled_and_resumes(engine: Engine, tmp
         assert run is not None
         assert run.status is RunStatus.COMPLETED
         assert run.manifest["pipeline"]["status"] == "completed"
+
+
+def test_runner_uses_configured_domain_profile(
+    engine: Engine, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = BIOMEDICAL_PROFILE.model_copy(
+        update={
+            "name": "runner-custom",
+            "version": "9",
+            "concepts": BIOMEDICAL_PROFILE.concepts.model_copy(
+                update={
+                    "id": "runner-concepts",
+                    "version": "9",
+                }
+            ),
+            "claims": BIOMEDICAL_PROFILE.claims.model_copy(
+                update={"id": "runner-claims", "version": "9"}
+            ),
+            "validation": BIOMEDICAL_PROFILE.validation.model_copy(
+                update={
+                    "id": "runner-protocol",
+                    "version": "runner-protocol-v9",
+                    "system_prompt": "Runner custom validation prompt.",
+                }
+            ),
+            "scoring": BIOMEDICAL_PROFILE.scoring.model_copy(
+                update={
+                    "confidence_rubric_version": "runner-confidence-v9",
+                    "novelty_rubric_version": "runner-novelty-v9",
+                }
+            ),
+        }
+    )
+    monkeypatch.setitem(domain_registry._PROFILES, "runner-custom", profile)
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    config = _config(tmp_path, domain_profile="runner-custom")
+    runner = _runner(engine, completion, tracker)
+
+    result = runner.run(config)
+
+    assert result.status == "completed"
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        assert run.manifest["pipeline"]["domain_profile"] == "runner-custom"
+        assert run.manifest["pipeline"]["domain_profile_version"] == "9"
+        assert run.manifest["entity_extraction"]["concept_schema"]["id"] == "runner-concepts"
+        assert run.manifest["bridge_scoring"]["concept_schema"]["id"] == "runner-concepts"
+        hypotheses = HypothesisRepository(session).list_for_run(result.run_id)
+        assert len(hypotheses) == 1
+        dossier = hypotheses[0].dossier
+        assert dossier is not None
+        assert dossier["provenance"]["domain_profile"] == "runner-custom"
+        assert dossier["provenance"]["prompt_versions"]["protocol"] == "runner-protocol-v9"
+        assert dossier["provenance"]["rubrics"]["confidence"] == "runner-confidence-v9"
+        assert dossier["provenance"]["rubrics"]["novelty"] == "runner-novelty-v9"
+    assert "Runner custom validation prompt." in completion.calls[2]["messages"][0]["content"]
 
 
 def test_runner_emits_structured_progress_events(engine: Engine, tmp_path: Any) -> None:

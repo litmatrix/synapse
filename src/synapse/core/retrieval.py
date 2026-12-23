@@ -20,6 +20,7 @@ from synapse.core.disjointness import (
     direct_ratio,
     overlap_metrics,
 )
+from synapse.core.documents import document_structure_from_abstract
 from synapse.core.queries import (
     QuerySpec,
     RetrievalConstraints,
@@ -36,7 +37,7 @@ from synapse.core.seeds import (
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus, utcnow
 from synapse.db.engine import session_scope
 from synapse.db.models import RunPaper
-from synapse.db.repositories import PaperRepository, RunRepository
+from synapse.db.repositories import DocumentRepository, PaperRepository, RunRepository
 
 SEARCH_PAGE_SIZE = 500
 _SECRET_CONFIG_KEYS = frozenset(
@@ -832,6 +833,7 @@ class RetrievalStage:
         now = utcnow()
         with session_scope(self._engine) as session:
             paper_repo = PaperRepository(session)
+            document_repo = DocumentRepository(session)
             pmid_to_id: dict[str, int] = {}
             for article in articles:
                 paper = paper_repo.upsert(
@@ -847,6 +849,14 @@ class RetrievalStage:
                     pub_year=article.pub_year,
                     fetched_at=now,
                 )
+                if not document_repo.has_chunks(paper.id):
+                    sections, chunks = document_structure_from_abstract(article.abstract)
+                    if sections:
+                        document_repo.replace_structure(
+                            paper.id,
+                            sections=sections,
+                            chunks=chunks,
+                        )
                 pmid_to_id[article.pmid] = paper.id
 
             run_repo = RunRepository(session)

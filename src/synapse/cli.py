@@ -90,6 +90,7 @@ def _build_run_config(
     *,
     entity_a: str | None,
     entity_c: str | None,
+    domain_profile: str | None,
     retrieval_mode: str | None,
     seed_a: list[str] | None,
     seed_c: list[str] | None,
@@ -172,6 +173,7 @@ def _build_run_config(
     return RunConfig(
         entity_a_text=entity_a or "",
         entity_c_text=entity_c or "",
+        domain_profile=domain_profile or "biomedical",
         retrieval_mode=resolved_mode,
         seed_papers_a=tuple(SeedPaper.from_text(item) for item in (seed_a or ())),
         seed_papers_c=tuple(SeedPaper.from_text(item) for item in (seed_c or ())),
@@ -270,6 +272,9 @@ def _print_result(result: PipelineResult) -> None:
 def run(
     a: str | None = typer.Option(None, "--a", help="Source entity A (intervention)."),
     c: str | None = typer.Option(None, "--c", help="Target entity C (endpoint/disease)."),
+    domain_profile: str | None = typer.Option(
+        None, "--domain-profile", help="Domain profile id (default: biomedical)."
+    ),
     retrieval_mode: str | None = typer.Option(
         None,
         "--retrieval-mode",
@@ -339,7 +344,8 @@ def run(
             raise ValueError("--resume and --force cannot be combined")
         if resume is not None:
             has_new_config = any(
-                value is not None for value in (a, c, retrieval_mode, seed_a, seed_c)
+                value is not None
+                for value in (a, c, domain_profile, retrieval_mode, seed_a, seed_c)
             )
             if has_new_config:
                 has_seed_or_mode = any(
@@ -352,6 +358,7 @@ def run(
                 run_config = _build_run_config(
                     entity_a=a,
                     entity_c=c,
+                    domain_profile=domain_profile,
                     retrieval_mode=retrieval_mode,
                     seed_a=seed_a,
                     seed_c=seed_c,
@@ -401,6 +408,7 @@ def run(
             run_config = _build_run_config(
                 entity_a=a,
                 entity_c=c,
+                domain_profile=domain_profile,
                 retrieval_mode=retrieval_mode,
                 seed_a=seed_a,
                 seed_c=seed_c,

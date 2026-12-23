@@ -24,7 +24,7 @@ from synapse.core.retrieval import RetrievalStage
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus
 from synapse.db.engine import create_db_engine, create_session_factory, session_scope
 from synapse.db.migrations import run_migrations
-from synapse.db.repositories import PaperRepository, RunRepository
+from synapse.db.repositories import DocumentRepository, PaperRepository, RunRepository
 from synapse.db.repositories.cache import HttpCacheRepository
 
 QA = build_entity_query(QuerySpec(text="fish oil"))
@@ -188,6 +188,11 @@ def test_disjoint_retrieval_persists_corpus_and_manifest(engine: Engine) -> None
         assert first.abstract == "Abstract for 101"
         assert first.pub_year == 1980
         assert papers.count() == 4
+        document = DocumentRepository(session).get_source_document(first.id)
+        assert document is not None
+        assert document.source == "pubmed"
+        assert document.sections[0].title == "Abstract"
+        assert document.chunks[0].text == "Abstract for 101"
 
 
 def test_co_mention_exclusion_and_overlap_metrics(engine: Engine) -> None:

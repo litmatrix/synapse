@@ -56,6 +56,7 @@ class RunRequest(_StrictModel):
 
     entity_a: str = ""
     entity_c: str = ""
+    domain_profile: str = "biomedical"
     retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR
     seed_a_text: str = ""
     seed_c_text: str = ""
@@ -98,6 +99,7 @@ class RunListItem(_StrictModel):
     error: str | None = None
     retrieval_mode: str = "entity_pair"
     seed_count: int = 0
+    domain_profile: str = "biomedical"
 
 
 class SeedResolution(_StrictModel):
@@ -121,6 +123,8 @@ class RunDetail(_StrictModel):
     seeds: dict[str, list[SeedResolution]] = Field(default_factory=dict)
     expansion: dict[str, Any] = Field(default_factory=dict)
     retrieval_warnings: list[str] = Field(default_factory=list)
+    domain_profile: str = "biomedical"
+    domain_profile_version: str = "1"
 
 
 class RunLaunchResult(_StrictModel):
@@ -279,6 +283,8 @@ def _build_list_item(
     config_data = raw_config if isinstance(raw_config, Mapping) else {}
     raw_mode = config_data.get("retrieval_mode")
     retrieval_mode = str(raw_mode) if isinstance(raw_mode, str) and raw_mode else "entity_pair"
+    raw_domain = config_data.get("domain_profile")
+    domain_profile = str(raw_domain) if isinstance(raw_domain, str) and raw_domain else "biomedical"
     seed_count = 0
     for key in ("seed_papers_a", "seed_papers_c"):
         seeds = config_data.get(key)
@@ -297,6 +303,7 @@ def _build_list_item(
         error=error,
         retrieval_mode=retrieval_mode,
         seed_count=seed_count,
+        domain_profile=domain_profile,
     )
 
 
@@ -572,6 +579,12 @@ class DashboardService:
                 if isinstance(raw_warnings, list)
                 else []
             )
+            raw_profile_version = pipeline.get("domain_profile_version")
+            profile_version = (
+                str(raw_profile_version)
+                if isinstance(raw_profile_version, str) and raw_profile_version
+                else "1"
+            )
             return RunDetail(
                 summary=summary,
                 stages=stages,
@@ -583,6 +596,8 @@ class DashboardService:
                 seeds=seeds,
                 expansion=expansion,
                 retrieval_warnings=retrieval_warnings,
+                domain_profile=summary.domain_profile,
+                domain_profile_version=profile_version,
             )
 
     def get_latest_completed(self) -> RunDetail | None:
@@ -634,6 +649,7 @@ class DashboardService:
         return RunConfig(
             entity_a_text=request.entity_a,
             entity_c_text=request.entity_c,
+            domain_profile=request.domain_profile,
             retrieval_mode=request.retrieval_mode,
             seed_papers_a=seeds_a,
             seed_papers_c=seeds_c,
