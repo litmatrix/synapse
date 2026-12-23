@@ -9,11 +9,14 @@ import streamlit as st
 
 from synapse.services import (
     DashboardService,
+    LocalCorpusService,
+    LocalDocumentSummary,
     RunDetail,
     RunListItem,
     RunProgress,
     RunRequest,
     create_dashboard_service,
+    create_local_corpus_service,
 )
 
 st.set_page_config(page_title="Synapse", page_icon="🧬", layout="wide")
@@ -723,6 +726,389 @@ def _render_run_form(service: DashboardService) -> None:
     st.error(job.error or "Run failed.")
 
 
+def _render_corpus_documents(service: LocalCorpusService) -> list[LocalDocumentSummary]:
+    documents = service.list_documents()
+    if not documents:
+        st.info(
+            "No uploaded documents yet. Upload a PDF, DOCX, Markdown, or text file "
+            "to start a local corpus."
+        )
+        return []
+    st.subheader("Uploaded documents")
+    st.dataframe(
+        [
+            {
+                "ID": document.document_id,
+                "Title": document.title,
+                "File": document.filename,
+                "Type": document.media_type,
+                "Sections": document.section_count,
+                "Chunks": document.chunk_count,
+                "References": document.reference_count,
+                "Concepts": document.concept_count,
+                "Claims": document.claim_count,
+                "OCR": document.ocr_used,
+                "Knowledge extracted": document.knowledge_extracted,
+            }
+            for document in documents
+        ],
+        hide_index=True,
+    )
+    doc_ids = [document.document_id for document in documents]
+    labels = {
+        document.document_id: f"{document.document_id} · {document.title}" for document in documents
+    }
+    if st.session_state.get("corpus_document_selector") not in doc_ids:
+        st.session_state["corpus_document_selector"] = doc_ids[0]
+    selected_id = st.selectbox(
+        "Inspect document provenance",
+        options=doc_ids,
+        format_func=lambda doc_id: labels.get(doc_id, str(doc_id)),
+        key="corpus_document_selector",
+    )
+    try:
+        detail = service.get_document(selected_id)
+    except Exception as exc:
+        st.error(f"Could not load document {selected_id}: {exc}")
+        return documents
+    st.caption(
+        f"File {detail.filename} · job {detail.job_id} · {detail.section_count} sections · "
+        f"{detail.chunk_count} chunks · {detail.reference_count} references · OCR {detail.ocr_used}"
+    )
+    with st.expander("Document sections and chunks"):
+        st.dataframe(
+            [
+                {
+                    "Chunk": chunk.chunk_index,
+                    "Section": chunk.section_index,
+                    "Page": chunk.page,
+                    "Text": " ".join(chunk.text.split())[:220],
+                }
+                for chunk in detail.chunks
+            ],
+            hide_index=True,
+        )
+    with st.expander("Document references"):
+        if detail.references:
+            st.dataframe(
+                [
+                    {
+                        "Year": reference.year,
+                        "Authors": reference.authors,
+                        "Title": reference.title,
+                        "DOI": reference.doi,
+                        "PMID": reference.pmid,
+                        "Raw": reference.raw_text,
+                    }
+                    for reference in detail.references
+                ],
+                hide_index=True,
+            )
+        else:
+            st.write("No references extracted.")
+    if detail.concepts:
+        st.markdown("**Document concepts**")
+        st.dataframe(
+            [
+                {
+                    "Concept": concept.name,
+                    "Type": concept.concept_type,
+                    "Mentions": concept.mention_count,
+                    "Confidence": round(concept.confidence, 3),
+                }
+                for concept in detail.concepts
+            ],
+            hide_index=True,
+        )
+    if detail.claims:
+        st.markdown("**Document claims**")
+        st.dataframe(
+            [
+                {
+                    "Subject": claim.subject,
+                    "Predicate": claim.predicate,
+                    "Object": claim.object,
+                    "Confidence": round(claim.confidence, 3),
+                    "Chunk": claim.chunk_index,
+                    "Quote": claim.evidence_quote,
+                }
+                for claim in detail.claims
+            ],
+            hide_index=True,
+        )
+    return documents
+
+
+def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
+    try:
+        detail = service.get_local_run(run_id)
+    except Exception as exc:
+        st.error(f"Could not load local run {run_id}: {exc}")
+        return
+    st.markdown(f"#### Local run `{detail.run_id}` — `{detail.status}`")
+    st.caption(
+        f"Query: {detail.query} · profile `{detail.domain_profile}` · documents "
+        f"{', '.join(str(doc_id) for doc_id in detail.document_ids) or '-'}"
+    )
+    if detail.error:
+        st.error(detail.error)
+    report = detail.report
+    if report is None:
+        st.info("This local run does not have a verified report.")
+        for warning in detail.warnings:
+            st.warning(warning)
+        return
+
+    st.markdown(f"**Summary:** {report.summary}")
+    try:
+        json_text = service.get_local_run_report_json(run_id)
+        markdown_text = service.get_local_run_report_markdown(run_id)
+    except Exception as exc:
+        st.warning(f"Report artifacts unavailable: {exc}")
+    else:
+        download_col1, download_col2 = st.columns(2)
+        with download_col1:
+            st.download_button(
+                "Download JSON report",
+                data=json_text,
+                file_name=f"local_report_{run_id[:8]}.json",
+                mime="application/json",
+                key="corpus_download_json",
+            )
+        with download_col2:
+            st.download_button(
+                "Download Markdown report",
+                data=markdown_text,
+                file_name=f"local_report_{run_id[:8]}.md",
+                mime="text/markdown",
+                key="corpus_download_markdown",
+            )
+
+    for index, hypothesis in enumerate(report.hypotheses, start=1):
+        st.markdown(f"#### Hypothesis {index}: {hypothesis.statement}")
+        st.caption(
+            f"Confidence {hypothesis.confidence:.2f} · Mechanism chain: "
+            + " → ".join(hypothesis.mechanism_chain)
+        )
+        st.markdown(f"**Rationale:** {hypothesis.rationale}")
+        with st.expander(f"Hypothesis {index} assumptions, limitations, plan, and evidence"):
+            st.markdown("**Assumptions**")
+            for assumption in hypothesis.assumptions or ["None recorded."]:
+                st.markdown(f"- {assumption}")
+            st.markdown("**Limitations**")
+            for limitation in hypothesis.limitations or ["None recorded."]:
+                st.markdown(f"- {limitation}")
+            st.markdown("**Validation plan**")
+            for step in hypothesis.validation_plan:
+                st.markdown(f"- {step}")
+            st.markdown("**Grounded evidence**")
+            for evidence in hypothesis.evidence:
+                st.markdown(
+                    f"- Document {evidence.document_id}, chunk {evidence.chunk_index}: "
+                    f'"{evidence.quote}"'
+                )
+
+    st.markdown("#### Bridge candidates")
+    if report.bridges:
+        st.dataframe(
+            [
+                {
+                    "Concept": bridge.concept,
+                    "Type": bridge.concept_type,
+                    "Score": round(bridge.score, 4),
+                    "Documents": bridge.document_count,
+                    "Mentions": bridge.mention_count,
+                    "Claims": bridge.claim_count,
+                }
+                for bridge in report.bridges
+            ],
+            hide_index=True,
+        )
+        for bridge in report.bridges:
+            if not bridge.supporting_claims:
+                continue
+            with st.expander(f"Supporting claims: {bridge.concept}"):
+                st.dataframe(
+                    [
+                        {
+                            "Document": claim.document_id,
+                            "Subject": claim.subject,
+                            "Predicate": claim.predicate,
+                            "Object": claim.object,
+                            "Confidence": round(claim.confidence, 3),
+                            "Chunk": claim.chunk_index,
+                            "Quote": claim.evidence_quote,
+                        }
+                        for claim in bridge.supporting_claims
+                    ],
+                    hide_index=True,
+                )
+    else:
+        st.write("No bridge candidates were identified.")
+
+    if report.relevant_concepts:
+        st.markdown("**Relevant concepts:** " + ", ".join(report.relevant_concepts))
+
+    graph = report.graph
+    metric_cols = st.columns(5)
+    metric_cols[0].metric("Documents", graph.document_count)
+    metric_cols[1].metric("Concepts", graph.concept_count)
+    metric_cols[2].metric("Claims", graph.claim_count)
+    metric_cols[3].metric("Graph nodes", graph.graph_nodes)
+    metric_cols[4].metric("Graph edges", graph.graph_edges)
+
+    st.markdown("#### Evidence chunks")
+    if report.evidence_chunks:
+        st.dataframe(
+            [
+                {
+                    "Document": chunk.document_id,
+                    "Title": chunk.document_title,
+                    "Chunk": chunk.chunk_index,
+                    "Page": chunk.page,
+                    "Score": round(chunk.score, 3),
+                    "Excerpt": " ".join(chunk.text.split())[:220],
+                }
+                for chunk in report.evidence_chunks
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("No evidence chunks selected.")
+    for warning in report.warnings:
+        st.warning(warning)
+
+
+def _render_corpus_tab(service: LocalCorpusService) -> None:
+    st.header("Local Corpus")
+    st.caption(
+        "Upload PDF, DOCX, Markdown, or text documents, extract grounded concepts "
+        "and claims, and run local discovery without PubMed."
+    )
+    upload_col, process_col = st.columns([3, 1])
+    with upload_col:
+        uploaded_files = st.file_uploader(
+            "Upload local documents",
+            type=["pdf", "docx", "md", "markdown", "txt"],
+            accept_multiple_files=True,
+            key="corpus_upload_files",
+        )
+    with process_col:
+        st.write("")
+        st.write("")
+        process_clicked = st.button("Process pending jobs", key="corpus_process_button")
+    upload_clicked = st.button("Upload and process", key="corpus_upload_button")
+
+    if upload_clicked:
+        if not uploaded_files:
+            st.error("Choose at least one PDF, DOCX, Markdown, or text file.")
+        else:
+            try:
+                uploaded = [
+                    service.enqueue_upload(
+                        uploaded_file.name,
+                        uploaded_file.getvalue(),
+                        media_type=getattr(uploaded_file, "type", None),
+                    )
+                    for uploaded_file in uploaded_files
+                ]
+                duplicate_count = sum(1 for job in uploaded if job.deduplicated)
+                results = service.process_pending_jobs()
+                failed = [result for result in results if result.status == "failed"]
+                for result in failed:
+                    st.error(f"{result.filename}: {result.error or 'processing failed'}")
+                if not failed:
+                    st.success(
+                        f"Uploaded {len(uploaded)} file(s) ({duplicate_count} duplicate(s)); "
+                        f"processed {len(results)} job(s)."
+                    )
+            except Exception as exc:
+                st.error(f"Upload failed: {exc}")
+
+    if process_clicked:
+        try:
+            results = service.process_pending_jobs()
+            if not results:
+                st.info("No pending ingestion jobs.")
+            else:
+                failed = [result for result in results if result.status == "failed"]
+                for result in failed:
+                    st.error(f"{result.filename}: {result.error or 'processing failed'}")
+                if not failed:
+                    st.success(f"Processed {len(results)} pending job(s).")
+        except Exception as exc:
+            st.error(f"Processing failed: {exc}")
+
+    documents = _render_corpus_documents(service)
+    document_ids = [document.document_id for document in documents]
+    document_labels = {
+        document.document_id: f"{document.document_id} · {document.title}" for document in documents
+    }
+
+    st.subheader("Local discovery")
+    query = st.text_input(
+        "Research question",
+        placeholder="e.g. How can coolant flow prevent thermal runaway?",
+        key="corpus_query_input",
+    )
+    selected_doc_ids = st.multiselect(
+        "Restrict to documents (empty uses all uploaded documents)",
+        options=document_ids,
+        default=[],
+        format_func=lambda doc_id: document_labels.get(doc_id, str(doc_id)),
+        key="corpus_document_filter",
+    )
+    run_clicked = st.button(
+        "Run local discovery",
+        key="corpus_run_button",
+        disabled=not documents,
+    )
+    if run_clicked:
+        if not query.strip():
+            st.error("Enter a research question before running local discovery.")
+        else:
+            try:
+                detail = service.run_discovery(
+                    query,
+                    document_ids=selected_doc_ids or None,
+                    domain_profile="engineering",
+                )
+                st.session_state["corpus_selected_run_id"] = detail.run_id
+                st.success(
+                    f"Local discovery completed with {detail.hypothesis_count} "
+                    "grounded hypothesis(es)."
+                )
+            except Exception as exc:
+                st.error(f"Local discovery failed: {exc}")
+                try:
+                    latest = service.list_local_runs(limit=1)
+                except Exception:
+                    latest = []
+                if latest:
+                    st.session_state["corpus_selected_run_id"] = latest[0].run_id
+
+    st.subheader("Local discovery runs")
+    runs = service.list_local_runs()
+    if not runs:
+        st.info("No local corpus discovery runs yet.")
+        return
+    run_ids = [run.run_id for run in runs]
+    labels = {run.run_id: f"{run.status} · {run.query[:70]}" for run in runs}
+    requested_run_id = st.session_state.get("corpus_selected_run_id")
+    if requested_run_id in run_ids:
+        st.session_state["corpus_run_selector"] = requested_run_id
+    elif st.session_state.get("corpus_run_selector") not in run_ids:
+        st.session_state["corpus_run_selector"] = run_ids[0]
+    selected_run_id = st.selectbox(
+        "Select local run",
+        options=run_ids,
+        format_func=lambda run_id: labels.get(run_id, run_id),
+        key="corpus_run_selector",
+    )
+    st.session_state["corpus_selected_run_id"] = selected_run_id
+    _render_local_run_detail(service, selected_run_id)
+
+
 st.title("Synapse")
 st.caption("Literature-based discovery dashboard — A → B → C hypothesis dossiers")
 
@@ -783,8 +1169,8 @@ if selected_run_id is not None:
     except LookupError as exc:
         st.error(str(exc))
 
-run_tab, dossier_tab, bridges_tab, provenance_tab = st.tabs(
-    ["Run New", "Dossier", "Bridges", "Provenance"]
+run_tab, dossier_tab, bridges_tab, provenance_tab, corpus_tab = st.tabs(
+    ["Run New", "Dossier", "Bridges", "Provenance", "Corpus"]
 )
 
 with run_tab:
@@ -814,3 +1200,12 @@ with provenance_tab:
         st.info("No run selected.")
     else:
         _render_provenance(detail, service)
+
+with corpus_tab:
+    try:
+        local_service = create_local_corpus_service()
+    except Exception as exc:
+        st.error(f"Could not initialize local corpus: {exc}")
+        local_service = None
+    if local_service is not None:
+        _render_corpus_tab(local_service)

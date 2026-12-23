@@ -13,6 +13,7 @@ from synapse import __version__
 from synapse.config import get_settings
 from synapse.core.bridges import BridgeConstraints
 from synapse.core.dossier import DossierConstraints
+from synapse.core.ingestion import IngestionError
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import (
     RetrievalMode,
@@ -29,6 +30,13 @@ from synapse.eval.runner import EvaluationBudget, EvaluationRunner
 from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
+from synapse.services import (
+    IngestionJobSummary,
+    LocalCorpusError,
+    LocalCorpusService,
+    LocalRunDetail,
+    create_local_corpus_service,
+)
 
 console = Console()
 summary_console = Console(highlight=False, soft_wrap=True)
@@ -38,6 +46,12 @@ app = typer.Typer(
     help="Autonomous literature-based discovery agent.",
     add_completion=False,
 )
+corpus_app = typer.Typer(
+    name="corpus",
+    help="Upload local documents and run PubMed-free local corpus discovery.",
+    no_args_is_help=True,
+)
+app.add_typer(corpus_app, name="corpus")
 
 
 @app.callback(invoke_without_command=True)
@@ -543,6 +557,210 @@ def evaluate(
     finally:
         if engine is not None:
             engine.dispose()
+
+
+def _print_corpus_job(job: IngestionJobSummary) -> None:
+    label = "Deduplicated" if job.deduplicated else job.status.title()
+    location = f" -> document {job.document_id}" if job.document_id is not None else ""
+    summary_console.print(
+        f"{label} {job.filename} ({job.job_id}): {job.media_type}, {job.byte_size} bytes{location}"
+    )
+    if job.status == "failed" and job.error:
+        summary_console.print(f"  Error: {job.error}")
+    for warning in job.warnings:
+        summary_console.print(f"  Warning: {warning}")
+
+
+def _print_corpus_run(detail: LocalRunDetail) -> None:
+    summary_console.print(f"Local run {detail.run_id}: {detail.status}")
+    summary_console.print(f"Query: {detail.query}")
+    summary_console.print(
+        f"Domain profile: {detail.domain_profile} | "
+        f"Documents: {', '.join(str(doc_id) for doc_id in detail.document_ids) or '-'}"
+    )
+    if detail.error:
+        summary_console.print(f"Error: {detail.error}")
+    report = detail.report
+    if report is not None:
+        summary_console.print(f"Summary: {report.summary}")
+        for index, hypothesis in enumerate(report.hypotheses, start=1):
+            summary_console.print(
+                f"Hypothesis {index} (confidence {hypothesis.confidence:.2f}): "
+                f"{hypothesis.statement}"
+            )
+            summary_console.print("  Chain: " + " -> ".join(hypothesis.mechanism_chain))
+            summary_console.print(f"  Evidence: {len(hypothesis.evidence)} grounded chunk(s)")
+        if report.bridges:
+            top = ", ".join(
+                f"{bridge.concept} ({bridge.score:.3f})" for bridge in report.bridges[:5]
+            )
+            summary_console.print(f"Top bridges: {top}")
+        summary_console.print(
+            f"Graph: {report.graph.graph_nodes} nodes, "
+            f"{report.graph.graph_edges} edges, {report.graph.concept_count} concepts, "
+            f"{report.graph.claim_count} claims"
+        )
+    for warning in detail.warnings:
+        summary_console.print(f"Warning: {warning}")
+    if detail.report_json_path:
+        summary_console.print(f"JSON report: {detail.report_json_path}")
+    if detail.report_markdown_path:
+        summary_console.print(f"Markdown report: {detail.report_markdown_path}")
+
+
+@corpus_app.command("add")
+def corpus_add(
+    files: list[Path] = typer.Argument(  # noqa: B008
+        ...,
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help="PDF, DOCX, Markdown, or text files to upload.",
+    ),
+    media_type: str | None = typer.Option(
+        None, "--media-type", help="Optional MIME type or format hint for extensionless files."
+    ),
+    process: bool = typer.Option(
+        True, "--process/--no-process", help="Parse newly queued files immediately."
+    ),
+    verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
+) -> None:
+    """Upload local documents into the ingestion queue."""
+    settings = get_settings()
+    configure_logging("DEBUG" if verbose else settings.log_level)
+    service: LocalCorpusService | None = None
+    try:
+        service = create_local_corpus_service(settings)
+        for path in files:
+            job = service.enqueue_upload(path.name, path.read_bytes(), media_type=media_type)
+            _print_corpus_job(job)
+        if process:
+            results = service.process_pending_jobs()
+            if not results:
+                summary_console.print("No pending ingestion jobs.")
+            for result in results:
+                _print_corpus_job(result)
+            if any(result.status == "failed" for result in results):
+                raise typer.Exit(code=1)
+    except (OSError, IngestionError, LocalCorpusError, LookupError, ValueError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if service is not None:
+            service.close()
+
+
+@corpus_app.command("process")
+def corpus_process(
+    verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
+) -> None:
+    """Process all pending ingestion jobs in the queue."""
+    settings = get_settings()
+    configure_logging("DEBUG" if verbose else settings.log_level)
+    service: LocalCorpusService | None = None
+    try:
+        service = create_local_corpus_service(settings)
+        results = service.process_pending_jobs()
+        if not results:
+            summary_console.print("No pending ingestion jobs.")
+        for result in results:
+            _print_corpus_job(result)
+        if any(result.status == "failed" for result in results):
+            raise typer.Exit(code=1)
+    except (OSError, IngestionError, LocalCorpusError, LookupError, ValueError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if service is not None:
+            service.close()
+
+
+@corpus_app.command("list")
+def corpus_list(
+    include_jobs: bool = typer.Option(False, "--jobs", help="Also list ingestion queue jobs."),
+) -> None:
+    """List uploaded local documents and optionally queue jobs."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service: LocalCorpusService | None = None
+    try:
+        service = create_local_corpus_service(settings)
+        documents = service.list_documents()
+        if documents:
+            for document in documents:
+                summary_console.print(
+                    f"Document {document.document_id}: {document.title} "
+                    f"({document.media_type}) job={document.job_id} "
+                    f"sections={document.section_count} chunks={document.chunk_count} "
+                    f"refs={document.reference_count} concepts={document.concept_count} "
+                    f"claims={document.claim_count}"
+                )
+        else:
+            summary_console.print("No uploaded documents.")
+        if include_jobs:
+            jobs = service.list_jobs()
+            if jobs:
+                for job in jobs:
+                    _print_corpus_job(job)
+            else:
+                summary_console.print("No ingestion jobs.")
+    except (IngestionError, LocalCorpusError, LookupError, ValueError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if service is not None:
+            service.close()
+
+
+@corpus_app.command("run")
+def corpus_run(
+    query: str = typer.Argument(..., help="Research question or discovery query."),
+    document_id: list[int] | None = typer.Option(  # noqa: B008
+        None, "--document-id", help="Document id to include (repeatable)."
+    ),
+    domain_profile: str = typer.Option(
+        "engineering", "--domain-profile", help="Domain profile id for local corpus discovery."
+    ),
+    force_extract: bool = typer.Option(
+        False, "--force-extract", help="Re-extract concepts and claims before discovery."
+    ),
+    json_out: Path | None = typer.Option(None, "--json-out"),  # noqa: B008
+    markdown_out: Path | None = typer.Option(None, "--markdown-out"),  # noqa: B008
+    verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
+) -> None:
+    """Run grounded discovery across uploaded documents without PubMed."""
+    settings = get_settings()
+    configure_logging("DEBUG" if verbose else settings.log_level)
+    service: LocalCorpusService | None = None
+    try:
+        service = create_local_corpus_service(settings)
+        detail = service.run_discovery(
+            query,
+            document_ids=list(document_id) if document_id else None,
+            domain_profile=domain_profile,
+            force_extract=force_extract,
+        )
+        _print_corpus_run(detail)
+        json_copy = (
+            _copy_artifact(Path(detail.report_json_path), json_out)
+            if json_out and detail.report_json_path
+            else None
+        )
+        markdown_copy = (
+            _copy_artifact(Path(detail.report_markdown_path), markdown_out)
+            if markdown_out and detail.report_markdown_path
+            else None
+        )
+        if json_copy is not None:
+            summary_console.print(f"JSON output: {json_copy}")
+        if markdown_copy is not None:
+            summary_console.print(f"Markdown output: {markdown_copy}")
+    except (IngestionError, LocalCorpusError, LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if service is not None:
+            service.close()
 
 
 def main() -> None:

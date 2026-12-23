@@ -170,6 +170,71 @@ class SourceDocument(_StrictModel):
     chunks: list[DocumentChunk] = Field(default_factory=list)
 
 
+class SourceReference(_StrictModel):
+    """A parsed bibliographic reference attached to a source document."""
+
+    raw_text: str = Field(min_length=1)
+    title: str | None = None
+    authors: str | None = None
+    year: int | None = None
+    doi: str | None = None
+    pmid: str | None = None
+
+
+class ExtractedConcept(_StrictModel):
+    """One grounded concept extracted from a document chunk."""
+
+    name: str = Field(min_length=1)
+    concept_type: str = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+    chunk_index: int = Field(ge=0)
+    evidence_quote: str = Field(min_length=1)
+
+
+class ExtractedClaim(_StrictModel):
+    """One grounded subject-predicate-object claim extracted from a chunk."""
+
+    subject: str = Field(min_length=1)
+    predicate: str = Field(min_length=1)
+    object: str = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+    chunk_index: int = Field(ge=0)
+    evidence_quote: str = Field(min_length=1)
+
+
+class DocumentKnowledge(_StrictModel):
+    """Structured LLM output for one batch of document chunks."""
+
+    concepts: list[ExtractedConcept] = Field(default_factory=list)
+    claims: list[ExtractedClaim] = Field(default_factory=list)
+
+
+class StoredConcept(_StrictModel):
+    """Aggregated concept node persisted for a source document."""
+
+    document_id: int
+    normalized_name: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    concept_type: str = Field(min_length=1)
+    mention_count: int = Field(ge=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence_quotes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class StoredClaim(_StrictModel):
+    """Grounded claim edge persisted for a source document."""
+
+    document_id: int
+    subject: str = Field(min_length=1)
+    predicate: str = Field(min_length=1)
+    object: str = Field(min_length=1)
+    subject_normalized: str = Field(min_length=1)
+    object_normalized: str = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+    chunk_index: int = Field(ge=0)
+    evidence_quote: str = Field(min_length=1)
+
+
 class DomainProfile(_StrictModel):
     """Complete domain configuration consumed by the pipeline core."""
 

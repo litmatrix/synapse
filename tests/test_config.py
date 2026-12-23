@@ -64,6 +64,8 @@ def test_env_example_matches_settings() -> None:
     assert settings.llm.model == "gpt-4o-mini"
     assert settings.llm.max_output_tokens == 1500
     assert settings.llm.structured_output_mode == "auto"
+    assert settings.ingestion.upload_dir == Path("./data/uploads")
+    assert settings.ingestion.chunk_chars == 1200
     assert settings.http.timeout_seconds == 30.0
     assert settings.report_dir == Path("./data/reports")
     assert settings.pubtator.requests_per_second == 1.0
@@ -86,6 +88,13 @@ def test_http_and_europepmc_defaults() -> None:
     assert settings.llm.api_key is None
     assert settings.llm.api_base is None
     assert settings.llm.max_cost_usd is None
+    assert settings.ingestion.upload_dir == Path("./data/uploads")
+    assert settings.ingestion.max_upload_bytes == 50 * 1024 * 1024
+    assert settings.ingestion.ocr_min_chars == 40
+    assert settings.ingestion.chunk_chars == 1200
+    assert settings.ingestion.chunk_overlap == 200
+    assert settings.ingestion.max_chunks_per_document == 200
+    assert settings.ingestion.max_hypotheses == 3
     assert settings.llm.structured_output_mode == "auto"
     assert settings.europepmc.base_url == "https://www.ebi.ac.uk/europepmc/webservices/rest"
     assert (
@@ -142,9 +151,11 @@ def test_ensure_runtime_dirs(tmp_path: Path) -> None:
         _env_file=None,
         db={"url": f"sqlite:///{tmp_path}/nested/synapse.db"},
         raw_cache_dir=tmp_path / "raw",
+        ingestion={"upload_dir": tmp_path / "uploads"},
     )
 
     ensure_runtime_dirs(settings)
 
     assert (tmp_path / "nested").is_dir()
     assert (tmp_path / "raw").is_dir()
+    assert (tmp_path / "uploads").is_dir()

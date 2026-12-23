@@ -13,9 +13,28 @@ from synapse.services.dashboard import (
     StageProgress,
     create_dashboard_service,
 )
+from synapse.services.local_corpus import (
+    IngestionJobSummary,
+    KnowledgeExtractionResult,
+    LocalCorpusError,
+    LocalCorpusService,
+    LocalDocumentDetail,
+    LocalDocumentSummary,
+    LocalRunDetail,
+    LocalRunSummary,
+    create_local_corpus_service,
+)
 
 __all__ = [
     "DashboardService",
+    "IngestionJobSummary",
+    "KnowledgeExtractionResult",
+    "LocalCorpusError",
+    "LocalCorpusService",
+    "LocalDocumentDetail",
+    "LocalDocumentSummary",
+    "LocalRunDetail",
+    "LocalRunSummary",
     "RunDetail",
     "RunEvent",
     "RunJobStatus",
@@ -26,4 +45,5 @@ __all__ = [
     "SeedResolution",
     "StageProgress",
     "create_dashboard_service",
+    "create_local_corpus_service",
 ]

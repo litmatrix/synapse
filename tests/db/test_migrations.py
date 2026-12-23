@@ -21,13 +21,18 @@ from synapse.db.models import Entity, EntityCooccurrence
 EXPECTED_TABLES = {
     "alembic_version",
     "document_chunks",
+    "document_claims",
+    "document_concepts",
+    "document_references",
     "document_sections",
     "entities",
     "entity_aliases",
     "entity_cooccurrence",
     "http_cache",
     "hypotheses",
+    "ingestion_jobs",
     "llm_calls",
+    "local_runs",
     "mentions",
     "papers",
     "papers_fts",
@@ -62,7 +67,7 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
     assert triggers >= EXPECTED_TRIGGERS
-    assert version == "0005"
+    assert version == "0006"
 
 
 def test_downgrade_and_reupgrade(db_url: str) -> None:

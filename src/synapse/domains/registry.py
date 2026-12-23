@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from synapse.domains.base import DomainProfile
 from synapse.domains.biomedical import BIOMEDICAL_PROFILE
+from synapse.domains.engineering import ENGINEERING_PROFILE
 
 DEFAULT_DOMAIN_PROFILE = "biomedical"
 _PROFILES: dict[str, DomainProfile] = {
     BIOMEDICAL_PROFILE.name: BIOMEDICAL_PROFILE,
+    ENGINEERING_PROFILE.name: ENGINEERING_PROFILE,
 }
 
 

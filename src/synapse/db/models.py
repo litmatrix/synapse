@@ -283,3 +283,119 @@ class LLMCall(Base):
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class IngestionJob(Base):
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (
+        Index("ix_ingestion_jobs_content_sha256", "content_sha256"),
+        Index("ix_ingestion_jobs_status", "status"),
+        Index("ix_ingestion_jobs_document_id", "document_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    media_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    file_path: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("papers.id", ondelete="SET NULL"), nullable=True
+    )
+    ocr_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pages_processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_pages: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    parsed_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class DocumentReference(Base):
+    __tablename__ = "document_references"
+    __table_args__ = (
+        UniqueConstraint("document_id", "reference_index"),
+        Index("ix_document_references_document_id", "document_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    reference_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    authors: Mapped[str | None] = mapped_column(Text, nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    doi: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pmid: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    resolved_document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("papers.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class DocumentConcept(Base):
+    __tablename__ = "document_concepts"
+    __table_args__ = (
+        UniqueConstraint("document_id", "normalized_name", "concept_type"),
+        Index("ix_document_concepts_document_id", "document_id"),
+        Index("ix_document_concepts_normalized_name", "normalized_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    normalized_name: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    concept_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    mention_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    evidence_quotes: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+
+
+class DocumentClaim(Base):
+    __tablename__ = "document_claims"
+    __table_args__ = (
+        Index("ix_document_claims_document_id", "document_id"),
+        Index("ix_document_claims_subject_normalized", "subject_normalized"),
+        Index("ix_document_claims_object_normalized", "object_normalized"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    subject: Mapped[str] = mapped_column(Text, nullable=False)
+    predicate: Mapped[str] = mapped_column(String(64), nullable=False)
+    object: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    object_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence_quote: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class LocalRun(Base):
+    __tablename__ = "local_runs"
+    __table_args__ = (Index("ix_local_runs_status", "status"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    domain_profile: Mapped[str] = mapped_column(String(64), nullable=False)
+    document_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    report_json_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_markdown_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
