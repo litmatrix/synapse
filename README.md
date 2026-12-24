@@ -101,6 +101,17 @@ uv run synapse run --a "fish oil" --c "raynaud" \
   --seed-a PMID:101 --seed-c PMID:201 \
   --seed-expansion references --seed-max-hops 1 --seed-results-per-seed 25
 
+# Recursive bounded citation chasing with explicit depth/breadth/global caps
+uv run synapse run --retrieval-mode seed-papers \
+  --seed-a PMID:101 --seed-c PMID:201 --seed-expansion both \
+  --citation-max-depth 2 --citation-max-frontier 50 --citation-max-nodes 500 \
+  --citation-max-edges 5000 --citation-max-paths 1000 --citation-max-lookups 500
+
+# Optional opt-in citation chasing from top entity-query roots
+uv run synapse run --a "fish oil" --c "raynaud" \
+  --citation-chase-entity-roots --citation-max-depth 2 \
+  --citation-max-frontier 10 --citation-max-nodes 100
+
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
 uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
@@ -145,10 +156,11 @@ server with Ctrl+C in the shell.
   state.
 - The **Run New** tab accepts a retrieval mode: entity pair, seed papers, or
   hybrid; optional publication-year cutoff and seed expansion settings; and
-  advanced retrieval/LLM budget limits. Seed text areas accept one PMID or DOI
-  per line. Submitting a configuration that already completed reuses the cached
-  run without external calls; a fresh run requires the configured source and
-  LLM providers.
+  advanced retrieval/LLM budget limits plus citation-chase depth, per-hop
+  breadth, global node/edge/path caps, and opt-in entity-root chasing. Seed text
+  areas accept one PMID or DOI per line. Submitting a configuration that
+  already completed reuses the cached run without external calls; a fresh run
+  requires the configured source and LLM providers.
 - Runs execute in a background job while the UI updates. The active-run panel
   shows a live five-stage stepper, progress bar, elapsed time, LLM call/cost
   usage, stage summaries/details, retrieval warnings, and a timestamped progress
@@ -159,6 +171,7 @@ server with Ctrl+C in the shell.
 - **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
   causal chain, experimental protocol, bridge network, citations, verification
   reports, models/prompt/rubric versions, seed resolution/expansion provenance,
+  persisted citation-graph edge/path summaries and bounded discovery-path rows,
   and JSON/Markdown dossier downloads.
 - The **Corpus** tab uploads PDF/DOCX/Markdown/text files, processes the
   ingestion queue, lists documents with section/chunk/reference/concept/claim
@@ -278,12 +291,15 @@ retrieval modes:
   seeds first, then query hits, then deterministically ranked expansion
   candidates.
 
-Seed expansion defaults to both references and citations, one hop, and a bounded
-number of results per seed; all limits are configurable. Expansion candidates
-respect publication-year bounds, while explicit seeds remain anchors and emit a
-warning when outside bounds. The run manifest records raw seed identifiers,
-resolved PMIDs and statuses, expansion directions/hops/counts/truncation, and
-retrieval warnings.
+Seed expansion defaults to both backward references and forward citations, one
+hop, and bounded breadth per lookup; all limits are configurable. Recursive
+chasing (`core/citation_chase.py`) is breadth-first and deterministic with
+depth (`max_hops`), per-hop frontier, global node/edge/lookup, and path caps;
+sources are sorted and duplicate edges/cycles are deduplicated. Expansion
+candidates respect publication-year bounds, while explicit seeds remain anchors
+and emit a warning when outside bounds. The run manifest records raw seed
+identifiers, resolved PMIDs and statuses, expansion directions/hops/counts and
+truncation reasons, citation-graph edge/path counts, and retrieval warnings.
 
 - Entity queries use quoted title/abstract phrases with optional synonyms and
   MeSH expansion; publication-year cutoffs map to paired PubMed date bounds.
@@ -291,8 +307,21 @@ retrieval warnings.
   truncation flags are recorded.
 - Direct A/C co-mention papers and overlap are excluded from both sides and
   persisted as `EXCLUDED` run papers where metadata is available.
-- Overlap and bounded citation cross-link metrics determine a `disjoint`,
-  `semi_disjoint`, or `connected` status.
+- Citation chasing records canonical directed edges (`citing_pmid -> cited_pmid`)
+  and traceable root-to-target discovery paths; edges include Europe PMC
+  metadata and paths include per-step traversal direction (`references` or
+  `citations`). Run-scoped graph and path rows are replaced idempotently on
+  resume/retry and summarized under `runs.manifest["citation_graph"]`.
+- Overlap and citation cross-link metrics determine a `disjoint`,
+  `semi_disjoint`, or `connected` status. Cross-links are derived first from
+  persisted citation-graph edges; bounded Europe PMC sampling remains a fallback
+  only for papers not covered by the graph or runs without a citation graph.
+  Bounded cross-corpus paths are persisted when the graph connects A and C
+  corpora.
+- Default entity-pair runs do not chase citations from entity-query roots;
+  passing `--citation-chase-entity-roots` opts in to bounded root chasing and
+  includes the new expansion settings in config fingerprints. Seed/hybrid mode
+  fingerprints record the expanded constraint set and `seed-hybrid-v2`.
 - Seed-only runs cannot run a direct entity co-occurrence query; the manifest
   marks `direct_cooccurrence_checked: false`, novelty scoring withholds the
   direct-absence component, and the dossier emits
@@ -438,6 +467,8 @@ Key tables:
   `document_claims`, and `local_runs` (local corpus queue, parsed references,
   grounded knowledge, and discovery runs/reports)
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
+- `citation_edges` and `discovery_paths` (run-scoped citation graph edges,
+  expansion/cross-corpus discovery paths, and step provenance)
 - `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
 - `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
 - `http_cache` and `llm_calls` (raw API responses and prompt/model provenance)
@@ -541,6 +572,7 @@ src/synapse/
 ├── core/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
+│   ├── citation_chase.py # bounded recursive references/citations chaser and paths
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
 │   ├── local_corpus.py # grounded local extraction, graph, retrieval, synthesis helpers

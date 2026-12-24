@@ -89,7 +89,7 @@ flowchart TB
     end
 
     subgraph Storage["Persistence"]
-        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
+        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
         ART["Report artifacts<br/>SYNAPSE_REPORT_DIR/run_id/<br/>dossier.json · dossier.md"]
         REPORT["Evaluation report<br/>evaluation_report.json/.md"]
     end
@@ -171,15 +171,23 @@ or another LiteLLM-compatible provider.
 
 Stage 1 supports entity-pair queries, explicit A/C seed-paper groups (PMID or
 DOI), and a hybrid of both. Seed papers are expanded through bounded Europe PMC
-references/citations; expansion candidates respect publication-year bounds while
-explicit seeds are retained with a warning when out of range. Direct A/C
-co-mention papers are excluded from both corpora. Metadata and abstracts are
-fetched, bounded cross-citations are checked via Europe PMC, and
-overlap/disjointness metrics are computed. Seed-only runs mark direct
-co-occurrence as unchecked in novelty scoring. Normalized papers and abstract
-sections/chunks (offset-preserving generic document structure) are persisted,
-along with run membership, corpus scope key/hash, seed resolution/expansion
-provenance, and the retrieval manifest.
+references/citations using `core/citation_chase.py`: a deterministic
+breadth-first chaser with configurable hop depth, per-hop frontier breadth,
+global node/edge/lookup caps, and path caps. Expansion candidates respect
+publication-year bounds while explicit seeds are retained with a warning when
+out of range. Canonical citation edges (`citing_pmid -> cited_pmid`) and
+traceable discovery paths are persisted in `citation_edges` and
+`discovery_paths`; bounded cross-corpus paths are recorded when the graph links
+A and C corpora. Direct A/C co-mention papers are excluded from both corpora.
+Metadata and abstracts are fetched, bounded cross-citations are checked first
+against the persisted citation graph with Europe PMC sampling as fallback for
+uncovered papers, and overlap/disjointness metrics are computed. Seed-only runs
+mark direct co-occurrence as unchecked in novelty scoring. Normalized papers
+and abstract sections/chunks (offset-preserving generic document structure) are
+persisted, along with run membership, corpus scope key/hash, seed
+resolution/expansion provenance, and the retrieval manifest. Entity-pair roots
+can opt in to bounded citation chasing while defaults preserve existing
+biomedical fingerprints.
 
 ### 4. Stage 2 — Entity Extraction
 
