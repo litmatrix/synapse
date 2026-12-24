@@ -341,6 +341,101 @@ def test_run_cli_seed_resume_uses_stored_config(
     assert tracker.pubmed_search_calls == 0
 
 
+def test_run_cli_citation_chase_bounds_and_entity_roots(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    seeded = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--retrieval-mode",
+            "seed-papers",
+            "--seed-a",
+            "101",
+            "--seed-c",
+            "201",
+            "--seed-expansion",
+            "references",
+            "--citation-max-depth",
+            "2",
+            "--citation-max-frontier",
+            "7",
+            "--citation-max-nodes",
+            "70",
+            "--citation-max-edges",
+            "700",
+            "--citation-max-paths",
+            "70",
+            "--citation-max-paths-per-target",
+            "3",
+            "--citation-max-lookups",
+            "50",
+            "--citation-check-limit",
+            "0",
+            "--output-dir",
+            str(cli_env / "reports"),
+        ],
+    )
+    assert seeded.exit_code == 0, seeded.output
+
+    chased = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--a",
+            "fish oil",
+            "--c",
+            "raynaud",
+            "--before-year",
+            "1986",
+            "--citation-chase-entity-roots",
+            "--citation-max-depth",
+            "2",
+            "--citation-max-frontier",
+            "5",
+            "--citation-max-nodes",
+            "50",
+            "--citation-check-limit",
+            "0",
+            "--max-llm-calls",
+            "10",
+            "--output-dir",
+            str(cli_env / "reports"),
+        ],
+    )
+    assert chased.exit_code == 0, chased.output
+
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            runs = RunRepository(session).list_runs()
+            assert len(runs) == 2
+            by_mode = {run.manifest["retrieval_mode"]: run for run in runs}
+            seed_config = by_mode["seed_papers"].config_snapshot["config"]["seed_expansion"]
+            assert seed_config["max_hops"] == 2
+            assert seed_config["max_nodes_per_hop"] == 7
+            assert seed_config["max_nodes_total"] == 70
+            assert seed_config["max_edges_total"] == 700
+            assert seed_config["max_paths_total"] == 70
+            assert seed_config["max_paths_per_target"] == 3
+            assert seed_config["max_lookups_total"] == 50
+            assert by_mode["seed_papers"].manifest["expansion"]["max_nodes_total"] == 70
+            assert by_mode["seed_papers"].manifest["citation_graph"]["persisted"] is True
+
+            entity_config = by_mode["entity_pair"].config_snapshot["config"]["seed_expansion"]
+            assert entity_config["chase_entity_roots"] is True
+            assert entity_config["max_hops"] == 2
+            assert entity_config["max_nodes_per_hop"] == 5
+            assert entity_config["max_nodes_total"] == 50
+            assert by_mode["entity_pair"].manifest["citation_graph"]["persisted"] is True
+    finally:
+        engine.dispose()
+
+
 def test_run_cli_rejects_unknown_domain_profile(
     cli_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

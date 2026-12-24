@@ -191,6 +191,54 @@ def test_domain_profile_config_validation_and_snapshot(
     }
 
 
+def test_citation_chase_options_and_extension_version_affect_fingerprints() -> None:
+    base_entity = RunConfig(entity_a_text="fish oil", entity_c_text="raynaud")
+    chase_entity = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        seed_expansion=SeedExpansionConstraints(
+            chase_entity_roots=True,
+            max_hops=2,
+            max_nodes_per_hop=10,
+            max_nodes_total=50,
+            max_edges_total=500,
+            max_paths_total=50,
+            max_paths_per_target=1,
+            max_lookups_total=40,
+        ),
+    )
+    assert chase_entity.fingerprint() != base_entity.fingerprint()
+    assert chase_entity._fingerprint_payload()["retrieval_extension_version"] == (
+        "entity-citation-chase-v1"
+    )
+    assert chase_entity._fingerprint_payload()["seed_expansion"]["chase_entity_roots"] is True
+    assert chase_entity._fingerprint_payload()["seed_expansion"]["max_nodes_total"] == 50
+    snapshot = chase_entity.to_snapshot()
+    assert snapshot["config"]["seed_expansion"]["max_lookups_total"] == 40
+    assert RunConfig.model_validate(snapshot["config"]) == chase_entity
+
+    seed_base = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=["101"],
+        seed_papers_c=["201"],
+        seed_expansion=SeedExpansionConstraints(directions=frozenset({"references"})),
+    )
+    seed_bounded = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=["101"],
+        seed_papers_c=["201"],
+        seed_expansion=SeedExpansionConstraints(
+            directions=frozenset({"references"}),
+            max_nodes_per_hop=10,
+        ),
+    )
+    assert seed_base.fingerprint() != seed_bounded.fingerprint()
+    payload = seed_bounded._fingerprint_payload()
+    assert payload["retrieval_extension_version"] == "seed-hybrid-v2"
+    assert payload["seed_expansion"]["max_nodes_per_hop"] == 10
+    assert payload["seed_expansion"]["max_paths_per_target"] == 2
+
+
 def test_entity_pair_fingerprint_is_unchanged_by_seed_fields() -> None:
     config = RunConfig(
         entity_a_text="fish oil",

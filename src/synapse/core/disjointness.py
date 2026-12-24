@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.base import SourceError
 from synapse.clients.europepmc import EuropePMCClient
+from synapse.core.citation_chase import CitationEdge
 
 
 class DisjointnessStatus(StrEnum):
@@ -33,6 +34,7 @@ class CitationMetrics(BaseModel):
     cross_link_count: int = 0
     link_list_may_be_truncated: bool = False
     error: str | None = None
+    source: Literal["none", "citation_graph", "europepmc_sample", "citation_graph+sample"] = "none"
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,42 @@ def _dedupe_links(links: list[dict[str, str]]) -> list[dict[str, str]]:
     return unique
 
 
+def _choose_side(pmids_a: Sequence[str], pmids_c: Sequence[str]) -> Literal["A", "C"] | None:
+    unique_a = sorted(set(pmids_a))
+    unique_c = sorted(set(pmids_c))
+    if not unique_a or not unique_c:
+        return None
+    return "A" if len(unique_a) <= len(unique_c) else "C"
+
+
+def _graph_cross_links(
+    edges: Sequence[CitationEdge],
+    *,
+    set_a: set[str],
+    set_c: set[str],
+    side: Literal["A", "C"],
+) -> list[dict[str, str]]:
+    links: list[dict[str, str]] = []
+    for edge in edges:
+        citing = edge.citing_pmid
+        cited = edge.cited_pmid
+        if citing in set_c and cited in set_a:
+            if side == "A":
+                links.append(
+                    {"sampled_pmid": cited, "direction": "cited_by", "linked_pmid": citing}
+                )
+            else:
+                links.append({"sampled_pmid": citing, "direction": "cites", "linked_pmid": cited})
+        elif citing in set_a and cited in set_c:
+            if side == "A":
+                links.append({"sampled_pmid": citing, "direction": "cites", "linked_pmid": cited})
+            else:
+                links.append(
+                    {"sampled_pmid": cited, "direction": "cited_by", "linked_pmid": citing}
+                )
+    return _dedupe_links(links)
+
+
 def citation_metrics(
     europepmc: EuropePMCClient | None,
     pmids_a: Sequence[str],
@@ -113,31 +151,85 @@ def citation_metrics(
     page_size: int = 100,
     max_pages: int = 1,
     cancel_token: CancellationToken | None = None,
+    citation_edges: Sequence[CitationEdge] | None = None,
+    citation_covered_pmids: Sequence[str] | None = None,
 ) -> CitationMetrics:
-    """Check bounded citation links between retrieved corpora.
+    """Check citation links between retrieved corpora.
 
-    A sample is drawn deterministically from the smaller side; citations and
-    references of the sampled papers cover both directions of cross-links.
-    Source failures are captured in ``error`` instead of aborting retrieval.
+    Citation-graph edges derived from recursive chasing are used first; a
+    bounded Europe PMC sample covers papers not covered by the graph when a
+    client and sample budget are available. Source failures are captured in
+    ``error`` instead of aborting retrieval.
     """
-    if europepmc is None or limit <= 0:
-        return CitationMetrics()
-    sample = select_citation_sample(pmids_a, pmids_c, limit)
-    if sample.side is None:
+    graph_edges = list(citation_edges or ())
+    explicit_coverage = set(citation_covered_pmids) if citation_covered_pmids is not None else None
+    graph_available = bool(graph_edges) or bool(explicit_coverage)
+    if not graph_available and (europepmc is None or limit <= 0):
         return CitationMetrics()
 
-    opposite = set(pmids_c if sample.side == "A" else pmids_a)
-    checked: list[str] = []
+    unique_a = sorted(set(pmids_a))
+    unique_c = sorted(set(pmids_c))
+    if not unique_a or not unique_c:
+        return CitationMetrics()
+    set_a = set(unique_a)
+    set_c = set(unique_c)
+    side = _choose_side(unique_a, unique_c)
+    if side is None:
+        return CitationMetrics()
+
     links: list[dict[str, str]] = []
+    checked: list[str] = []
+    sample_truncated = False
     may_be_truncated = False
-    page_cap = page_size * max_pages
+    fallback_pmids: list[str] = []
 
+    if graph_available:
+        if explicit_coverage is None:
+            coverage = {
+                pmid
+                for edge in graph_edges
+                for pmid in (edge.citing_pmid, edge.cited_pmid)
+                if pmid in (set_a if side == "A" else set_c)
+            }
+        else:
+            coverage = explicit_coverage & (set_a if side == "A" else set_c)
+        links.extend(_graph_cross_links(graph_edges, set_a=set_a, set_c=set_c, side=side))
+        checked = sorted(coverage)
+        source: Literal["none", "citation_graph", "europepmc_sample", "citation_graph+sample"] = (
+            "citation_graph"
+        )
+        chosen = sorted(set_a if side == "A" else set_c)
+        uncovered = [pmid for pmid in chosen if pmid not in coverage]
+        if europepmc is not None and limit > 0 and uncovered:
+            fallback_pmids = uncovered[:limit]
+            sample_truncated = len(uncovered) > len(fallback_pmids)
+            source = "citation_graph+sample"
+    else:
+        if europepmc is None:
+            return CitationMetrics()
+        sample = select_citation_sample(unique_a, unique_c, limit)
+        if sample.side is None:
+            return CitationMetrics()
+        side = sample.side
+        sample_truncated = sample.truncated
+        fallback_pmids = list(sample.pmids)
+        source = "europepmc_sample"
+
+    opposite = set_c if side == "A" else set_a
+    checked_set = set(checked)
+    page_cap = page_size * max_pages
     try:
-        for pmid in sample.pmids:
+        for pmid in fallback_pmids:
             if cancel_token is not None:
                 cancel_token.raise_if_cancelled(stage="retrieval")
-            checked.append(pmid)
-            citations = europepmc.citations(pmid, page_size=page_size, max_pages=max_pages)
+            if pmid not in checked_set:
+                checked.append(pmid)
+                checked_set.add(pmid)
+            citations = (
+                europepmc.citations(pmid, page_size=page_size, max_pages=max_pages)
+                if europepmc is not None
+                else []
+            )
             if len(citations) >= page_cap:
                 may_be_truncated = True
             for record in citations:
@@ -149,7 +241,11 @@ def citation_metrics(
                             "linked_pmid": record.pmid,
                         }
                     )
-            references = europepmc.references(pmid, page_size=page_size, max_pages=max_pages)
+            references = (
+                europepmc.references(pmid, page_size=page_size, max_pages=max_pages)
+                if europepmc is not None
+                else []
+            )
             if len(references) >= page_cap:
                 may_be_truncated = True
             for record in references:
@@ -166,21 +262,23 @@ def citation_metrics(
     except SourceError as exc:
         unique_links = _dedupe_links(links)
         return CitationMetrics(
-            sampled_side=sample.side,
-            checked_pmids=checked,
-            sample_truncated=sample.truncated,
+            sampled_side=side,
+            checked_pmids=sorted(checked) if graph_available else checked,
+            sample_truncated=sample_truncated,
             cross_links=unique_links,
             cross_link_count=len(unique_links),
             link_list_may_be_truncated=may_be_truncated,
             error=str(exc),
+            source=source,
         )
 
     unique_links = _dedupe_links(links)
     return CitationMetrics(
-        sampled_side=sample.side,
-        checked_pmids=checked,
-        sample_truncated=sample.truncated,
+        sampled_side=side,
+        checked_pmids=sorted(checked) if graph_available else checked,
+        sample_truncated=sample_truncated,
         cross_links=unique_links,
         cross_link_count=len(unique_links),
         link_list_may_be_truncated=may_be_truncated,
+        source=source,
     )

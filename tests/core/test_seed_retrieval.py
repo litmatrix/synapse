@@ -379,6 +379,176 @@ def test_seed_expansion_cancellation_is_cooperative(engine: Engine) -> None:
     assert len(europepmc.calls) == 1
 
 
+def test_seed_expansion_recurses_and_persists_edges_and_paths(engine: Engine) -> None:
+    from synapse.db.repositories import CitationRepository
+
+    pubmed = _FakePubMed()
+    europepmc = _FakeEuropePMC(
+        references={
+            "101": ["102"],
+            "102": ["103"],
+            "201": ["202"],
+        },
+        citations={
+            "101": ["104"],
+            "104": ["105"],
+            "201": ["203"],
+        },
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(SeedPaper.from_text("101"),),
+        seed_papers_c=(SeedPaper.from_text("201"),),
+        seed_expansion=SeedExpansionConstraints(
+            max_hops=2,
+            max_results_per_seed=10,
+            max_nodes_per_hop=10,
+            max_nodes_total=50,
+            max_paths_total=100,
+        ),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=20,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["expansion"]["A"]["hops"] == 2
+    assert manifest["expansion"]["A"]["candidate_count"] == 4
+    assert manifest["expansion"]["A"]["edges_count"] == 4
+    assert manifest["expansion"]["A"]["paths_count"] == 4
+    assert manifest["expansion"]["A"]["lookups"] == 6
+    assert manifest["expansion"]["A"]["source_papers_expanded"] == 3
+    assert set(manifest["entity_a"]["included_pmids"]) == {"101", "102", "103", "104", "105"}
+    assert set(manifest["entity_c"]["included_pmids"]) == {"201", "202", "203"}
+    assert manifest["citation_graph"]["version"] == "citation-chase-v1"
+    assert manifest["citation_graph"]["edges_count"] == 6
+    assert manifest["citation_graph"]["paths_count"] == 6
+    assert manifest["citation_graph"]["expansion_paths_count"] == 6
+    assert manifest["citation_graph"]["cross_corpus_paths_count"] == 0
+    assert manifest["citation_graph"]["persisted"] is True
+    assert "citation_chase_truncated:A" not in manifest["retrieval_warnings"]
+
+    with session_scope(engine) as session:
+        edges = CitationRepository(session).get_edges(result.run_id)
+        paths = CitationRepository(session).get_paths(result.run_id)
+
+    assert len(edges) == 6
+    assert {(edge.citing_pmid, edge.cited_pmid) for edge in edges} == {
+        ("101", "102"),
+        ("102", "103"),
+        ("104", "101"),
+        ("105", "104"),
+        ("201", "202"),
+        ("203", "201"),
+    }
+    path_103 = next(path for path in paths if path.target_pmid == "103")
+    assert path_103.nodes == ["101", "102", "103"]
+    assert [step.direction for step in path_103.steps] == ["references", "references"]
+    assert path_103.side == "A"
+    path_105 = next(path for path in paths if path.target_pmid == "105")
+    assert path_105.nodes == ["101", "104", "105"]
+    assert [step.direction for step in path_105.steps] == ["citations", "citations"]
+    assert [step.citing_pmid for step in path_105.steps] == ["104", "105"]
+
+
+def test_entity_pair_chase_opt_in_cross_corpus_paths_and_graph_metrics(engine: Engine) -> None:
+    from synapse.core.queries import QuerySpec, build_direct_query, build_entity_query
+    from synapse.db.repositories import CitationRepository
+
+    qa = build_entity_query(QuerySpec(text="fish oil"))
+    qc = build_entity_query(QuerySpec(text="raynaud"))
+    qa_direct = build_direct_query(qa, qc)
+    pubmed = _FakePubMed(
+        query_results={qa: ["101"], qc: ["202"], qa_direct: []},
+        years={"101": 1980, "301": 1990, "202": 2010},
+    )
+    europepmc = _FakeEuropePMC(
+        references={"101": ["301"], "301": ["202"], "202": []},
+        citations={"101": [], "301": [], "202": []},
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "fish oil",
+        "raynaud",
+        retrieval_mode=RetrievalMode.ENTITY_PAIR,
+        seed_expansion=SeedExpansionConstraints(
+            directions=frozenset({"references"}),
+            max_hops=2,
+            max_results_per_seed=10,
+            chase_entity_roots=True,
+            entity_roots_per_side=1,
+        ),
+        constraints=RetrievalConstraints(
+            before_year=2000,
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["entity_a"]["included_pmids"] == ["101", "301"]
+    assert manifest["entity_c"]["included_pmids"] == ["202"]
+    assert manifest["expansion"]["A"]["edges_count"] == 2
+    assert manifest["expansion"]["A"]["accepted_pmids"] == 1
+    assert manifest["expansion"]["A"]["filtered_by_date_bounds"] == 0
+    assert manifest["citation_graph"]["cross_corpus_paths_count"] == 2
+    citation = manifest["disjointness"]["citation"]
+    assert citation["source"] == "citation_graph"
+    assert citation["sampled_side"] == "C"
+    assert citation["checked_pmids"] == ["202"]
+    assert citation["cross_link_count"] == 1
+    assert citation["cross_links"] == [
+        {"sampled_pmid": "202", "direction": "cited_by", "linked_pmid": "301"}
+    ]
+
+    with session_scope(engine) as session:
+        repo = CitationRepository(session)
+        assert repo.count_edges(result.run_id) == 2
+        assert repo.count_paths(result.run_id, path_kind="cross_corpus") == 2
+        cross_paths = repo.get_paths(result.run_id, path_kind="cross_corpus")
+    assert all(path.side == "A" for path in cross_paths)
+    assert any(path.nodes == ["301", "202"] for path in cross_paths)
+    assert any(path.nodes == ["101", "301", "202"] for path in cross_paths)
+
+
+def test_seed_expansion_truncation_reports_citation_chase_warning(engine: Engine) -> None:
+    pubmed = _FakePubMed()
+    europepmc = _FakeEuropePMC(
+        references={"101": ["102", "103"], "201": []},
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(SeedPaper.from_text("101"),),
+        seed_papers_c=(SeedPaper.from_text("201"),),
+        seed_expansion=SeedExpansionConstraints(
+            directions=frozenset({"references"}),
+            max_hops=1,
+            max_results_per_seed=10,
+            max_nodes_per_hop=1,
+        ),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["expansion"]["A"]["truncation_reasons"] == ["max_nodes_per_hop"]
+    assert manifest["expansion"]["A"]["truncated"] is True
+    assert "citation_chase_truncated:A" in manifest["retrieval_warnings"]
+    assert "seed_expansion_truncated:A" in manifest["retrieval_warnings"]
+
+
 def test_seed_mode_novelty_unchecked_cannot_be_novel() -> None:
     from synapse.core.scoring import compute_novelty_score
 

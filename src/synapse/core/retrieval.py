@@ -14,6 +14,15 @@ from sqlalchemy.engine import Engine
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.europepmc import EuropePMCClient
 from synapse.clients.pubmed import PubMedClient
+from synapse.core.citation_chase import (
+    CITATION_CHASE_VERSION,
+    CitationChaser,
+    CitationChaseResult,
+    CitationEdge,
+    DiscoveryPath,
+    SideLabel,
+    find_cross_corpus_paths,
+)
 from synapse.core.disjointness import (
     citation_metrics,
     classify_disjointness,
@@ -37,7 +46,12 @@ from synapse.core.seeds import (
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus, utcnow
 from synapse.db.engine import session_scope
 from synapse.db.models import RunPaper
-from synapse.db.repositories import DocumentRepository, PaperRepository, RunRepository
+from synapse.db.repositories import (
+    CitationRepository,
+    DocumentRepository,
+    PaperRepository,
+    RunRepository,
+)
 
 SEARCH_PAGE_SIZE = 500
 _SECRET_CONFIG_KEYS = frozenset(
@@ -208,98 +222,60 @@ class RetrievalStage:
                 resolved.append(pmid)
         return resolved, entries
 
-    def _expand_seeds(
+    def _run_citation_chase(
         self,
-        seed_pmids: list[str],
+        roots: list[str],
         *,
+        side: SideLabel,
         expansion: SeedExpansionConstraints,
-    ) -> tuple[list[str], dict[str, Any]]:
-        directions = sorted(expansion.directions)
-        manifest: dict[str, Any] = {
+        constraints: RetrievalConstraints,
+    ) -> CitationChaseResult:
+        cleaned = sorted(dict.fromkeys(str(root).strip() for root in roots if str(root).strip()))
+        if not cleaned or not expansion.directions or self._europepmc is None:
+            return CitationChaseResult(roots=cleaned)
+        chaser = CitationChaser(self._europepmc, cancel_token=self._cancel_token)
+        return chaser.chase(
+            cleaned,
+            constraints=expansion,
+            side=side,
+            year_allowed=lambda year: year is None or _within_year_bounds(year, constraints),
+        )
+
+    def _expansion_manifest(
+        self,
+        expansion: SeedExpansionConstraints,
+        result: CitationChaseResult,
+    ) -> dict[str, Any]:
+        return {
             "available": self._europepmc is not None,
-            "directions": directions,
+            "directions": sorted(expansion.directions),
             "max_hops": expansion.max_hops,
             "max_results_per_seed": expansion.max_results_per_seed,
-            "hops": 0,
-            "source_papers_expanded": 0,
-            "raw_records": 0,
-            "skipped_no_pmid": 0,
-            "candidate_count": 0,
-            "truncated": False,
+            "max_seeds_per_side": expansion.max_seeds_per_side,
+            "max_nodes_per_hop": expansion.max_nodes_per_hop,
+            "max_nodes_total": expansion.max_nodes_total,
+            "max_edges_total": expansion.max_edges_total,
+            "max_paths_per_target": expansion.max_paths_per_target,
+            "max_paths_total": expansion.max_paths_total,
+            "max_lookups_total": expansion.max_lookups_total,
+            "hops": result.hops,
+            "source_papers_expanded": result.source_papers_expanded,
+            "raw_records": result.raw_records,
+            "skipped_no_pmid": result.skipped_no_pmid,
+            "skipped_self_edges": result.skipped_self_edges,
+            "candidate_count": len(result.candidates),
+            "candidate_cap_truncated": False,
+            "filtered_by_date_bounds": result.filtered_by_date_bounds,
+            "accepted_pmids": 0,
+            "truncated": result.truncated,
+            "lookups": result.lookups,
+            "edges_count": len(result.edges),
+            "paths_count": len(result.paths),
+            "queried_pmids": list(result.queried_pmids),
+            "truncation_reasons": list(result.truncation_reasons),
+            "error_count": len(result.errors),
+            "errors": list(result.errors[:20]),
         }
-        if not seed_pmids or not directions or self._europepmc is None:
-            return [], manifest
-
-        support: dict[str, int] = {}
-        visited: set[str] = set()
-        seed_set = set(seed_pmids)
-        frontier = list(seed_pmids)
-        limit = expansion.max_results_per_seed
-        page_size = min(100, limit)
-        max_pages = max(1, (limit + page_size - 1) // page_size)
-        raw_records = 0
-        skipped_no_pmid = 0
-        truncated = False
-        hops_completed = 0
-
-        for hop in range(1, expansion.max_hops + 1):
-            if not frontier:
-                break
-            hops_completed = hop
-            next_candidates: set[str] = set()
-            for source in frontier:
-                if source in visited:
-                    continue
-                visited.add(source)
-                for direction in directions:
-                    self._check_cancelled()
-                    if direction == "references":
-                        records = self._europepmc.references(
-                            source,
-                            page_size=page_size,
-                            max_pages=max_pages,
-                            limit=limit,
-                        )
-                    else:
-                        records = self._europepmc.citations(
-                            source,
-                            page_size=page_size,
-                            max_pages=max_pages,
-                            limit=limit,
-                        )
-                    if len(records) >= limit:
-                        truncated = True
-                    for record in records[:limit]:
-                        raw_records += 1
-                        raw_pmid = record.pmid
-                        if raw_pmid is None:
-                            skipped_no_pmid += 1
-                            continue
-                        pmid = raw_pmid.strip()
-                        if not pmid.isdigit():
-                            skipped_no_pmid += 1
-                            continue
-                        if pmid in seed_set:
-                            continue
-                        support[pmid] = support.get(pmid, 0) + 1
-                        next_candidates.add(pmid)
-            ranked_so_far = sorted(support, key=lambda pmid: (-support[pmid], pmid))
-            frontier = [pmid for pmid in ranked_so_far if pmid not in visited][
-                : expansion.max_seeds_per_side
-            ]
-
-        ranked = sorted(support, key=lambda pmid: (-support[pmid], pmid))
-        manifest.update(
-            {
-                "hops": hops_completed,
-                "source_papers_expanded": len(visited),
-                "raw_records": raw_records,
-                "skipped_no_pmid": skipped_no_pmid,
-                "candidate_count": len(ranked),
-                "truncated": truncated,
-            }
-        )
-        return ranked, manifest
 
     def _corpus_hash(
         self,
@@ -332,20 +308,21 @@ class RetrievalStage:
             "direct_pmids": direct_pmids,
             "direct_cooccurrence_count": direct_count,
         }
-        if retrieval_mode is not RetrievalMode.ENTITY_PAIR:
+        if retrieval_mode is not RetrievalMode.ENTITY_PAIR or (
+            seed_expansion is not None and seed_expansion.chase_entity_roots
+        ):
             expansion = seed_expansion or SeedExpansionConstraints()
             payload.update(
                 {
                     "retrieval_mode": retrieval_mode.value,
                     "seed_papers_a": [seed.canonical for seed in seed_papers_a],
                     "seed_papers_c": [seed.canonical for seed in seed_papers_c],
-                    "seed_expansion": {
-                        "directions": sorted(expansion.directions),
-                        "max_hops": expansion.max_hops,
-                        "max_results_per_seed": expansion.max_results_per_seed,
-                        "max_seeds_per_side": expansion.max_seeds_per_side,
-                    },
-                    "retrieval_extension_version": "seed-hybrid-v1",
+                    "seed_expansion": expansion.model_dump(mode="json"),
+                    "retrieval_extension_version": (
+                        "seed-hybrid-v2"
+                        if retrieval_mode is not RetrievalMode.ENTITY_PAIR
+                        else "entity-citation-chase-v1"
+                    ),
                 }
             )
         return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
@@ -525,59 +502,124 @@ class RetrievalStage:
 
         warnings: list[str] = []
 
-        def _empty_expansion_side() -> dict[str, Any]:
-            return {
-                "available": self._europepmc is not None,
-                "directions": sorted(expansion_constraints.directions),
-                "max_hops": expansion_constraints.max_hops,
-                "max_results_per_seed": expansion_constraints.max_results_per_seed,
-                "hops": 0,
-                "source_papers_expanded": 0,
-                "raw_records": 0,
-                "skipped_no_pmid": 0,
-                "candidate_count": 0,
-                "candidate_cap_truncated": False,
-                "filtered_by_date_bounds": 0,
-                "accepted_pmids": 0,
-                "truncated": False,
-            }
-
         resolved_seed_pmids_a: list[str] = []
         resolved_seed_pmids_c: list[str] = []
         seed_manifest_a: list[dict[str, Any]] = []
         seed_manifest_c: list[dict[str, Any]] = []
         expansion_ranked_a: list[str] = []
         expansion_ranked_c: list[str] = []
-        expansion_manifest_a = _empty_expansion_side()
-        expansion_manifest_c = _empty_expansion_side()
+        empty_chase = CitationChaseResult()
+        chase_a = empty_chase
+        chase_c = empty_chase
+        expansion_manifest_a = self._expansion_manifest(expansion_constraints, empty_chase)
+        expansion_manifest_c = self._expansion_manifest(expansion_constraints, empty_chase)
+        expansion_cap_truncated_a = False
+        expansion_cap_truncated_c = False
+        expansion_fetch_a: list[str] = []
+        expansion_fetch_c: list[str] = []
 
         if mode is RetrievalMode.ENTITY_PAIR:
             overlap = overlap_metrics(query_raw_a, query_raw_c)
             excluded_ids = set(direct_pmids) | (set(query_raw_a) & set(query_raw_c))
             clean_a = sorted(set(query_raw_a) - excluded_ids)
             clean_c = sorted(set(query_raw_c) - excluded_ids)
-            corpus_truncated_a = len(clean_a) > constraints.max_papers_per_side
-            corpus_truncated_c = len(clean_c) > constraints.max_papers_per_side
             candidate_a = clean_a[: constraints.max_papers_per_side]
             candidate_c = clean_c[: constraints.max_papers_per_side]
-            fetch_pmids = list(dict.fromkeys([*candidate_a, *candidate_c, *direct_pmids]))
+            chase_started = False
+            if expansion_constraints.chase_entity_roots and expansion_constraints.directions:
+                if self._europepmc is None:
+                    warnings.append("citation_chase_unavailable")
+                else:
+                    chase_started = True
+                    chase_a = self._run_citation_chase(
+                        candidate_a[: expansion_constraints.entity_roots_per_side],
+                        side="A",
+                        expansion=expansion_constraints,
+                        constraints=constraints,
+                    )
+                    chase_c = self._run_citation_chase(
+                        candidate_c[: expansion_constraints.entity_roots_per_side],
+                        side="C",
+                        expansion=expansion_constraints,
+                        constraints=constraints,
+                    )
+                    expansion_ranked_a = list(chase_a.candidates)
+                    expansion_ranked_c = list(chase_c.candidates)
+                    expansion_manifest_a = self._expansion_manifest(expansion_constraints, chase_a)
+                    expansion_manifest_c = self._expansion_manifest(expansion_constraints, chase_c)
+            if chase_started:
+                raw_a_set = set(query_raw_a) | set(expansion_ranked_a)
+                raw_c_set = set(query_raw_c) | set(expansion_ranked_c)
+                overlap = overlap_metrics(sorted(raw_a_set), sorted(raw_c_set))
+                excluded_ids = set(direct_pmids) | (set(query_raw_a) & set(query_raw_c))
+                opposite_for_a = set(query_raw_c) | set(expansion_ranked_c)
+                opposite_for_c = set(query_raw_a) | set(expansion_ranked_a)
+                expansion_ranked_a = [
+                    pmid
+                    for pmid in expansion_ranked_a
+                    if pmid not in excluded_ids and pmid not in opposite_for_a
+                ]
+                expansion_ranked_c = [
+                    pmid
+                    for pmid in expansion_ranked_c
+                    if pmid not in excluded_ids and pmid not in opposite_for_c
+                ]
+                candidate_a = [pmid for pmid in candidate_a if pmid not in excluded_ids]
+                candidate_c = [pmid for pmid in candidate_c if pmid not in excluded_ids]
+            expansion_unexcluded_a = [
+                pmid for pmid in expansion_ranked_a if pmid not in excluded_ids
+            ]
+            expansion_unexcluded_c = [
+                pmid for pmid in expansion_ranked_c if pmid not in excluded_ids
+            ]
+            expansion_fetch_a = expansion_unexcluded_a[: constraints.max_search_ids]
+            expansion_fetch_c = expansion_unexcluded_c[: constraints.max_search_ids]
+            expansion_cap_truncated_a = len(expansion_unexcluded_a) > len(expansion_fetch_a)
+            expansion_cap_truncated_c = len(expansion_unexcluded_c) > len(expansion_fetch_c)
+            fetch_pmids = list(
+                dict.fromkeys(
+                    [
+                        *candidate_a,
+                        *expansion_fetch_a,
+                        *candidate_c,
+                        *expansion_fetch_c,
+                        *direct_pmids,
+                    ]
+                )
+            )
             raw_count_a = len(query_raw_a)
             raw_count_c = len(query_raw_c)
         else:
             resolved_seed_pmids_a, seed_manifest_a = self._resolve_seeds(seed_papers_a)
             resolved_seed_pmids_c, seed_manifest_c = self._resolve_seeds(seed_papers_c)
-            expansion_ranked_a, expansion_manifest_a = self._expand_seeds(
+            chase_a = self._run_citation_chase(
                 resolved_seed_pmids_a,
+                side="A",
                 expansion=expansion_constraints,
+                constraints=constraints,
             )
-            expansion_ranked_c, expansion_manifest_c = self._expand_seeds(
+            chase_c = self._run_citation_chase(
                 resolved_seed_pmids_c,
+                side="C",
                 expansion=expansion_constraints,
+                constraints=constraints,
             )
+            expansion_ranked_a = list(chase_a.candidates)
+            expansion_ranked_c = list(chase_c.candidates)
+            expansion_manifest_a = self._expansion_manifest(expansion_constraints, chase_a)
+            expansion_manifest_c = self._expansion_manifest(expansion_constraints, chase_c)
             raw_a_set = set(query_raw_a) | set(resolved_seed_pmids_a) | set(expansion_ranked_a)
             raw_c_set = set(query_raw_c) | set(resolved_seed_pmids_c) | set(expansion_ranked_c)
             overlap = overlap_metrics(sorted(raw_a_set), sorted(raw_c_set))
-            excluded_ids = set(direct_pmids) | (raw_a_set & raw_c_set)
+            excluded_ids = (
+                set(direct_pmids)
+                | (set(query_raw_a) & set(query_raw_c))
+                | (set(resolved_seed_pmids_a) & set(resolved_seed_pmids_c))
+            )
+            opposite_base_a = set(query_raw_c) | set(resolved_seed_pmids_c)
+            opposite_base_c = set(query_raw_a) | set(resolved_seed_pmids_a)
+            opposite_expansions_a = set(expansion_ranked_c)
+            opposite_expansions_c = set(expansion_ranked_a)
             query_candidate_a = sorted(set(query_raw_a) - excluded_ids)[
                 : constraints.max_papers_per_side
             ]
@@ -585,10 +627,18 @@ class RetrievalStage:
                 : constraints.max_papers_per_side
             ]
             expansion_unexcluded_a = [
-                pmid for pmid in expansion_ranked_a if pmid not in excluded_ids
+                pmid
+                for pmid in expansion_ranked_a
+                if pmid not in excluded_ids
+                and pmid not in opposite_base_a
+                and pmid not in opposite_expansions_a
             ]
             expansion_unexcluded_c = [
-                pmid for pmid in expansion_ranked_c if pmid not in excluded_ids
+                pmid
+                for pmid in expansion_ranked_c
+                if pmid not in excluded_ids
+                and pmid not in opposite_base_c
+                and pmid not in opposite_expansions_c
             ]
             expansion_fetch_a = expansion_unexcluded_a[: constraints.max_search_ids]
             expansion_fetch_c = expansion_unexcluded_c[: constraints.max_search_ids]
@@ -615,28 +665,73 @@ class RetrievalStage:
         self._check_cancelled()
         articles_by_pmid = {article.pmid: article for article in articles}
 
+        def _filter_expansion(pmids: list[str]) -> tuple[list[str], int]:
+            accepted: list[str] = []
+            filtered = 0
+            for pmid in pmids:
+                article = articles_by_pmid.get(pmid)
+                if article is None:
+                    continue
+                if not _within_year_bounds(article.pub_year, constraints):
+                    filtered += 1
+                    continue
+                accepted.append(pmid)
+            return accepted, filtered
+
         if mode is RetrievalMode.ENTITY_PAIR:
-            included_a = [pmid for pmid in candidate_a if pmid in articles_by_pmid]
-            included_c = [pmid for pmid in candidate_c if pmid in articles_by_pmid]
+            query_valid_a = [pmid for pmid in candidate_a if pmid in articles_by_pmid]
+            query_valid_c = [pmid for pmid in candidate_c if pmid in articles_by_pmid]
+            expanded_valid_a, filtered_a = _filter_expansion(expansion_fetch_a)
+            expanded_valid_c, filtered_c = _filter_expansion(expansion_fetch_c)
+            ordered_a = [
+                pmid
+                for pmid in dict.fromkeys([*query_valid_a, *expanded_valid_a])
+                if pmid not in excluded_ids and pmid in articles_by_pmid
+            ]
+            ordered_c = [
+                pmid
+                for pmid in dict.fromkeys([*query_valid_c, *expanded_valid_c])
+                if pmid not in excluded_ids and pmid in articles_by_pmid
+            ]
+            corpus_truncated_a = (
+                len(clean_a) > constraints.max_papers_per_side
+                or len(ordered_a) > constraints.max_papers_per_side
+            )
+            corpus_truncated_c = (
+                len(clean_c) > constraints.max_papers_per_side
+                or len(ordered_c) > constraints.max_papers_per_side
+            )
+            included_a = ordered_a[: constraints.max_papers_per_side]
+            included_c = ordered_c[: constraints.max_papers_per_side]
+            included_set_a = set(included_a)
+            included_set_c = set(included_c)
+            expanded_pmids_a = sorted(pmid for pmid in expanded_valid_a if pmid in included_set_a)
+            expanded_pmids_c = sorted(pmid for pmid in expanded_valid_c if pmid in included_set_c)
             excluded_pmids = [pmid for pmid in direct_pmids if pmid in articles_by_pmid]
             missing_pmids = [pmid for pmid in fetch_pmids if pmid not in articles_by_pmid]
-            expanded_pmids_a: list[str] = []
-            expanded_pmids_c: list[str] = []
+            expansion_manifest_a.update(
+                {
+                    "candidate_cap_truncated": expansion_cap_truncated_a,
+                    "filtered_by_date_bounds": chase_a.filtered_by_date_bounds + filtered_a,
+                    "accepted_pmids": len(expanded_valid_a),
+                }
+            )
+            expansion_manifest_c.update(
+                {
+                    "candidate_cap_truncated": expansion_cap_truncated_c,
+                    "filtered_by_date_bounds": chase_c.filtered_by_date_bounds + filtered_c,
+                    "accepted_pmids": len(expanded_valid_c),
+                }
+            )
+            if chase_a.truncated or expansion_cap_truncated_a:
+                warnings.append("citation_chase_truncated:A")
+            if chase_c.truncated or expansion_cap_truncated_c:
+                warnings.append("citation_chase_truncated:C")
+            if chase_a.errors:
+                warnings.append("citation_chase_error:A")
+            if chase_c.errors:
+                warnings.append("citation_chase_error:C")
         else:
-
-            def _filter_expansion(pmids: list[str]) -> tuple[list[str], int]:
-                accepted: list[str] = []
-                filtered = 0
-                for pmid in pmids:
-                    article = articles_by_pmid.get(pmid)
-                    if article is None:
-                        continue
-                    if not _within_year_bounds(article.pub_year, constraints):
-                        filtered += 1
-                        continue
-                    accepted.append(pmid)
-                return accepted, filtered
-
             expanded_valid_a, filtered_a = _filter_expansion(expansion_fetch_a)
             expanded_valid_c, filtered_c = _filter_expansion(expansion_fetch_c)
             query_valid_a = [pmid for pmid in query_candidate_a if pmid in articles_by_pmid]
@@ -697,14 +792,14 @@ class RetrievalStage:
             expansion_manifest_a.update(
                 {
                     "candidate_cap_truncated": expansion_cap_truncated_a,
-                    "filtered_by_date_bounds": filtered_a,
+                    "filtered_by_date_bounds": chase_a.filtered_by_date_bounds + filtered_a,
                     "accepted_pmids": len(expanded_valid_a),
                 }
             )
             expansion_manifest_c.update(
                 {
                     "candidate_cap_truncated": expansion_cap_truncated_c,
-                    "filtered_by_date_bounds": filtered_c,
+                    "filtered_by_date_bounds": chase_c.filtered_by_date_bounds + filtered_c,
                     "accepted_pmids": len(expanded_valid_c),
                 }
             )
@@ -714,6 +809,47 @@ class RetrievalStage:
                 warnings.append("seed_expansion_truncated:A")
             if expansion_manifest_c["truncated"] or expansion_manifest_c["candidate_cap_truncated"]:
                 warnings.append("seed_expansion_truncated:C")
+            if chase_a.truncated or expansion_cap_truncated_a:
+                warnings.append("citation_chase_truncated:A")
+            if chase_c.truncated or expansion_cap_truncated_c:
+                warnings.append("citation_chase_truncated:C")
+            if chase_a.errors:
+                warnings.append("citation_chase_error:A")
+            if chase_c.errors:
+                warnings.append("citation_chase_error:C")
+
+        edge_map: dict[tuple[str, str], CitationEdge] = {}
+        for edge in [*chase_a.edges, *chase_c.edges]:
+            edge_map.setdefault((edge.citing_pmid, edge.cited_pmid), edge)
+        citation_edges = [edge_map[key] for key in sorted(edge_map)]
+
+        path_map: dict[str, DiscoveryPath] = {}
+        for path in [*chase_a.paths, *chase_c.paths]:
+            path_map.setdefault(path.path_hash, path)
+        expansion_paths = sorted(
+            path_map.values(),
+            key=lambda path: (
+                path.path_kind,
+                path.side or "",
+                path.root_pmid,
+                path.target_pmid,
+                path.depth,
+                path.nodes,
+                path.path_hash,
+            ),
+        )[: expansion_constraints.max_paths_total]
+        remaining_path_budget = max(0, expansion_constraints.max_paths_total - len(expansion_paths))
+        cross_corpus_paths: list[DiscoveryPath] = []
+        if remaining_path_budget > 0:
+            cross_corpus_paths = find_cross_corpus_paths(
+                citation_edges,
+                pmids_a=included_a,
+                pmids_c=included_c,
+                max_paths=min(10, remaining_path_budget),
+                max_depth=max(1, expansion_constraints.max_hops * 2),
+            )
+        citation_paths = [*expansion_paths, *cross_corpus_paths]
+        covered_pmids = sorted(set(chase_a.queried_pmids) | set(chase_c.queried_pmids))
 
         ratio = direct_ratio(direct_count, total_a, total_c)
         status = classify_disjointness(
@@ -731,6 +867,8 @@ class RetrievalStage:
             included_c,
             limit=constraints.citation_check_limit,
             cancel_token=self._cancel_token,
+            citation_edges=citation_edges,
+            citation_covered_pmids=covered_pmids,
         )
         self._check_cancelled()
         corpus_hash = self._corpus_hash(
@@ -799,12 +937,32 @@ class RetrievalStage:
             },
             "seeds": {"A": seed_manifest_a, "C": seed_manifest_c},
             "expansion": {
+                "citation_chase_version": CITATION_CHASE_VERSION,
                 "directions": sorted(expansion_constraints.directions),
                 "max_hops": expansion_constraints.max_hops,
                 "max_results_per_seed": expansion_constraints.max_results_per_seed,
                 "max_seeds_per_side": expansion_constraints.max_seeds_per_side,
+                "max_nodes_per_hop": expansion_constraints.max_nodes_per_hop,
+                "max_nodes_total": expansion_constraints.max_nodes_total,
+                "max_edges_total": expansion_constraints.max_edges_total,
+                "max_paths_per_target": expansion_constraints.max_paths_per_target,
+                "max_paths_total": expansion_constraints.max_paths_total,
+                "max_lookups_total": expansion_constraints.max_lookups_total,
+                "chase_entity_roots": expansion_constraints.chase_entity_roots,
+                "entity_roots_per_side": expansion_constraints.entity_roots_per_side,
                 "A": expansion_manifest_a,
                 "C": expansion_manifest_c,
+            },
+            "citation_graph": {
+                "version": CITATION_CHASE_VERSION,
+                "persisted": True,
+                "edges_count": len(citation_edges),
+                "paths_count": len(citation_paths),
+                "expansion_paths_count": len(expansion_paths),
+                "cross_corpus_paths_count": len(cross_corpus_paths),
+                "covered_pmids": covered_pmids,
+                "truncated": chase_a.truncated or chase_c.truncated,
+                "error_count": len(chase_a.errors) + len(chase_c.errors),
             },
             "retrieval_warnings": retrieval_warnings,
             "constraints": constraints.model_dump(mode="json"),
@@ -867,6 +1025,7 @@ class RetrievalStage:
             if not manage_status:
                 session.execute(delete(RunPaper).where(RunPaper.run_id == run_id))
                 session.flush()
+            CitationRepository(session).replace_run_graph(run_id, citation_edges, citation_paths)
             paper_ids_a = [pmid_to_id[pmid] for pmid in included_a if pmid in pmid_to_id]
             paper_ids_c = [pmid_to_id[pmid] for pmid in included_c if pmid in pmid_to_id]
             excluded_paper_ids = [pmid_to_id[pmid] for pmid in excluded_pmids if pmid in pmid_to_id]

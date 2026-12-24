@@ -34,6 +34,7 @@ from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.models import Hypothesis, Run
 from synapse.db.repositories import (
+    CitationRepository,
     HypothesisRepository,
     LLMCallRepository,
     RunRepository,
@@ -63,6 +64,14 @@ class RunRequest(_StrictModel):
     seed_expansion: Literal["both", "references", "citations", "none"] = "both"
     seed_max_hops: int = Field(default=1, ge=1, le=3)
     seed_results_per_seed: int = Field(default=25, ge=1, le=500)
+    citation_max_depth: int | None = Field(default=None, ge=1, le=3)
+    citation_max_frontier: int = Field(default=50, ge=1, le=500)
+    citation_max_nodes: int = Field(default=500, ge=1, le=5000)
+    citation_max_edges: int = Field(default=5000, ge=1, le=50000)
+    citation_max_paths: int = Field(default=1000, ge=1, le=10000)
+    citation_max_paths_per_target: int = Field(default=2, ge=1, le=10)
+    citation_max_lookups: int = Field(default=500, ge=1, le=10000)
+    citation_chase_entity_roots: bool = False
     before_year: int | None = None
     max_papers_per_side: int = Field(default=200, ge=1)
     max_llm_calls: int = Field(default=8, ge=1)
@@ -110,6 +119,20 @@ class SeedResolution(_StrictModel):
     status: str
 
 
+class CitationPathView(_StrictModel):
+    """Bounded discovery path exposed to dashboard provenance."""
+
+    path_kind: str
+    side: str | None = None
+    root_pmid: str
+    target_pmid: str
+    depth: int
+    nodes: list[str] = Field(default_factory=list)
+    directions: list[str] = Field(default_factory=list)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    path_hash: str
+
+
 class RunDetail(_StrictModel):
     """Validated run detail with stage states, dossier, and artifact paths."""
 
@@ -122,6 +145,8 @@ class RunDetail(_StrictModel):
     retrieval_mode: str = "entity_pair"
     seeds: dict[str, list[SeedResolution]] = Field(default_factory=dict)
     expansion: dict[str, Any] = Field(default_factory=dict)
+    citation_graph: dict[str, Any] = Field(default_factory=dict)
+    citation_paths: list[CitationPathView] = Field(default_factory=list)
     retrieval_warnings: list[str] = Field(default_factory=list)
     domain_profile: str = "biomedical"
     domain_profile_version: str = "1"
@@ -573,6 +598,25 @@ class DashboardService:
                 seeds[side] = resolutions
             raw_expansion = manifest.get("expansion")
             expansion = copy.deepcopy(raw_expansion) if isinstance(raw_expansion, dict) else {}
+            raw_citation_graph = manifest.get("citation_graph")
+            citation_graph = (
+                copy.deepcopy(raw_citation_graph) if isinstance(raw_citation_graph, dict) else {}
+            )
+            citation_path_models = CitationRepository(session).get_paths(run_id, limit=25)
+            citation_paths = [
+                CitationPathView(
+                    path_kind=path.path_kind,
+                    side=path.side,
+                    root_pmid=path.root_pmid,
+                    target_pmid=path.target_pmid,
+                    depth=path.depth,
+                    nodes=list(path.nodes),
+                    directions=[step.direction for step in path.steps],
+                    steps=[step.model_dump(mode="json") for step in path.steps],
+                    path_hash=path.path_hash,
+                )
+                for path in citation_path_models
+            ]
             raw_warnings = manifest.get("retrieval_warnings")
             retrieval_warnings = (
                 [str(item) for item in raw_warnings if isinstance(item, str)]
@@ -595,6 +639,8 @@ class DashboardService:
                 retrieval_mode=retrieval_mode,
                 seeds=seeds,
                 expansion=expansion,
+                citation_graph=citation_graph,
+                citation_paths=citation_paths,
                 retrieval_warnings=retrieval_warnings,
                 domain_profile=summary.domain_profile,
                 domain_profile_version=profile_version,
@@ -643,8 +689,15 @@ class DashboardService:
         seeds_c = parse_seed_lines(request.seed_c_text)
         expansion = SeedExpansionConstraints(
             directions=parse_seed_expansion_directions(request.seed_expansion),
-            max_hops=request.seed_max_hops,
+            max_hops=request.citation_max_depth or request.seed_max_hops,
             max_results_per_seed=request.seed_results_per_seed,
+            max_nodes_per_hop=request.citation_max_frontier,
+            max_nodes_total=request.citation_max_nodes,
+            max_edges_total=request.citation_max_edges,
+            max_paths_total=request.citation_max_paths,
+            max_paths_per_target=request.citation_max_paths_per_target,
+            max_lookups_total=request.citation_max_lookups,
+            chase_entity_roots=request.citation_chase_entity_roots,
         )
         return RunConfig(
             entity_a_text=request.entity_a,

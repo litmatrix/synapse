@@ -382,6 +382,56 @@ class DocumentClaim(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class CitationEdge(Base):
+    __tablename__ = "citation_edges"
+    __table_args__ = (
+        UniqueConstraint("run_id", "citing_pmid", "cited_pmid"),
+        Index("ix_citation_edges_run_id", "run_id"),
+        Index("ix_citation_edges_citing_pmid", "citing_pmid"),
+        Index("ix_citation_edges_cited_pmid", "cited_pmid"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
+    citing_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    cited_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    discovered_via: Mapped[str] = mapped_column(String(16), nullable=False)
+    queried_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    first_hop: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_root_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    record_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class DiscoveryPath(Base):
+    __tablename__ = "discovery_paths"
+    __table_args__ = (
+        UniqueConstraint(
+            "run_id",
+            "path_kind",
+            "side",
+            "root_pmid",
+            "target_pmid",
+            "path_hash",
+        ),
+        Index("ix_discovery_paths_run_id", "run_id"),
+        Index("ix_discovery_paths_target_pmid", "target_pmid"),
+        Index("ix_discovery_paths_root_pmid", "root_pmid"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
+    path_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    side: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    root_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False)
+    nodes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    path_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class LocalRun(Base):
     __tablename__ = "local_runs"
     __table_args__ = (Index("ix_local_runs_status", "status"),)

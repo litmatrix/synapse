@@ -111,6 +111,14 @@ def _build_run_config(
     seed_expansion: str | None,
     seed_max_hops: int | None,
     seed_results_per_seed: int | None,
+    citation_max_depth: int | None,
+    citation_max_frontier: int | None,
+    citation_max_nodes: int | None,
+    citation_max_edges: int | None,
+    citation_max_paths: int | None,
+    citation_max_paths_per_target: int | None,
+    citation_max_lookups: int | None,
+    citation_chase_entity_roots: bool,
     a_synonyms: list[str] | None,
     c_synonyms: list[str] | None,
     before_year: int | None,
@@ -150,6 +158,22 @@ def _build_run_config(
         expansion_updates["max_hops"] = seed_max_hops
     if seed_results_per_seed is not None:
         expansion_updates["max_results_per_seed"] = seed_results_per_seed
+    if citation_max_depth is not None:
+        expansion_updates["max_hops"] = citation_max_depth
+    if citation_max_frontier is not None:
+        expansion_updates["max_nodes_per_hop"] = citation_max_frontier
+    if citation_max_nodes is not None:
+        expansion_updates["max_nodes_total"] = citation_max_nodes
+    if citation_max_edges is not None:
+        expansion_updates["max_edges_total"] = citation_max_edges
+    if citation_max_paths is not None:
+        expansion_updates["max_paths_total"] = citation_max_paths
+    if citation_max_paths_per_target is not None:
+        expansion_updates["max_paths_per_target"] = citation_max_paths_per_target
+    if citation_max_lookups is not None:
+        expansion_updates["max_lookups_total"] = citation_max_lookups
+    if citation_chase_entity_roots:
+        expansion_updates["chase_entity_roots"] = True
     seed_expansion_constraints = SeedExpansionConstraints(**expansion_updates)
     retrieval = RetrievalConstraints(
         **_optional_updates(
@@ -307,6 +331,34 @@ def run(
     ),
     seed_max_hops: int | None = typer.Option(None, "--seed-max-hops"),
     seed_results_per_seed: int | None = typer.Option(None, "--seed-results-per-seed"),
+    citation_max_depth: int | None = typer.Option(
+        None, "--citation-max-depth", help="Citation chase depth in hops (1-3)."
+    ),
+    citation_max_frontier: int | None = typer.Option(
+        None, "--citation-max-frontier", help="Max papers expanded per citation chase hop."
+    ),
+    citation_max_nodes: int | None = typer.Option(
+        None, "--citation-max-nodes", help="Max discovered citation-chase papers per side."
+    ),
+    citation_max_edges: int | None = typer.Option(
+        None, "--citation-max-edges", help="Max persisted citation edges per chase."
+    ),
+    citation_max_paths: int | None = typer.Option(
+        None, "--citation-max-paths", help="Max stored discovery paths per side."
+    ),
+    citation_max_paths_per_target: int | None = typer.Option(
+        None,
+        "--citation-max-paths-per-target",
+        help="Max stored discovery paths per target paper.",
+    ),
+    citation_max_lookups: int | None = typer.Option(
+        None, "--citation-max-lookups", help="Max Europe PMC citation lookup calls per side."
+    ),
+    citation_chase_entity_roots: bool = typer.Option(
+        False,
+        "--citation-chase-entity-roots",
+        help="Also chase citations from top entity-query roots in entity_pair mode.",
+    ),
     before_year: int | None = typer.Option(
         None, "--before-year", help="Exclusive publication year cutoff."
     ),
@@ -357,9 +409,29 @@ def run(
         if resume is not None and force:
             raise ValueError("--resume and --force cannot be combined")
         if resume is not None:
-            has_new_config = any(
-                value is not None
-                for value in (a, c, domain_profile, retrieval_mode, seed_a, seed_c)
+            has_new_config = (
+                any(
+                    value is not None
+                    for value in (
+                        a,
+                        c,
+                        domain_profile,
+                        retrieval_mode,
+                        seed_a,
+                        seed_c,
+                        seed_expansion,
+                        seed_max_hops,
+                        seed_results_per_seed,
+                        citation_max_depth,
+                        citation_max_frontier,
+                        citation_max_nodes,
+                        citation_max_edges,
+                        citation_max_paths,
+                        citation_max_paths_per_target,
+                        citation_max_lookups,
+                    )
+                )
+                or citation_chase_entity_roots
             )
             if has_new_config:
                 has_seed_or_mode = any(
@@ -379,6 +451,14 @@ def run(
                     seed_expansion=seed_expansion,
                     seed_max_hops=seed_max_hops,
                     seed_results_per_seed=seed_results_per_seed,
+                    citation_max_depth=citation_max_depth,
+                    citation_max_frontier=citation_max_frontier,
+                    citation_max_nodes=citation_max_nodes,
+                    citation_max_edges=citation_max_edges,
+                    citation_max_paths=citation_max_paths,
+                    citation_max_paths_per_target=citation_max_paths_per_target,
+                    citation_max_lookups=citation_max_lookups,
+                    citation_chase_entity_roots=citation_chase_entity_roots,
                     a_synonyms=a_synonym,
                     c_synonyms=c_synonym,
                     before_year=before_year,
@@ -429,6 +509,14 @@ def run(
                 seed_expansion=seed_expansion,
                 seed_max_hops=seed_max_hops,
                 seed_results_per_seed=seed_results_per_seed,
+                citation_max_depth=citation_max_depth,
+                citation_max_frontier=citation_max_frontier,
+                citation_max_nodes=citation_max_nodes,
+                citation_max_edges=citation_max_edges,
+                citation_max_paths=citation_max_paths,
+                citation_max_paths_per_target=citation_max_paths_per_target,
+                citation_max_lookups=citation_max_lookups,
+                citation_chase_entity_roots=citation_chase_entity_roots,
                 a_synonyms=a_synonym,
                 c_synonyms=c_synonym,
                 before_year=before_year,

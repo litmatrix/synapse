@@ -1,6 +1,7 @@
 """Application service layer consumed by user interfaces."""
 
 from synapse.services.dashboard import (
+    CitationPathView,
     DashboardService,
     RunDetail,
     RunEvent,
@@ -26,6 +27,7 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "CitationPathView",
     "DashboardService",
     "IngestionJobSummary",
     "KnowledgeExtractionResult",

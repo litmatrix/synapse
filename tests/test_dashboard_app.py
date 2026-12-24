@@ -16,13 +16,20 @@ from streamlit.testing.v1 import AppTest
 import synapse.services as services_module
 from synapse.clients.llm import LLMClient
 from synapse.config import Settings, get_settings
+from synapse.core.citation_chase import (
+    CitationEdge,
+    CitationStep,
+    DiscoveryPath,
+    compute_path_hash,
+)
 from synapse.core.local_corpus import (
     LocalDiscoveryDraft,
     LocalEvidenceReference,
     LocalHypothesis,
 )
-from synapse.db.engine import create_db_engine
+from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
+from synapse.db.repositories import CitationRepository
 from synapse.domains.base import DocumentKnowledge, ExtractedClaim, ExtractedConcept
 from synapse.pipeline import runner as runner_module
 from synapse.services import DashboardService, LocalCorpusService, RunRequest
@@ -598,6 +605,82 @@ def test_dashboard_empty_database_state(tmp_path: Path, monkeypatch: pytest.Monk
     assert not at.exception
     assert not at.error
     assert "No completed dossier found" in _info_text(at)
+
+
+def test_dashboard_citation_chase_controls_are_editable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure_env(tmp_path, monkeypatch)
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    assert at.checkbox(key="new_citation_chase_entity_roots").value is False
+    assert at.number_input(key="new_citation_max_depth").value == 1
+    assert at.number_input(key="new_citation_max_frontier").value == 50
+    assert at.number_input(key="new_citation_max_nodes").value == 500
+    assert at.number_input(key="new_citation_max_edges").value == 5000
+    assert at.number_input(key="new_citation_max_paths").value == 1000
+    assert at.number_input(key="new_citation_max_paths_per_target").value == 2
+    assert at.number_input(key="new_citation_max_lookups").value == 500
+
+
+def test_dashboard_provenance_shows_citation_graph_and_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    run_id, _ = _seed_completed(tmp_path, monkeypatch, pipeline_fakes)
+    settings = get_settings()
+    node_list = ["101", "103"]
+    step = CitationStep(
+        from_pmid="101",
+        to_pmid="103",
+        direction="references",
+        citing_pmid="101",
+        cited_pmid="103",
+    )
+    path = DiscoveryPath(
+        path_kind="expansion",
+        side="A",
+        root_pmid="101",
+        target_pmid="103",
+        depth=1,
+        nodes=node_list,
+        steps=[step],
+        path_hash=compute_path_hash(
+            path_kind="expansion",
+            side="A",
+            root_pmid="101",
+            nodes=node_list,
+            directions=["references"],
+        ),
+    )
+    edge = CitationEdge(
+        citing_pmid="101",
+        cited_pmid="103",
+        discovered_via="references",
+        queried_pmid="101",
+        first_hop=1,
+        first_root_pmid="101",
+    )
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            CitationRepository(session).replace_run_graph(run_id, [edge], [path])
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    assert "Citation graph" in _markdown_text(at)
+    captions = "\n".join(caption.value for caption in at.caption)
+    assert "Version `citation-chase-v1`" in captions
+    assert "edges 0" in captions
+    frames = _dataframe_text(at)
+    assert "expansion" in frames
+    assert "101 -> 103" in frames
+    assert "references" in frames
 
 
 def test_dashboard_app_imports_only_service_layer() -> None:

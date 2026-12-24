@@ -96,10 +96,20 @@ def test_seed_expansion_constraints_defaults_and_validation() -> None:
     assert constraints.max_hops == 1
     assert constraints.max_results_per_seed == 25
     assert constraints.max_seeds_per_side == 50
+    assert constraints.max_nodes_per_hop == 50
+    assert constraints.max_nodes_total == 500
+    assert constraints.max_edges_total == 5000
+    assert constraints.max_paths_per_target == 2
+    assert constraints.max_paths_total == 1000
+    assert constraints.max_lookups_total == 500
+    assert constraints.chase_entity_roots is False
+    assert constraints.entity_roots_per_side == 10
 
     with pytest.raises(ValidationError):
         SeedExpansionConstraints(max_hops=0)
     with pytest.raises(ValidationError):
         SeedExpansionConstraints(max_results_per_seed=0)
+    with pytest.raises(ValidationError):
+        SeedExpansionConstraints(max_nodes_per_hop=0)
     with pytest.raises(ValidationError):
         SeedExpansionConstraints(directions=frozenset({"unknown"}))  # type: ignore[arg-type]

@@ -317,7 +317,9 @@ def _render_retrieval_provenance(detail: RunDetail) -> None:
                 )
         if seed_rows:
             st.dataframe(seed_rows, hide_index=True)
-    if detail.retrieval_mode != "entity_pair" and detail.expansion:
+    if detail.expansion and (
+        detail.retrieval_mode != "entity_pair" or detail.expansion.get("chase_entity_roots")
+    ):
         directions = detail.expansion.get("directions", [])
         st.markdown(
             f"- Expansion directions: {', '.join(str(item) for item in directions) or 'none'}"
@@ -335,11 +337,42 @@ def _render_retrieval_provenance(detail: RunDetail) -> None:
                         "Candidates": side_data.get("candidate_count", 0),
                         "Accepted": side_data.get("accepted_pmids", 0),
                         "Filtered by date": side_data.get("filtered_by_date_bounds", 0),
+                        "Edges": side_data.get("edges_count", 0),
+                        "Paths": side_data.get("paths_count", 0),
                         "Truncated": side_data.get("truncated", False),
                     }
                 )
         if expansion_rows:
             st.dataframe(expansion_rows, hide_index=True)
+    if detail.citation_graph:
+        graph = detail.citation_graph
+        st.markdown("#### Citation graph")
+        st.caption(
+            f"Version `{graph.get('version', 'n/a')}` · "
+            f"edges {graph.get('edges_count', 0)} · "
+            f"paths {graph.get('paths_count', 0)} "
+            f"(expansion {graph.get('expansion_paths_count', 0)}, "
+            f"cross-corpus {graph.get('cross_corpus_paths_count', 0)}) · "
+            f"errors {graph.get('error_count', 0)}"
+        )
+        if detail.citation_paths:
+            st.dataframe(
+                [
+                    {
+                        "Kind": path.path_kind,
+                        "Side": path.side or "-",
+                        "Root": path.root_pmid,
+                        "Target": path.target_pmid,
+                        "Depth": path.depth,
+                        "Directions": " -> ".join(path.directions),
+                        "Nodes": " -> ".join(path.nodes),
+                    }
+                    for path in detail.citation_paths
+                ],
+                hide_index=True,
+            )
+        else:
+            st.caption("No persisted discovery paths.")
     for warning in detail.retrieval_warnings:
         st.warning(warning)
 
@@ -647,6 +680,14 @@ def _render_run_form(service: DashboardService) -> None:
         seed_expansion = "both"
         seed_max_hops = 1
         seed_results_per_seed = 25
+        citation_max_depth = 1
+        citation_chase_entity_roots = False
+        citation_max_frontier = 50
+        citation_max_nodes = 500
+        citation_max_edges = 5000
+        citation_max_paths = 1000
+        citation_max_paths_per_target = 2
+        citation_max_lookups = 500
         with st.expander("Advanced limits"):
             max_papers = st.number_input(
                 "Max papers per side",
@@ -695,6 +736,68 @@ def _render_run_form(service: DashboardService) -> None:
                     step=5,
                     key="new_seed_results_per_seed",
                 )
+            else:
+                citation_chase_entity_roots = st.checkbox(
+                    "Chase citations from entity-query roots",
+                    value=False,
+                    key="new_citation_chase_entity_roots",
+                )
+                citation_max_depth = st.number_input(
+                    "Citation chase depth",
+                    min_value=1,
+                    max_value=3,
+                    value=1,
+                    step=1,
+                    key="new_citation_max_depth",
+                )
+            citation_max_frontier = st.number_input(
+                "Citation max papers per hop",
+                min_value=1,
+                max_value=500,
+                value=50,
+                step=5,
+                key="new_citation_max_frontier",
+            )
+            citation_max_nodes = st.number_input(
+                "Citation max discovered papers",
+                min_value=1,
+                max_value=5000,
+                value=500,
+                step=50,
+                key="new_citation_max_nodes",
+            )
+            citation_max_edges = st.number_input(
+                "Citation max edges",
+                min_value=1,
+                max_value=50000,
+                value=5000,
+                step=500,
+                key="new_citation_max_edges",
+            )
+            citation_max_paths = st.number_input(
+                "Citation max paths",
+                min_value=1,
+                max_value=10000,
+                value=1000,
+                step=100,
+                key="new_citation_max_paths",
+            )
+            citation_max_paths_per_target = st.number_input(
+                "Citation max paths per target",
+                min_value=1,
+                max_value=10,
+                value=2,
+                step=1,
+                key="new_citation_max_paths_per_target",
+            )
+            citation_max_lookups = st.number_input(
+                "Citation max lookups",
+                min_value=1,
+                max_value=10000,
+                value=500,
+                step=50,
+                key="new_citation_max_lookups",
+            )
         submitted = st.form_submit_button("Run pipeline")
 
     if not submitted:
@@ -709,6 +812,16 @@ def _render_run_form(service: DashboardService) -> None:
             seed_expansion=seed_expansion,
             seed_max_hops=int(seed_max_hops),
             seed_results_per_seed=int(seed_results_per_seed),
+            citation_max_depth=(
+                int(citation_max_depth) if retrieval_mode == "entity_pair" else None
+            ),
+            citation_max_frontier=int(citation_max_frontier),
+            citation_max_nodes=int(citation_max_nodes),
+            citation_max_edges=int(citation_max_edges),
+            citation_max_paths=int(citation_max_paths),
+            citation_max_paths_per_target=int(citation_max_paths_per_target),
+            citation_max_lookups=int(citation_max_lookups),
+            citation_chase_entity_roots=bool(citation_chase_entity_roots),
             before_year=int(before_year) if use_before_year else None,
             max_papers_per_side=int(max_papers),
             max_llm_calls=int(max_llm_calls),

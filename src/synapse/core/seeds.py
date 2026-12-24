@@ -6,7 +6,9 @@ import re
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
+
+from synapse.core.citation_chase import CitationChaseConstraints
 
 _DOI_PREFIXES = (
     "https://doi.org/",
@@ -26,19 +28,8 @@ class RetrievalMode(StrEnum):
     HYBRID = "hybrid"
 
 
-def _default_expansion_directions() -> frozenset[Literal["references", "citations"]]:
-    return frozenset({"references", "citations"})
-
-
-class SeedExpansionConstraints(BaseModel):
+class SeedExpansionConstraints(CitationChaseConstraints):
     """Bounded citation expansion settings for explicit seed papers."""
-
-    directions: frozenset[Literal["references", "citations"]] = Field(
-        default_factory=_default_expansion_directions
-    )
-    max_hops: int = Field(default=1, ge=1, le=3)
-    max_results_per_seed: int = Field(default=25, ge=1, le=500)
-    max_seeds_per_side: int = Field(default=50, ge=1, le=500)
 
 
 def normalize_pmid(value: str) -> str:
