@@ -11,9 +11,15 @@ from pydantic import ValidationError
 from sqlalchemy.engine import Engine
 
 from synapse.config import Settings
+from synapse.core.citation_chase import (
+    CitationEdge,
+    CitationStep,
+    DiscoveryPath,
+    compute_path_hash,
+)
 from synapse.core.dossier import Dossier
 from synapse.db.engine import session_scope
-from synapse.db.repositories import HypothesisRepository
+from synapse.db.repositories import CitationRepository, HypothesisRepository, RunRepository
 from synapse.services import (
     DashboardService,
     RunRequest,
@@ -113,6 +119,93 @@ def test_run_pipeline_completed_dossier_and_reads(
 
     assert fakes.tracker.client_builds == build_count
     assert len(fakes.completion.calls) == calls
+
+
+def test_citation_chase_run_request_options_and_detail(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(
+        entity_a="fish oil",
+        entity_c="raynaud",
+        citation_chase_entity_roots=True,
+        citation_max_depth=2,
+        citation_max_frontier=5,
+        citation_max_nodes=50,
+        citation_max_edges=500,
+        citation_max_paths=40,
+        citation_max_paths_per_target=3,
+        citation_max_lookups=30,
+        max_llm_calls=8,
+    )
+
+    outcome = service.run_pipeline(request)
+
+    assert outcome.success is True
+    assert outcome.run_id is not None
+    assert outcome.detail is not None
+    assert outcome.detail.citation_graph["version"] == "citation-chase-v1"
+    assert outcome.detail.citation_graph["persisted"] is True
+    assert outcome.detail.citation_graph["edges_count"] == 0
+    assert outcome.detail.citation_paths == []
+
+    config = service._build_config(request)
+    assert config.seed_expansion.chase_entity_roots is True
+    assert config.seed_expansion.max_hops == 2
+    assert config.seed_expansion.max_nodes_per_hop == 5
+    assert config.seed_expansion.max_nodes_total == 50
+    assert config.seed_expansion.max_edges_total == 500
+    assert config.seed_expansion.max_paths_total == 40
+    assert config.seed_expansion.max_paths_per_target == 3
+    assert config.seed_expansion.max_lookups_total == 30
+
+    node = ["101", "103"]
+    step = CitationStep(
+        from_pmid="101",
+        to_pmid="103",
+        direction="references",
+        citing_pmid="101",
+        cited_pmid="103",
+    )
+    path = DiscoveryPath(
+        path_kind="expansion",
+        side="A",
+        root_pmid="101",
+        target_pmid="103",
+        depth=1,
+        nodes=node,
+        steps=[step],
+        path_hash=compute_path_hash(
+            path_kind="expansion",
+            side="A",
+            root_pmid="101",
+            nodes=node,
+            directions=["references"],
+        ),
+    )
+    edge = CitationEdge(
+        citing_pmid="101",
+        cited_pmid="103",
+        discovered_via="references",
+        queried_pmid="101",
+        first_hop=1,
+        first_root_pmid="101",
+    )
+    with session_scope(engine) as session:
+        assert RunRepository(session).get(outcome.run_id) is not None
+        CitationRepository(session).replace_run_graph(outcome.run_id, [edge], [path])
+
+    detail = service.get_run(outcome.run_id)
+    assert len(detail.citation_paths) == 1
+    stored_path = detail.citation_paths[0]
+    assert stored_path.path_kind == "expansion"
+    assert stored_path.side == "A"
+    assert stored_path.root_pmid == "101"
+    assert stored_path.target_pmid == "103"
+    assert stored_path.nodes == ["101", "103"]
+    assert stored_path.directions == ["references"]
+    assert stored_path.steps[0]["citing_pmid"] == "101"
 
 
 def test_read_paths_never_build_clients(
