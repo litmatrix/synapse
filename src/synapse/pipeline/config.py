@@ -22,6 +22,7 @@ from synapse.core.seeds import (
     SeedExpansionConstraints,
     SeedPaper,
 )
+from synapse.core.similar_work import SimilarWorkConstraints
 from synapse.core.synthesis import (
     CRITIC_PROMPT_VERSION,
     SYNTHESIS_PROMPT_VERSION,
@@ -68,6 +69,7 @@ class RunConfig(_StrictModel):
     seed_papers_a: tuple[SeedPaper, ...] = ()
     seed_papers_c: tuple[SeedPaper, ...] = ()
     seed_expansion: SeedExpansionConstraints = Field(default_factory=SeedExpansionConstraints)
+    similar_work: SimilarWorkConstraints = Field(default_factory=SimilarWorkConstraints)
     retrieval: RetrievalConstraints = Field(default_factory=RetrievalConstraints)
     extraction: ExtractionConstraints = Field(default_factory=ExtractionConstraints)
     bridges: BridgeConstraints = Field(default_factory=BridgeConstraints)
@@ -174,21 +176,31 @@ class RunConfig(_StrictModel):
             "pipeline_version": self.pipeline_version,
             "code_versions": code_versions(),
         }
-        if self.retrieval_mode is not RetrievalMode.ENTITY_PAIR:
+        similar_entity_opt_in = (
+            self.retrieval_mode is RetrievalMode.ENTITY_PAIR and self.similar_work.enabled is True
+        )
+        if (
+            self.retrieval_mode is not RetrievalMode.ENTITY_PAIR
+            or self.seed_expansion.chase_entity_roots
+            or similar_entity_opt_in
+        ):
+            if self.retrieval_mode is not RetrievalMode.ENTITY_PAIR:
+                extension_version = "seed-hybrid-v3"
+            else:
+                version_parts: list[str] = []
+                if self.seed_expansion.chase_entity_roots:
+                    version_parts.append("entity-citation-chase-v1")
+                if similar_entity_opt_in:
+                    version_parts.append("entity-similar-work-v1")
+                extension_version = "+".join(version_parts) or "entity-retrieval-v1"
             payload.update(
                 {
                     "retrieval_mode": self.retrieval_mode.value,
                     "seed_papers_a": [seed.canonical for seed in self.seed_papers_a],
                     "seed_papers_c": [seed.canonical for seed in self.seed_papers_c],
                     "seed_expansion": _canonicalize(self.seed_expansion.model_dump(mode="json")),
-                    "retrieval_extension_version": "seed-hybrid-v2",
-                }
-            )
-        elif self.seed_expansion.chase_entity_roots:
-            payload.update(
-                {
-                    "seed_expansion": _canonicalize(self.seed_expansion.model_dump(mode="json")),
-                    "retrieval_extension_version": "entity-citation-chase-v1",
+                    "similar_work": _canonicalize(self.similar_work.model_dump(mode="json")),
+                    "retrieval_extension_version": extension_version,
                 }
             )
         if self.domain_profile != DEFAULT_DOMAIN_PROFILE:

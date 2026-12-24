@@ -567,12 +567,14 @@ class PipelineRunner:
     ) -> None:
         domain_profile = get_domain_profile(config.domain_profile)
         if stage == "retrieval":
+            embedding_client = getattr(clients, "embedding", None)
             RetrievalStage(
                 engine=self._engine,
                 pubmed=clients.pubmed,
                 europepmc=clients.europepmc,
                 pipeline_version=config.pipeline_version,
                 cancel_token=cancel_token,
+                embed_fn=embedding_client.embed if embedding_client is not None else None,
             ).run_in_run(
                 run_id,
                 config.entity_a_text,
@@ -584,6 +586,7 @@ class PipelineRunner:
                 seed_papers_a=config.seed_papers_a,
                 seed_papers_c=config.seed_papers_c,
                 seed_expansion=config.seed_expansion,
+                similar_work=config.similar_work,
             )
         elif stage == "entity_extraction":
             EntityExtractionStage(

@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from synapse.config import LLMSettings
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import RetrievalMode, SeedExpansionConstraints, SeedPaper
+from synapse.core.similar_work import SimilarWorkConstraints
 from synapse.domains import registry as domain_registry
 from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 from synapse.pipeline.config import RunConfig, code_versions
@@ -234,9 +235,38 @@ def test_citation_chase_options_and_extension_version_affect_fingerprints() -> N
     )
     assert seed_base.fingerprint() != seed_bounded.fingerprint()
     payload = seed_bounded._fingerprint_payload()
-    assert payload["retrieval_extension_version"] == "seed-hybrid-v2"
+    assert payload["retrieval_extension_version"] == "seed-hybrid-v3"
     assert payload["seed_expansion"]["max_nodes_per_hop"] == 10
     assert payload["seed_expansion"]["max_paths_per_target"] == 2
+    assert payload["similar_work"]["enabled"] is None
+
+    similar_seed = RunConfig(
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=["101"],
+        seed_papers_c=["201"],
+        similar_work=SimilarWorkConstraints(
+            enabled=True,
+            methods=frozenset({"bibliographic_coupling"}),
+            max_anchors_per_side=4,
+            max_candidates_per_side=20,
+        ),
+    )
+    assert similar_seed.fingerprint() != seed_bounded.fingerprint()
+    similar_payload = similar_seed._fingerprint_payload()
+    assert similar_payload["similar_work"]["enabled"] is True
+    assert similar_payload["similar_work"]["max_anchors_per_side"] == 4
+    assert similar_payload["similar_work"]["max_candidates_per_side"] == 20
+    assert RunConfig.model_validate(similar_seed.to_snapshot()["config"]) == similar_seed
+
+    entity_similar = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        similar_work=SimilarWorkConstraints(enabled=True),
+    )
+    assert entity_similar.fingerprint() != base_entity.fingerprint()
+    assert entity_similar._fingerprint_payload()["retrieval_extension_version"] == (
+        "entity-similar-work-v1"
+    )
 
 
 def test_entity_pair_fingerprint_is_unchanged_by_seed_fields() -> None:
