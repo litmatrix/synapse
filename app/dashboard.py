@@ -373,6 +373,37 @@ def _render_retrieval_provenance(detail: RunDetail) -> None:
             )
         else:
             st.caption("No persisted discovery paths.")
+    if detail.similar_work:
+        similar = detail.similar_work
+        st.markdown("#### Similar Work")
+        st.caption(
+            f"Version `{similar.get('version', 'n/a')}` · "
+            f"enabled {similar.get('enabled', False)} · "
+            f"methods {', '.join(similar.get('methods', [])) or 'none'} · "
+            f"candidates {similar.get('candidates_total', 0)} · "
+            f"selected {similar.get('selected_total', 0)} · "
+            f"accepted {similar.get('accepted_total', 0)}"
+        )
+        if detail.similar_candidates:
+            st.dataframe(
+                [
+                    {
+                        "Side": candidate.side or "-",
+                        "Candidate": candidate.candidate_pmid,
+                        "Anchor": candidate.anchor_pmid,
+                        "Method": candidate.method,
+                        "Score": round(candidate.score, 4),
+                        "Shared": candidate.shared_neighbor_count,
+                        "Status": candidate.status,
+                        "Reason": candidate.exclusion_reason or "",
+                        "Neighbors": ", ".join(candidate.shared_neighbors),
+                    }
+                    for candidate in detail.similar_candidates[:100]
+                ],
+                hide_index=True,
+            )
+        else:
+            st.caption("No persisted Similar Work candidates.")
     for warning in detail.retrieval_warnings:
         st.warning(warning)
 
@@ -688,6 +719,19 @@ def _render_run_form(service: DashboardService) -> None:
         citation_max_paths = 1000
         citation_max_paths_per_target = 2
         citation_max_lookups = 500
+        similar_work_mode = "auto"
+        similar_methods = ["bibliographic_coupling", "co_citation"]
+        similar_max_anchors = 10
+        similar_max_neighbors = 50
+        similar_max_lookups = 100
+        similar_max_candidates = 100
+        similar_max_candidates_total = 200
+        similar_min_shared = 1
+        similar_min_score = 0.0
+        similar_bibliographic_weight = 1.0
+        similar_co_citation_weight = 1.0
+        similar_embedding_weight = 0.5
+        similar_include_query_anchors = True
         with st.expander("Advanced limits"):
             max_papers = st.number_input(
                 "Max papers per side",
@@ -798,6 +842,106 @@ def _render_run_form(service: DashboardService) -> None:
                 step=50,
                 key="new_citation_max_lookups",
             )
+            similar_work_mode = st.selectbox(
+                "Similar Work mode",
+                options=["auto", "enabled", "disabled"],
+                key="new_similar_work_mode",
+            )
+            similar_methods = st.multiselect(
+                "Similar Work methods",
+                options=["bibliographic_coupling", "co_citation", "embedding"],
+                default=["bibliographic_coupling", "co_citation"],
+                key="new_similar_methods",
+            )
+            similar_max_anchors = st.number_input(
+                "Similar Work max anchors per side",
+                min_value=1,
+                max_value=100,
+                value=10,
+                step=1,
+                key="new_similar_max_anchors",
+            )
+            similar_max_neighbors = st.number_input(
+                "Similar Work max neighbors per anchor",
+                min_value=1,
+                max_value=500,
+                value=50,
+                step=5,
+                key="new_similar_max_neighbors",
+            )
+            similar_max_lookups = st.number_input(
+                "Similar Work max lookups per side",
+                min_value=0,
+                max_value=1000,
+                value=100,
+                step=10,
+                key="new_similar_max_lookups",
+            )
+            similar_max_candidates = st.number_input(
+                "Similar Work max candidates per side",
+                min_value=1,
+                max_value=500,
+                value=100,
+                step=5,
+                key="new_similar_max_candidates",
+            )
+            similar_max_candidates_total = st.number_input(
+                "Similar Work max candidates total",
+                min_value=1,
+                max_value=1000,
+                value=200,
+                step=10,
+                key="new_similar_max_candidates_total",
+            )
+            similar_min_shared = st.number_input(
+                "Similar Work min shared neighbors",
+                min_value=1,
+                max_value=100,
+                value=1,
+                step=1,
+                key="new_similar_min_shared",
+            )
+            similar_min_score = st.number_input(
+                "Similar Work min similarity score",
+                min_value=0.0,
+                max_value=1.0,
+                value=0.0,
+                step=0.05,
+                format="%.2f",
+                key="new_similar_min_score",
+            )
+            similar_bibliographic_weight = st.number_input(
+                "Bibliographic coupling weight",
+                min_value=0.0,
+                max_value=10.0,
+                value=1.0,
+                step=0.1,
+                format="%.2f",
+                key="new_similar_bibliographic_weight",
+            )
+            similar_co_citation_weight = st.number_input(
+                "Co-citation weight",
+                min_value=0.0,
+                max_value=10.0,
+                value=1.0,
+                step=0.1,
+                format="%.2f",
+                key="new_similar_co_citation_weight",
+            )
+            similar_embedding_weight = st.number_input(
+                "Embedding similarity weight",
+                min_value=0.0,
+                max_value=10.0,
+                value=0.5,
+                step=0.1,
+                format="%.2f",
+                key="new_similar_embedding_weight",
+            )
+            similar_include_query_anchors = st.checkbox(
+                "Include entity-query hits as Similar Work anchors",
+                value=True,
+                key="new_similar_include_query_anchors",
+            )
         submitted = st.form_submit_button("Run pipeline")
 
     if not submitted:
@@ -822,6 +966,23 @@ def _render_run_form(service: DashboardService) -> None:
             citation_max_paths_per_target=int(citation_max_paths_per_target),
             citation_max_lookups=int(citation_max_lookups),
             citation_chase_entity_roots=bool(citation_chase_entity_roots),
+            similar_work=(
+                True
+                if similar_work_mode == "enabled"
+                else (False if similar_work_mode == "disabled" else None)
+            ),
+            similar_methods=",".join(similar_methods) if similar_methods else "none",
+            similar_max_anchors=int(similar_max_anchors),
+            similar_max_neighbors=int(similar_max_neighbors),
+            similar_max_lookups=int(similar_max_lookups),
+            similar_max_candidates=int(similar_max_candidates),
+            similar_max_candidates_total=int(similar_max_candidates_total),
+            similar_min_shared=int(similar_min_shared),
+            similar_min_score=float(similar_min_score),
+            similar_bibliographic_weight=float(similar_bibliographic_weight),
+            similar_co_citation_weight=float(similar_co_citation_weight),
+            similar_embedding_weight=float(similar_embedding_weight),
+            similar_include_query_anchors=bool(similar_include_query_anchors),
             before_year=int(before_year) if use_before_year else None,
             max_papers_per_side=int(max_papers),
             max_llm_calls=int(max_llm_calls),

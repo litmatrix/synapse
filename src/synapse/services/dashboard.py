@@ -29,6 +29,10 @@ from synapse.core.seeds import (
     parse_seed_expansion_directions,
     parse_seed_lines,
 )
+from synapse.core.similar_work import (
+    SimilarWorkConstraints,
+    parse_similar_work_methods,
+)
 from synapse.db.base import utcnow
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
@@ -38,6 +42,7 @@ from synapse.db.repositories import (
     HypothesisRepository,
     LLMCallRepository,
     RunRepository,
+    SimilarWorkRepository,
 )
 from synapse.pipeline.clients import PipelineClients
 from synapse.pipeline.config import LLMRunOverrides, RunConfig
@@ -72,6 +77,19 @@ class RunRequest(_StrictModel):
     citation_max_paths_per_target: int = Field(default=2, ge=1, le=10)
     citation_max_lookups: int = Field(default=500, ge=1, le=10000)
     citation_chase_entity_roots: bool = False
+    similar_work: bool | None = None
+    similar_methods: str = "both"
+    similar_max_anchors: int = Field(default=10, ge=1, le=100)
+    similar_max_neighbors: int = Field(default=50, ge=1, le=500)
+    similar_max_lookups: int = Field(default=100, ge=0, le=1000)
+    similar_max_candidates: int = Field(default=100, ge=1, le=500)
+    similar_max_candidates_total: int = Field(default=200, ge=1, le=1000)
+    similar_min_shared: int = Field(default=1, ge=1, le=100)
+    similar_min_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    similar_bibliographic_weight: float = Field(default=1.0, ge=0.0)
+    similar_co_citation_weight: float = Field(default=1.0, ge=0.0)
+    similar_embedding_weight: float = Field(default=0.5, ge=0.0)
+    similar_include_query_anchors: bool = True
     before_year: int | None = None
     max_papers_per_side: int = Field(default=200, ge=1)
     max_llm_calls: int = Field(default=8, ge=1)
@@ -133,6 +151,22 @@ class CitationPathView(_StrictModel):
     path_hash: str
 
 
+class SimilarWorkCandidateView(_StrictModel):
+    """Bounded method-level Similar Work candidate exposed to provenance."""
+
+    side: str | None = None
+    anchor_pmid: str
+    candidate_pmid: str
+    method: str
+    score: float
+    rank: int = 0
+    shared_neighbor_count: int = 0
+    shared_neighbors: list[str] = Field(default_factory=list)
+    component_scores: dict[str, float] = Field(default_factory=dict)
+    status: str = "candidate"
+    exclusion_reason: str | None = None
+
+
 class RunDetail(_StrictModel):
     """Validated run detail with stage states, dossier, and artifact paths."""
 
@@ -147,6 +181,8 @@ class RunDetail(_StrictModel):
     expansion: dict[str, Any] = Field(default_factory=dict)
     citation_graph: dict[str, Any] = Field(default_factory=dict)
     citation_paths: list[CitationPathView] = Field(default_factory=list)
+    similar_work: dict[str, Any] = Field(default_factory=dict)
+    similar_candidates: list[SimilarWorkCandidateView] = Field(default_factory=list)
     retrieval_warnings: list[str] = Field(default_factory=list)
     domain_profile: str = "biomedical"
     domain_profile_version: str = "1"
@@ -617,6 +653,29 @@ class DashboardService:
                 )
                 for path in citation_path_models
             ]
+            raw_similar_work = manifest.get("similar_work")
+            similar_work = (
+                copy.deepcopy(raw_similar_work) if isinstance(raw_similar_work, dict) else {}
+            )
+            similar_candidate_models = SimilarWorkRepository(session).get_candidates(
+                run_id, limit=100
+            )
+            similar_candidates = [
+                SimilarWorkCandidateView(
+                    side=candidate.side,
+                    anchor_pmid=candidate.anchor_pmid,
+                    candidate_pmid=candidate.candidate_pmid,
+                    method=candidate.method,
+                    score=candidate.score,
+                    rank=candidate.rank,
+                    shared_neighbor_count=candidate.shared_neighbor_count,
+                    shared_neighbors=list(candidate.shared_neighbors),
+                    component_scores=dict(candidate.component_scores),
+                    status=candidate.status,
+                    exclusion_reason=candidate.exclusion_reason,
+                )
+                for candidate in similar_candidate_models
+            ]
             raw_warnings = manifest.get("retrieval_warnings")
             retrieval_warnings = (
                 [str(item) for item in raw_warnings if isinstance(item, str)]
@@ -641,6 +700,8 @@ class DashboardService:
                 expansion=expansion,
                 citation_graph=citation_graph,
                 citation_paths=citation_paths,
+                similar_work=similar_work,
+                similar_candidates=similar_candidates,
                 retrieval_warnings=retrieval_warnings,
                 domain_profile=summary.domain_profile,
                 domain_profile_version=profile_version,
@@ -699,6 +760,21 @@ class DashboardService:
             max_lookups_total=request.citation_max_lookups,
             chase_entity_roots=request.citation_chase_entity_roots,
         )
+        similar = SimilarWorkConstraints(
+            enabled=request.similar_work,
+            methods=parse_similar_work_methods(request.similar_methods),
+            max_anchors_per_side=request.similar_max_anchors,
+            max_neighbors_per_anchor=request.similar_max_neighbors,
+            max_two_hop_lookups_per_side=request.similar_max_lookups,
+            max_candidates_per_side=request.similar_max_candidates,
+            max_candidates_total=request.similar_max_candidates_total,
+            min_shared_neighbors=request.similar_min_shared,
+            min_similarity_score=request.similar_min_score,
+            bibliographic_coupling_weight=request.similar_bibliographic_weight,
+            co_citation_weight=request.similar_co_citation_weight,
+            embedding_weight=request.similar_embedding_weight,
+            include_query_hits_as_anchors=request.similar_include_query_anchors,
+        )
         return RunConfig(
             entity_a_text=request.entity_a,
             entity_c_text=request.entity_c,
@@ -707,6 +783,7 @@ class DashboardService:
             seed_papers_a=seeds_a,
             seed_papers_c=seeds_c,
             seed_expansion=expansion,
+            similar_work=similar,
             retrieval=retrieval,
             llm=LLMRunOverrides(
                 max_calls=request.max_llm_calls,
