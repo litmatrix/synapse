@@ -181,7 +181,14 @@ class RunConfig(_StrictModel):
                     "seed_papers_a": [seed.canonical for seed in self.seed_papers_a],
                     "seed_papers_c": [seed.canonical for seed in self.seed_papers_c],
                     "seed_expansion": _canonicalize(self.seed_expansion.model_dump(mode="json")),
-                    "retrieval_extension_version": "seed-hybrid-v1",
+                    "retrieval_extension_version": "seed-hybrid-v2",
+                }
+            )
+        elif self.seed_expansion.chase_entity_roots:
+            payload.update(
+                {
+                    "seed_expansion": _canonicalize(self.seed_expansion.model_dump(mode="json")),
+                    "retrieval_extension_version": "entity-citation-chase-v1",
                 }
             )
         if self.domain_profile != DEFAULT_DOMAIN_PROFILE:

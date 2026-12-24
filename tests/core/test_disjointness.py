@@ -8,6 +8,7 @@ import pytest
 
 from synapse.clients.base import SourceError
 from synapse.clients.models import CitationRecord
+from synapse.core.citation_chase import CitationEdge
 from synapse.core.disjointness import (
     CitationMetrics,
     DisjointnessStatus,
@@ -179,3 +180,109 @@ def test_citation_metrics_disabled_or_no_client() -> None:
     fake = _FakeEuropePMC(citations={"101": [_record("201")]})
     assert citation_metrics(fake, ["101"], ["201"], limit=0) == CitationMetrics()
     assert fake.calls == []
+
+
+def _edge(citing: str, cited: str) -> CitationEdge:
+    return CitationEdge(
+        citing_pmid=citing,
+        cited_pmid=cited,
+        discovered_via="references",
+        queried_pmid=citing,
+        first_hop=1,
+        first_root_pmid=citing,
+    )
+
+
+def test_citation_metrics_uses_persisted_graph_links_without_api_calls() -> None:
+    fake = _FakeEuropePMC(citations={"101": [_record("201")]})
+
+    metrics = citation_metrics(
+        fake,
+        ["101"],
+        ["201", "202"],
+        limit=5,
+        citation_edges=[_edge("201", "101")],
+        citation_covered_pmids=["101"],
+    )
+
+    assert metrics.source == "citation_graph"
+    assert metrics.sampled_side == "A"
+    assert metrics.checked_pmids == ["101"]
+    assert metrics.sample_truncated is False
+    assert metrics.cross_link_count == 1
+    assert metrics.cross_links == [
+        {"sampled_pmid": "101", "direction": "cited_by", "linked_pmid": "201"}
+    ]
+    assert fake.calls == []
+
+    reverse = citation_metrics(
+        fake,
+        ["101"],
+        ["201", "202"],
+        limit=0,
+        citation_edges=[_edge("101", "201")],
+        citation_covered_pmids=["101"],
+    )
+    assert reverse.source == "citation_graph"
+    assert reverse.cross_links == [
+        {"sampled_pmid": "101", "direction": "cites", "linked_pmid": "201"}
+    ]
+
+    side_c = citation_metrics(
+        fake,
+        ["101", "102", "103"],
+        ["201"],
+        limit=0,
+        citation_edges=[_edge("201", "101")],
+        citation_covered_pmids=["201"],
+    )
+    assert side_c.sampled_side == "C"
+    assert side_c.cross_links == [
+        {"sampled_pmid": "201", "direction": "cites", "linked_pmid": "101"}
+    ]
+
+
+def test_citation_metrics_falls_back_to_uncovered_papers_only() -> None:
+    fake = _FakeEuropePMC(
+        citations={"202": []},
+        references={"202": [_record("102")]},
+    )
+
+    metrics = citation_metrics(
+        fake,
+        ["101", "102", "103"],
+        ["201", "202"],
+        limit=1,
+        citation_edges=[_edge("201", "101")],
+        citation_covered_pmids=["201"],
+    )
+
+    assert metrics.source == "citation_graph+sample"
+    assert metrics.sampled_side == "C"
+    assert metrics.checked_pmids == ["201", "202"]
+    assert metrics.sample_truncated is False
+    assert fake.calls == [("citations", "202"), ("references", "202")]
+    assert metrics.cross_links == [
+        {"sampled_pmid": "201", "direction": "cites", "linked_pmid": "101"},
+        {"sampled_pmid": "202", "direction": "cites", "linked_pmid": "102"},
+    ]
+    assert metrics.cross_link_count == 2
+
+
+def test_citation_metrics_marks_truncated_graph_fallback_sample() -> None:
+    fake = _FakeEuropePMC(citations={"102": []}, references={"102": []})
+
+    metrics = citation_metrics(
+        fake,
+        ["101", "102", "103"],
+        ["201", "202", "203", "204"],
+        limit=1,
+        citation_edges=[_edge("201", "101")],
+        citation_covered_pmids=["101"],
+    )
+
+    assert metrics.source == "citation_graph+sample"
+    assert metrics.sampled_side == "A"
+    assert metrics.checked_pmids == ["101", "102"]
+    assert metrics.sample_truncated is True
+    assert fake.calls == [("citations", "102"), ("references", "102")]
