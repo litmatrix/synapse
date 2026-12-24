@@ -21,6 +21,7 @@ from synapse.core.seeds import (
     SeedPaper,
     parse_seed_expansion_directions,
 )
+from synapse.core.similar_work import SimilarWorkConstraints, parse_similar_work_methods
 from synapse.core.synthesis import SynthesisConstraints
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
@@ -119,6 +120,19 @@ def _build_run_config(
     citation_max_paths_per_target: int | None,
     citation_max_lookups: int | None,
     citation_chase_entity_roots: bool,
+    similar_work: bool | None,
+    similar_methods: str | None,
+    similar_max_anchors: int | None,
+    similar_max_neighbors: int | None,
+    similar_max_lookups: int | None,
+    similar_max_candidates: int | None,
+    similar_max_candidates_total: int | None,
+    similar_min_shared: int | None,
+    similar_min_score: float | None,
+    similar_bibliographic_weight: float | None,
+    similar_co_citation_weight: float | None,
+    similar_embedding_weight: float | None,
+    similar_include_query_anchors: bool | None,
     a_synonyms: list[str] | None,
     c_synonyms: list[str] | None,
     before_year: int | None,
@@ -175,6 +189,34 @@ def _build_run_config(
     if citation_chase_entity_roots:
         expansion_updates["chase_entity_roots"] = True
     seed_expansion_constraints = SeedExpansionConstraints(**expansion_updates)
+    similar_updates: dict[str, Any] = {}
+    if similar_work is not None:
+        similar_updates["enabled"] = similar_work
+    if similar_methods is not None:
+        similar_updates["methods"] = parse_similar_work_methods(similar_methods)
+    if similar_max_anchors is not None:
+        similar_updates["max_anchors_per_side"] = similar_max_anchors
+    if similar_max_neighbors is not None:
+        similar_updates["max_neighbors_per_anchor"] = similar_max_neighbors
+    if similar_max_lookups is not None:
+        similar_updates["max_two_hop_lookups_per_side"] = similar_max_lookups
+    if similar_max_candidates is not None:
+        similar_updates["max_candidates_per_side"] = similar_max_candidates
+    if similar_max_candidates_total is not None:
+        similar_updates["max_candidates_total"] = similar_max_candidates_total
+    if similar_min_shared is not None:
+        similar_updates["min_shared_neighbors"] = similar_min_shared
+    if similar_min_score is not None:
+        similar_updates["min_similarity_score"] = similar_min_score
+    if similar_bibliographic_weight is not None:
+        similar_updates["bibliographic_coupling_weight"] = similar_bibliographic_weight
+    if similar_co_citation_weight is not None:
+        similar_updates["co_citation_weight"] = similar_co_citation_weight
+    if similar_embedding_weight is not None:
+        similar_updates["embedding_weight"] = similar_embedding_weight
+    if similar_include_query_anchors is not None:
+        similar_updates["include_query_hits_as_anchors"] = similar_include_query_anchors
+    similar_work_constraints = SimilarWorkConstraints(**similar_updates)
     retrieval = RetrievalConstraints(
         **_optional_updates(
             before_year=before_year,
@@ -216,6 +258,7 @@ def _build_run_config(
         seed_papers_a=tuple(SeedPaper.from_text(item) for item in (seed_a or ())),
         seed_papers_c=tuple(SeedPaper.from_text(item) for item in (seed_c or ())),
         seed_expansion=seed_expansion_constraints,
+        similar_work=similar_work_constraints,
         a_synonyms=tuple(a_synonyms or ()),
         c_synonyms=tuple(c_synonyms or ()),
         retrieval=retrieval,
@@ -359,6 +402,34 @@ def run(
         "--citation-chase-entity-roots",
         help="Also chase citations from top entity-query roots in entity_pair mode.",
     ),
+    similar_work: bool = typer.Option(
+        False, "--similar-work", help="Enable Similar Work candidates."
+    ),
+    no_similar_work: bool = typer.Option(
+        False, "--no-similar-work", help="Disable Similar Work candidates."
+    ),
+    similar_methods: str | None = typer.Option(
+        None,
+        "--similar-methods",
+        help="Similar Work methods: both, none, all, or comma-separated "
+        "bibliographic-coupling, co-citation, embedding.",
+    ),
+    similar_max_anchors: int | None = typer.Option(None, "--similar-max-anchors"),
+    similar_max_neighbors: int | None = typer.Option(None, "--similar-max-neighbors"),
+    similar_max_lookups: int | None = typer.Option(None, "--similar-max-lookups"),
+    similar_max_candidates: int | None = typer.Option(None, "--similar-max-candidates"),
+    similar_max_candidates_total: int | None = typer.Option(None, "--similar-max-candidates-total"),
+    similar_min_shared: int | None = typer.Option(None, "--similar-min-shared"),
+    similar_min_score: float | None = typer.Option(None, "--similar-min-score"),
+    similar_bibliographic_weight: float | None = typer.Option(
+        None, "--similar-bibliographic-weight"
+    ),
+    similar_co_citation_weight: float | None = typer.Option(None, "--similar-co-citation-weight"),
+    similar_embedding_weight: float | None = typer.Option(None, "--similar-embedding-weight"),
+    similar_include_query_anchors: bool = typer.Option(False, "--similar-include-query-anchors"),
+    no_similar_include_query_anchors: bool = typer.Option(
+        False, "--no-similar-include-query-anchors"
+    ),
     before_year: int | None = typer.Option(
         None, "--before-year", help="Exclusive publication year cutoff."
     ),
@@ -408,6 +479,19 @@ def run(
         run_migrations(settings.db.url)
         if resume is not None and force:
             raise ValueError("--resume and --force cannot be combined")
+        if similar_work and no_similar_work:
+            raise ValueError("--similar-work and --no-similar-work cannot be combined")
+        resolved_similar_work = True if similar_work else (False if no_similar_work else None)
+        if similar_include_query_anchors and no_similar_include_query_anchors:
+            raise ValueError(
+                "--similar-include-query-anchors and --no-similar-include-query-anchors "
+                "cannot be combined"
+            )
+        resolved_similar_include = (
+            True
+            if similar_include_query_anchors
+            else (False if no_similar_include_query_anchors else None)
+        )
         if resume is not None:
             has_new_config = (
                 any(
@@ -429,9 +513,22 @@ def run(
                         citation_max_paths,
                         citation_max_paths_per_target,
                         citation_max_lookups,
+                        similar_methods,
+                        similar_max_anchors,
+                        similar_max_neighbors,
+                        similar_max_lookups,
+                        similar_max_candidates,
+                        similar_max_candidates_total,
+                        similar_min_shared,
+                        similar_min_score,
+                        similar_bibliographic_weight,
+                        similar_co_citation_weight,
+                        similar_embedding_weight,
                     )
                 )
                 or citation_chase_entity_roots
+                or resolved_similar_work is not None
+                or resolved_similar_include is not None
             )
             if has_new_config:
                 has_seed_or_mode = any(
@@ -459,6 +556,19 @@ def run(
                     citation_max_paths_per_target=citation_max_paths_per_target,
                     citation_max_lookups=citation_max_lookups,
                     citation_chase_entity_roots=citation_chase_entity_roots,
+                    similar_work=resolved_similar_work,
+                    similar_methods=similar_methods,
+                    similar_max_anchors=similar_max_anchors,
+                    similar_max_neighbors=similar_max_neighbors,
+                    similar_max_lookups=similar_max_lookups,
+                    similar_max_candidates=similar_max_candidates,
+                    similar_max_candidates_total=similar_max_candidates_total,
+                    similar_min_shared=similar_min_shared,
+                    similar_min_score=similar_min_score,
+                    similar_bibliographic_weight=similar_bibliographic_weight,
+                    similar_co_citation_weight=similar_co_citation_weight,
+                    similar_embedding_weight=similar_embedding_weight,
+                    similar_include_query_anchors=resolved_similar_include,
                     a_synonyms=a_synonym,
                     c_synonyms=c_synonym,
                     before_year=before_year,
@@ -517,6 +627,19 @@ def run(
                 citation_max_paths_per_target=citation_max_paths_per_target,
                 citation_max_lookups=citation_max_lookups,
                 citation_chase_entity_roots=citation_chase_entity_roots,
+                similar_work=resolved_similar_work,
+                similar_methods=similar_methods,
+                similar_max_anchors=similar_max_anchors,
+                similar_max_neighbors=similar_max_neighbors,
+                similar_max_lookups=similar_max_lookups,
+                similar_max_candidates=similar_max_candidates,
+                similar_max_candidates_total=similar_max_candidates_total,
+                similar_min_shared=similar_min_shared,
+                similar_min_score=similar_min_score,
+                similar_bibliographic_weight=similar_bibliographic_weight,
+                similar_co_citation_weight=similar_co_citation_weight,
+                similar_embedding_weight=similar_embedding_weight,
+                similar_include_query_anchors=resolved_similar_include,
                 a_synonyms=a_synonym,
                 c_synonyms=c_synonym,
                 before_year=before_year,
