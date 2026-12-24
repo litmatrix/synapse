@@ -7,6 +7,7 @@ from synapse.db.repositories.cache import (
     canonical_request_key,
     compute_prompt_hash,
 )
+from synapse.db.repositories.citations import CitationRepository
 from synapse.db.repositories.cooccurrence import CooccurrenceRepository
 from synapse.db.repositories.documents import DocumentRepository
 from synapse.db.repositories.entities import EntityRepository
@@ -23,6 +24,7 @@ from synapse.db.repositories.runs import RunRepository
 __all__ = [
     "BridgeRecord",
     "BridgeRepository",
+    "CitationRepository",
     "CooccurrenceRepository",
     "DocumentRepository",
     "EntityRepository",
