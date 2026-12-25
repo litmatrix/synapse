@@ -251,7 +251,12 @@ while non-default profiles are included in fingerprints and run manifests.
 `app/dashboard.py` imports only Streamlit and `synapse.services`.
 `DashboardService` owns all database reads, dossier validation, config
 construction, and pipeline launching. Viewing existing dossiers requires no
-API keys or network.
+API keys or network. The **Citation Map** tab reads stored `papers`,
+`run_papers`, `citation_edges`, `run_bridges`, and `entities` through
+`DashboardService.get_citation_map()`; `core/citation_map.py` assembles a
+deterministic timeline graph (publication year x-axis, cluster lanes, in-run
+citation counts, optional author/bridge overlays, and metadata fallback for
+graph-only PMIDs) rendered with Streamlit's bundled Vega-Lite chart.
 
 New runs execute as background jobs; the UI polls detailed progress built from
 runner events and persisted manifests: a live five-stage stepper, progress bar,
