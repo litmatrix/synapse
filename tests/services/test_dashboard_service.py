@@ -294,6 +294,73 @@ def test_similar_work_request_options_and_detail(
     assert stored.status == "included"
 
 
+def test_citation_map_reads_stored_graph_without_building_clients(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    seeding = _service(tmp_path, engine, fakes)
+    outcome = seeding.run_pipeline(RunRequest(entity_a="fish oil", entity_c="raynaud"))
+    assert outcome.success and outcome.run_id is not None
+    edge = CitationEdge(
+        citing_pmid="201",
+        cited_pmid="101",
+        discovered_via="references",
+        queried_pmid="201",
+        first_hop=1,
+        first_root_pmid="201",
+        record_metadata={"pmid": "101", "cited_by_count": 12},
+    )
+    with session_scope(engine) as session:
+        CitationRepository(session).replace_run_graph(outcome.run_id, [edge], [])
+
+    def fail_factory(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("citation map read must not build pipeline clients")
+
+    read_service = DashboardService(
+        engine=engine,
+        settings=_settings(tmp_path, engine),
+        clients_factory=fail_factory,
+    )
+    view = read_service.get_citation_map(outcome.run_id)
+
+    assert view.run_id == outcome.run_id
+    assert view.paper_count == 4
+    assert view.corpus_paper_count == 4
+    assert view.citation_edge_count == 1
+    assert view.has_citation_edges is True
+    assert view.bridge_count == 1
+    assert view.author_count == 1
+    nodes = {node.id: node for node in view.nodes}
+    paper_101 = nodes["paper:101"]
+    assert paper_101.citation_count == 1
+    assert paper_101.reference_count == 0
+    assert paper_101.cited_by_count == 12
+    assert paper_101.authors == ["Ada Lovelace"]
+    assert paper_101.year == 1980
+    paper_201 = nodes["paper:201"]
+    assert paper_201.reference_count == 1
+    assert paper_201.side == "C"
+    assert nodes["bridge:MESH:D013931"].label == "Thromboxane"
+    assert ("citation", "paper:201", "paper:101") in {
+        (edge.kind, edge.source, edge.target) for edge in view.edges
+    }
+
+    bridge_clustered = read_service.get_citation_map(
+        outcome.run_id,
+        cluster_mode="bridge",
+        include_authors=False,
+        include_bridges=False,
+    )
+    assert bridge_clustered.author_count == 0
+    assert bridge_clustered.bridge_count == 0
+    assert bridge_clustered.cluster_mode == "bridge"
+
+    with pytest.raises(LookupError):
+        read_service.get_citation_map("missing-run")
+    with pytest.raises(ValueError):
+        read_service.get_citation_map(outcome.run_id, year_from=2000, year_to=1990)
+
+
 def test_read_paths_never_build_clients(
     tmp_path: Path, engine: Engine, pipeline_fakes: Any
 ) -> None:

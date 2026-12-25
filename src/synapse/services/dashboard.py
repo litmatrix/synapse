@@ -21,6 +21,14 @@ from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings, ensure_runtime_dirs, get_settings
+from synapse.core.citation_map import (
+    CitationMapView,
+    ClusterMode,
+    MapBridge,
+    MapCitationEdge,
+    MapPaper,
+    build_citation_map,
+)
 from synapse.core.dossier import Dossier, render_dossier_markdown
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import (
@@ -38,9 +46,12 @@ from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.models import Hypothesis, Run
 from synapse.db.repositories import (
+    BridgeRepository,
     CitationRepository,
+    EntityRepository,
     HypothesisRepository,
     LLMCallRepository,
+    PaperRepository,
     RunRepository,
     SimilarWorkRepository,
 )
@@ -706,6 +717,110 @@ class DashboardService:
                 domain_profile=summary.domain_profile,
                 domain_profile_version=profile_version,
             )
+
+    def get_citation_map(
+        self,
+        run_id: str,
+        *,
+        cluster_mode: ClusterMode = "citation",
+        include_authors: bool = True,
+        include_bridges: bool = True,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        top_bridges: int = 10,
+    ) -> CitationMapView:
+        if year_from is not None and year_to is not None and year_from > year_to:
+            raise ValueError("year_from must be less than or equal to year_to")
+        with session_scope(self._engine) as session:
+            run_repo = RunRepository(session)
+            if run_repo.get(run_id) is None:
+                raise LookupError(f"run not found: {run_id}")
+            run_papers = run_repo.get_papers(run_id)
+            paper_repo = PaperRepository(session)
+            paper_by_id = {
+                paper.id: paper
+                for paper in paper_repo.get_many([row.paper_id for row in run_papers])
+            }
+            papers: list[MapPaper] = []
+            for run_paper in run_papers:
+                paper = paper_by_id.get(run_paper.paper_id)
+                if paper is None:
+                    continue
+                pmid = (paper.pmid or paper.source_id).strip()
+                if not pmid:
+                    continue
+                papers.append(
+                    MapPaper(
+                        pmid=pmid,
+                        title=paper.title,
+                        authors=tuple(paper.authors or []),
+                        journal=paper.journal,
+                        pub_year=paper.pub_year,
+                        doi=paper.doi,
+                        side=run_paper.side.value,
+                        in_corpus=True,
+                    )
+                )
+            citation_edges = [
+                MapCitationEdge(
+                    citing_pmid=edge.citing_pmid,
+                    cited_pmid=edge.cited_pmid,
+                    discovered_via=edge.discovered_via,
+                    first_hop=edge.first_hop,
+                    first_root_pmid=edge.first_root_pmid,
+                    record_metadata=dict(edge.record_metadata),
+                )
+                for edge in CitationRepository(session).get_edges(run_id)
+            ]
+            bridges: list[MapBridge] = []
+            if include_bridges:
+                entity_repo = EntityRepository(session)
+                for row in BridgeRepository(session).list_ranked(run_id):
+                    entity = entity_repo.get(row.entity_id)
+                    details = dict(row.details or {})
+                    raw_pmids_a = details.get("pmids_a")
+                    raw_pmids_c = details.get("pmids_c")
+                    pmids_a = (
+                        tuple(str(value) for value in raw_pmids_a if value)
+                        if isinstance(raw_pmids_a, list)
+                        else ()
+                    )
+                    pmids_c = (
+                        tuple(str(value) for value in raw_pmids_c if value)
+                        if isinstance(raw_pmids_c, list)
+                        else ()
+                    )
+                    entity_type = (
+                        entity.entity_type.value
+                        if entity is not None
+                        else str(details.get("entity_type") or "OTHER")
+                    )
+                    bridges.append(
+                        MapBridge(
+                            entity_id=row.entity_id,
+                            name=entity.name if entity is not None else row.entity_id,
+                            entity_type=entity_type,
+                            rank=int(row.rank),
+                            score=float(row.score),
+                            paper_count_a=int(row.paper_count_a),
+                            paper_count_c=int(row.paper_count_c),
+                            novelty_flag=bool(row.novelty_flag),
+                            pmids_a=pmids_a,
+                            pmids_c=pmids_c,
+                        )
+                    )
+        return build_citation_map(
+            run_id,
+            papers=papers,
+            citation_edges=citation_edges,
+            bridges=bridges,
+            cluster_mode=cluster_mode,
+            include_authors=include_authors,
+            include_bridges=include_bridges,
+            year_from=year_from,
+            year_to=year_to,
+            top_bridges=top_bridges,
+        )
 
     def get_latest_completed(self) -> RunDetail | None:
         for item in self.list_runs():
