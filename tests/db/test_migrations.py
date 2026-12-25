@@ -22,6 +22,7 @@ EXPECTED_TABLES = {
     "alembic_version",
     "citation_edges",
     "claim_evidence",
+    "claim_extraction_cache",
     "document_chunks",
     "document_claims",
     "document_concepts",
@@ -72,7 +73,7 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
     assert triggers >= EXPECTED_TRIGGERS
-    assert version == "0009"
+    assert version == "0010"
 
 
 def test_downgrade_and_reupgrade(db_url: str) -> None:

@@ -422,6 +422,30 @@ class ClaimEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class ClaimExtractionCache(Base):
+    __tablename__ = "claim_extraction_cache"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "cache_key"),
+        Index("ix_claim_extraction_cache_paper_id", "paper_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    cache_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    domain_profile: Mapped[str] = mapped_column(String(64), nullable=False)
+    domain_profile_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    prompt_template_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    claim_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rejected_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class CitationEdge(Base):
     __tablename__ = "citation_edges"
     __table_args__ = (

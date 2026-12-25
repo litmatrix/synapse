@@ -13,6 +13,7 @@ from synapse.db.repositories.documents import DocumentRepository
 from synapse.db.repositories.entities import EntityRepository
 from synapse.db.repositories.hypotheses import HypothesisRepository
 from synapse.db.repositories.local_corpus import (
+    ClaimExtractionCacheRepository,
     IngestionRepository,
     LocalKnowledgeRepository,
     LocalRunRepository,
@@ -29,6 +30,7 @@ __all__ = [
     "BridgeRecord",
     "BridgeRepository",
     "CitationRepository",
+    "ClaimExtractionCacheRepository",
     "CooccurrenceRepository",
     "DocumentRepository",
     "EntityRepository",

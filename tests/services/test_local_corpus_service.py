@@ -444,10 +444,22 @@ def test_extract_document_knowledge_filters_grounding_caches_and_replaces(
     assert result.cached is False
     assert result.concept_count == 3
     assert result.claim_count == 2
+    assert result.evidence_span_count == 2
+    assert result.rejected_count >= 3
     assert any("ungrounded_concept:Hallucinated Coating" in w for w in result.warnings)
     assert any("invalid_concept_type:Pump:NOT_ALLOWED" in w for w in result.warnings)
     assert len(fake.calls) == 1
     assert fake.schema_calls == ["DocumentKnowledge"]
+    job = next(item for item in service.list_jobs())
+    with session_scope(engine) as session:
+        stored_job = IngestionRepository(session).get_job(job.job_id)
+        assert stored_job is not None
+        marker = stored_job.parsed_metadata["knowledge_extraction"]
+        assert marker["schema_version"] == "claims-v2"
+        assert marker["content_sha256"] == stored_job.content_sha256
+        assert marker["rejected_counts"]["ungrounded_concept"] == 1
+        assert marker["rejected_counts"]["invalid_concept_type"] == 1
+        assert marker["rejected_counts"]["ungrounded_claim"] == 1
 
     cached = service.extract_document_knowledge(document_id)
     assert cached.cached is True
@@ -488,6 +500,41 @@ def test_extract_document_knowledge_filters_grounding_caches_and_replaces(
 
     with pytest.raises(LookupError, match="not found"):
         service.extract_document_knowledge(999)
+
+
+def test_extract_document_knowledge_cache_invalidates_on_content_hash(
+    tmp_path: Path, engine: Engine
+) -> None:
+    service, fake = _service(
+        tmp_path,
+        engine,
+        completion=_FakeCompletion(knowledge_fn=_doc1_knowledge),
+    )
+    processed = service.process_job(
+        service.enqueue_upload(
+            "cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    document_id = processed.document_id
+    assert document_id is not None
+    first = service.extract_document_knowledge(document_id)
+    assert first.cached is False
+    assert len(fake.calls) == 1
+
+    with session_scope(engine) as session:
+        job = IngestionRepository(session).get_completed_by_document_id(document_id)
+        assert job is not None
+        metadata = dict(job.parsed_metadata or {})
+        marker = dict(metadata["knowledge_extraction"])
+        marker["content_sha256"] = "stale-content-hash"
+        metadata["knowledge_extraction"] = marker
+        job.parsed_metadata = metadata
+        session.flush()
+
+    refreshed = service.extract_document_knowledge(document_id)
+    assert refreshed.cached is False
+    assert len(fake.calls) == 2
 
 
 def test_extract_document_knowledge_persists_multiple_verified_spans(
