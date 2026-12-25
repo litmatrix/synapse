@@ -365,6 +365,7 @@ class DocumentClaim(Base):
         Index("ix_document_claims_document_id", "document_id"),
         Index("ix_document_claims_subject_normalized", "subject_normalized"),
         Index("ix_document_claims_object_normalized", "object_normalized"),
+        Index("ix_document_claims_claim_key", "claim_key"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -379,6 +380,45 @@ class DocumentClaim(Base):
     confidence: Mapped[float] = mapped_column(Float, nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     evidence_quote: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_key: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=text("''")
+    )
+    polarity: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="positive", server_default=text("'positive'")
+    )
+    qualifiers: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
+    )
+    subject_canonical: Mapped[str | None] = mapped_column(Text, nullable=True)
+    object_canonical: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ClaimEvidence(Base):
+    __tablename__ = "claim_evidence"
+    __table_args__ = (
+        Index("ix_claim_evidence_claim_id", "claim_id"),
+        Index("ix_claim_evidence_document_id", "document_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    claim_id: Mapped[int] = mapped_column(
+        ForeignKey("document_claims.id", ondelete="CASCADE"), nullable=False
+    )
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quote: Mapped[str] = mapped_column(Text, nullable=False)
+    quote_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    start_char: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_char: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verification_method: Mapped[str] = mapped_column(String(32), nullable=False, default="exact")
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 

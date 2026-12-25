@@ -41,9 +41,15 @@ flowchart LR
    caps and max batches per document. Each batch calls the domain profile's
    concept types and claim relations through `LLMClient.complete_structured`.
    `verify_batch_knowledge` drops invalid concept types, invalid predicates,
-   and any item whose quote is not grounded in the referenced chunk. Verified
-   items are aggregated into per-document concepts and deduplicated claims and
-   cached by profile/prompt version in the job metadata marker.
+   and any item whose quote is not grounded in the referenced chunk. Exact
+   matches are preferred, with a whitespace/case/Unicode-normalized fallback
+   that maps verified quotes back to character offsets (`core/evidence.py`).
+   Verified claim spans persist in `claim_evidence` with chunk/document offsets,
+   quote hashes, and section/page provenance; claims also store deterministic
+   keys, polarity, qualifiers, and canonical subject/object fields. Verified
+   items are aggregated into per-document concepts and deduplicated claims
+   (capped by `MAX_CLAIMS_PER_DOCUMENT`) and cached by profile/prompt version in
+   the job metadata marker.
 4. **Local discovery** — `run_discovery` selects completed documents, ensures
    extraction, and loads all local concepts/claims/chunks. `build_local_graph`
    creates document nodes, concept nodes, document-concept edges, and claim

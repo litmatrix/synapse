@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from synapse.core.evidence import compute_claim_key, evidence_span_dedupe_key, quote_hash
 from synapse.db.base import utcnow
 from synapse.db.models import (
+    ClaimEvidence,
     DocumentClaim,
     DocumentConcept,
     DocumentReference,
@@ -18,6 +20,8 @@ from synapse.db.models import (
     LocalRun,
 )
 from synapse.domains.base import (
+    ClaimPolarity,
+    EvidenceSpan,
     SourceReference,
     StoredClaim,
     StoredConcept,
@@ -226,22 +230,61 @@ class LocalKnowledgeRepository:
         self.session.flush()
 
     def replace_claims(self, document_id: int, claims: Sequence[StoredClaim]) -> None:
+        self.session.execute(delete(ClaimEvidence).where(ClaimEvidence.document_id == document_id))
         self.session.execute(delete(DocumentClaim).where(DocumentClaim.document_id == document_id))
         self.session.flush()
+        claim_rows: list[tuple[DocumentClaim, StoredClaim]] = []
         for claim in claims:
-            self.session.add(
-                DocumentClaim(
-                    document_id=document_id,
-                    subject=claim.subject,
+            row = DocumentClaim(
+                document_id=document_id,
+                subject=claim.subject,
+                predicate=claim.predicate,
+                object=claim.object,
+                subject_normalized=claim.subject_normalized,
+                object_normalized=claim.object_normalized,
+                confidence=claim.confidence,
+                chunk_index=claim.chunk_index,
+                evidence_quote=claim.evidence_quote,
+                claim_key=claim.claim_key
+                or compute_claim_key(
+                    subject=claim.subject_normalized,
                     predicate=claim.predicate,
-                    object=claim.object,
-                    subject_normalized=claim.subject_normalized,
-                    object_normalized=claim.object_normalized,
-                    confidence=claim.confidence,
-                    chunk_index=claim.chunk_index,
-                    evidence_quote=claim.evidence_quote,
-                )
+                    object=claim.object_normalized,
+                    polarity=claim.polarity,
+                    qualifiers=claim.qualifiers,
+                ),
+                polarity=claim.polarity,
+                qualifiers=list(claim.qualifiers),
+                subject_canonical=claim.subject_canonical or claim.subject_normalized,
+                object_canonical=claim.object_canonical or claim.object_normalized,
             )
+            self.session.add(row)
+            claim_rows.append((row, claim))
+        self.session.flush()
+        for row, claim in claim_rows:
+            seen: set[tuple[int, int | None, int | None, str]] = set()
+            for span in claim.evidence:
+                key = evidence_span_dedupe_key(span)
+                if key in seen:
+                    continue
+                seen.add(key)
+                self.session.add(
+                    ClaimEvidence(
+                        claim_id=row.id,
+                        document_id=document_id,
+                        chunk_index=span.chunk_index,
+                        section_index=span.section_index,
+                        page=span.page,
+                        quote=span.quote,
+                        quote_hash=span.quote_hash or quote_hash(span.quote),
+                        start_char=span.start_char,
+                        end_char=span.end_char,
+                        document_start_offset=span.document_start_offset,
+                        document_end_offset=span.document_end_offset,
+                        verification_method=span.verification_method,
+                        verified=span.verified,
+                    )
+                )
         self.session.flush()
 
     def get_concepts(self, document_ids: Sequence[int] | None = None) -> list[StoredConcept]:
@@ -275,6 +318,31 @@ class LocalKnowledgeRepository:
                 return []
             stmt = stmt.where(DocumentClaim.document_id.in_(list(document_ids)))
         stmt = stmt.order_by(DocumentClaim.document_id, DocumentClaim.id)
+        rows = list(self.session.scalars(stmt))
+        evidence_by_claim: dict[int, list[EvidenceSpan]] = {}
+        if rows:
+            evidence_stmt = (
+                select(ClaimEvidence)
+                .where(ClaimEvidence.claim_id.in_([row.id for row in rows]))
+                .order_by(ClaimEvidence.claim_id, ClaimEvidence.id)
+            )
+            for evidence in self.session.scalars(evidence_stmt):
+                evidence_by_claim.setdefault(evidence.claim_id, []).append(
+                    EvidenceSpan(
+                        document_id=evidence.document_id,
+                        chunk_index=evidence.chunk_index,
+                        section_index=evidence.section_index,
+                        page=evidence.page,
+                        quote=evidence.quote,
+                        quote_hash=evidence.quote_hash,
+                        start_char=evidence.start_char,
+                        end_char=evidence.end_char,
+                        document_start_offset=evidence.document_start_offset,
+                        document_end_offset=evidence.document_end_offset,
+                        verification_method=evidence.verification_method,
+                        verified=evidence.verified,
+                    )
+                )
         return [
             StoredClaim(
                 document_id=row.document_id,
@@ -286,8 +354,26 @@ class LocalKnowledgeRepository:
                 confidence=row.confidence,
                 chunk_index=row.chunk_index,
                 evidence_quote=row.evidence_quote,
+                claim_key=row.claim_key
+                or compute_claim_key(
+                    subject=row.subject_normalized,
+                    predicate=row.predicate,
+                    object=row.object_normalized,
+                    polarity=row.polarity,
+                    qualifiers=row.qualifiers or [],
+                ),
+                polarity=cast(
+                    "ClaimPolarity",
+                    row.polarity
+                    if row.polarity in {"positive", "negative", "neutral", "mixed"}
+                    else "positive",
+                ),
+                qualifiers=list(row.qualifiers or []),
+                subject_canonical=row.subject_canonical or row.subject_normalized,
+                object_canonical=row.object_canonical or row.object_normalized,
+                evidence=evidence_by_claim.get(row.id, []),
             )
-            for row in self.session.scalars(stmt)
+            for row in rows
         ]
 
 

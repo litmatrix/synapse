@@ -12,17 +12,25 @@ from typing import Any, Literal
 import networkx as nx
 from pydantic import BaseModel, ConfigDict, Field
 
+from synapse.core.evidence import (
+    compute_claim_key,
+    evidence_span_dedupe_key,
+    locate_chunk_evidence_span,
+    locate_evidence_span,
+    quote_hash,
+)
 from synapse.domains.base import (
     DocumentChunk,
     DocumentKnowledge,
     DomainProfile,
+    EvidenceSpan,
     ExtractedClaim,
     ExtractedConcept,
     StoredClaim,
     StoredConcept,
 )
 
-LOCAL_KNOWLEDGE_PROMPT_VERSION = "local-knowledge-v1"
+LOCAL_KNOWLEDGE_PROMPT_VERSION = "local-knowledge-v2"
 LOCAL_SYNTHESIS_PROMPT_VERSION = "local-synthesis-v1"
 LOCAL_GRAPH_VERSION = "local-graph-v1"
 
@@ -106,6 +114,9 @@ class LocalClaimEvidence(_StrictModel):
     confidence: float
     chunk_index: int
     evidence_quote: str
+    polarity: str = "positive"
+    qualifiers: list[str] = Field(default_factory=list)
+    evidence: list[EvidenceSpan] = Field(default_factory=list)
 
 
 class LocalBridge(_StrictModel):
@@ -165,10 +176,7 @@ def _normalize_match(text: str) -> str:
 
 def quote_is_grounded(quote: str, chunk_text: str) -> bool:
     """Return whether a quote appears in chunk text modulo whitespace/case."""
-    normalized_quote = _normalize_match(quote)
-    if not normalized_quote:
-        return False
-    return normalized_quote in _normalize_match(chunk_text)
+    return locate_evidence_span(quote, chunk_text, allow_normalized=True) is not None
 
 
 def tokenize(text: str) -> list[str]:
@@ -224,7 +232,9 @@ def knowledge_extraction_messages(
         "do not use outside knowledge. Return a DocumentKnowledge object. Allowed "
         f"concept types: {type_list}. Allowed claim predicates: {relation_list}. "
         "For every concept and claim, provide the exact chunk_index and an exact "
-        "evidence_quote that appears verbatim inside that chunk. Extract only "
+        "evidence_quote that appears verbatim inside that chunk. Claims may include "
+        "an evidence list with additional verbatim supporting quotes, a polarity "
+        "(positive, negative, neutral, or mixed), and any qualifiers. Extract only "
         "explicitly supported concepts and direct subject-predicate-object claims. "
         "Prefer concise canonical concept names."
     )
@@ -236,11 +246,31 @@ def knowledge_extraction_messages(
     ]
 
 
+def _normalize_qualifiers(qualifiers: Sequence[str]) -> list[str]:
+    return sorted({qualifier.strip() for qualifier in qualifiers if qualifier.strip()})
+
+
+def _normalize_evidence_spans(spans: Sequence[EvidenceSpan]) -> list[EvidenceSpan]:
+    normalized: list[EvidenceSpan] = []
+    seen: set[tuple[int, int | None, int | None, str]] = set()
+    for span in spans:
+        key = evidence_span_dedupe_key(span)
+        if key in seen:
+            continue
+        seen.add(key)
+        update: dict[str, Any] = {}
+        if not span.quote_hash:
+            update["quote_hash"] = quote_hash(span.quote)
+        normalized.append(span.model_copy(update=update) if update else span)
+    return normalized
+
+
 def verify_batch_knowledge(
     knowledge: DocumentKnowledge,
     chunks_by_index: Mapping[int, DocumentChunk],
     *,
     profile: DomainProfile,
+    document_id: int | None = None,
 ) -> tuple[list[ExtractedConcept], list[ExtractedClaim], list[str]]:
     """Verify extraction quotes/types/relations and drop invalid items."""
     warnings: list[str] = []
@@ -263,11 +293,34 @@ def verify_batch_knowledge(
         valid_concepts.append(concept.model_copy(update={"name": name}))
 
     for claim in knowledge.claims:
-        chunk = chunks_by_index.get(claim.chunk_index)
-        if chunk is None or not quote_is_grounded(claim.evidence_quote, chunk.text):
-            warnings.append(
-                f"ungrounded_claim:{claim.subject}->{claim.object}:chunk={claim.chunk_index}"
+        candidates = claim.evidence or [
+            EvidenceSpan(chunk_index=claim.chunk_index, quote=claim.evidence_quote)
+        ]
+        verified_spans: list[EvidenceSpan] = []
+        seen_spans: set[tuple[int, int | None, int | None, str]] = set()
+        for candidate in candidates:
+            chunk = chunks_by_index.get(candidate.chunk_index)
+            span = (
+                locate_chunk_evidence_span(
+                    candidate.quote,
+                    chunk,
+                    document_id=document_id,
+                )
+                if chunk is not None
+                else None
             )
+            if span is None:
+                warnings.append(
+                    f"ungrounded_claim:{claim.subject}->{claim.object}:"
+                    f"chunk={candidate.chunk_index}"
+                )
+                continue
+            span_key = evidence_span_dedupe_key(span)
+            if span_key in seen_spans:
+                continue
+            seen_spans.add(span_key)
+            verified_spans.append(span)
+        if not verified_spans:
             continue
         predicate = claim.predicate.strip().casefold().replace(" ", "_")
         if predicate not in allowed_relations:
@@ -277,8 +330,19 @@ def verify_batch_knowledge(
         obj = " ".join(claim.object.split()).strip()
         if not subject or not obj:
             continue
+        primary_span = verified_spans[0]
         valid_claims.append(
-            claim.model_copy(update={"subject": subject, "object": obj, "predicate": predicate})
+            claim.model_copy(
+                update={
+                    "subject": subject,
+                    "object": obj,
+                    "predicate": predicate,
+                    "chunk_index": primary_span.chunk_index,
+                    "evidence_quote": primary_span.quote,
+                    "qualifiers": _normalize_qualifiers(claim.qualifiers),
+                    "evidence": verified_spans,
+                }
+            )
         )
     return valid_concepts, valid_claims, warnings
 
@@ -331,16 +395,19 @@ def aggregate_document_knowledge(
             )
         )
 
-    claim_map: dict[tuple[str, str, str, int, str], ExtractedClaim] = {}
+    claim_map: dict[tuple[str, str, str, str, tuple[str, ...], int, str], ExtractedClaim] = {}
     for claim in claims:
         subject_norm = normalize_entity_name(claim.subject)
         object_norm = normalize_entity_name(claim.object)
         if not subject_norm or not object_norm:
             continue
+        qualifiers = tuple(_normalize_qualifiers(claim.qualifiers))
         claim_key = (
             subject_norm,
             claim.predicate,
             object_norm,
+            claim.polarity,
+            qualifiers,
             claim.chunk_index,
             _normalize_match(claim.evidence_quote),
         )
@@ -358,6 +425,18 @@ def aggregate_document_knowledge(
             confidence=claim.confidence,
             chunk_index=claim.chunk_index,
             evidence_quote=claim.evidence_quote,
+            claim_key=compute_claim_key(
+                subject=claim.subject,
+                predicate=claim.predicate,
+                object=claim.object,
+                polarity=claim.polarity,
+                qualifiers=claim.qualifiers,
+            ),
+            polarity=claim.polarity,
+            qualifiers=list(_normalize_qualifiers(claim.qualifiers)),
+            subject_canonical=normalize_entity_name(claim.subject),
+            object_canonical=normalize_entity_name(claim.object),
+            evidence=_normalize_evidence_spans(claim.evidence),
         )
         for _, claim in sorted(claim_map.items())
     ]
@@ -585,6 +664,9 @@ def relevant_concepts_and_bridges(
                 confidence=claim.confidence,
                 chunk_index=claim.chunk_index,
                 evidence_quote=claim.evidence_quote,
+                polarity=claim.polarity,
+                qualifiers=list(claim.qualifiers),
+                evidence=list(claim.evidence),
             )
             for claim in sorted(
                 related_claims,

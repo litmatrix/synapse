@@ -557,6 +557,7 @@ class LocalCorpusService:
                 response.output,
                 chunks_by_index,
                 profile=profile,
+                document_id=document_id,
             )
             extracted_concepts.extend(batch_concepts)
             extracted_claims.extend(batch_claims)
@@ -567,12 +568,17 @@ class LocalCorpusService:
             extracted_concepts,
             extracted_claims,
         )
+        max_claims = ingestion.max_claims_per_document
+        if len(stored_claims) > max_claims:
+            warnings.append(f"claims_truncated:{len(stored_claims)}->{max_claims}")
+            stored_claims = stored_claims[:max_claims]
         marker = {
             "prompt_template_version": LOCAL_KNOWLEDGE_PROMPT_VERSION,
             "domain_profile": profile.name,
             "domain_profile_version": profile.version,
             "concept_count": len(stored_concepts),
             "claim_count": len(stored_claims),
+            "evidence_span_count": sum(len(claim.evidence) for claim in stored_claims),
             "warnings": list(warnings),
         }
         with session_scope(self._engine) as session:

@@ -24,6 +24,7 @@ from synapse.db.engine import session_scope
 from synapse.db.repositories import IngestionRepository
 from synapse.domains.base import (
     DocumentKnowledge,
+    EvidenceSpan,
     ExtractedClaim,
     ExtractedConcept,
 )
@@ -471,10 +472,148 @@ def test_extract_document_knowledge_filters_grounding_caches_and_replaces(
     pump = next(concept for concept in detail.concepts if concept.name == "Pump")
     assert pump.evidence_quotes
     assert {claim.predicate for claim in detail.claims} == {"causes", "affects"}
+    causes_claim = next(claim for claim in detail.claims if claim.predicate == "causes")
+    assert causes_claim.claim_key
+    assert causes_claim.polarity == "positive"
+    assert len(causes_claim.evidence) == 1
+    span = causes_claim.evidence[0]
+    assert span.document_id == document_id
+    assert span.chunk_index == 0
+    assert span.verified is True
+    assert span.start_char is not None and span.end_char is not None
+    assert span.quote == "Pump forces coolant flow"
+    evidence_text = detail.chunks[span.chunk_index].text
+    assert evidence_text[span.start_char : span.end_char] == span.quote
     assert any("knowledge_extraction" in item.parsed_metadata for item in service.list_jobs())
 
     with pytest.raises(LookupError, match="not found"):
         service.extract_document_knowledge(999)
+
+
+def test_extract_document_knowledge_persists_multiple_verified_spans(
+    tmp_path: Path, engine: Engine
+) -> None:
+    def knowledge_fn(content: str) -> DocumentKnowledge:
+        return DocumentKnowledge(
+            concepts=[
+                ExtractedConcept(
+                    name="Pump",
+                    concept_type="COMPONENT",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                )
+            ],
+            claims=[
+                ExtractedClaim(
+                    subject="Pump",
+                    predicate="causes",
+                    object="Coolant Flow",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                    polarity="positive",
+                    qualifiers=["steady state", "low noise"],
+                    evidence=[
+                        EvidenceSpan(chunk_index=0, quote="Pump forces coolant flow"),
+                        EvidenceSpan(
+                            chunk_index=0,
+                            quote="coolant flow\n lowers peak cell temperature",
+                        ),
+                    ],
+                )
+            ],
+        )
+
+    service, _ = _service(
+        tmp_path,
+        engine,
+        completion=_FakeCompletion(knowledge_fn=knowledge_fn),
+    )
+    processed = service.process_job(
+        service.enqueue_upload(
+            "cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow. Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    document_id = processed.document_id
+    assert document_id is not None
+
+    result = service.extract_document_knowledge(document_id)
+    assert result.claim_count == 1
+    detail = service.get_document(document_id)
+    claim = detail.claims[0]
+    assert claim.qualifiers == ["low noise", "steady state"]
+    assert len(claim.evidence) == 2
+    first, second = claim.evidence
+    assert first.verification_method == "exact"
+    assert first.quote == "Pump forces coolant flow"
+    assert second.verification_method == "normalized_whitespace"
+    assert second.quote == "Coolant flow lowers peak cell temperature"
+    chunk = detail.chunks[0]
+    assert chunk.text[first.start_char or 0 : first.end_char or 0] == first.quote
+    assert chunk.text[second.start_char or 0 : second.end_char or 0] == second.quote
+    assert second.document_start_offset is not None
+    assert second.document_end_offset is not None
+
+
+def test_extract_document_knowledge_respects_max_claims_per_document(
+    tmp_path: Path, engine: Engine
+) -> None:
+    def knowledge_fn(content: str) -> DocumentKnowledge:
+        return DocumentKnowledge(
+            concepts=[
+                ExtractedConcept(
+                    name="Pump",
+                    concept_type="COMPONENT",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                )
+            ],
+            claims=[
+                ExtractedClaim(
+                    subject="Pump",
+                    predicate="causes",
+                    object="Coolant Flow",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                ),
+                ExtractedClaim(
+                    subject="Coolant Flow",
+                    predicate="affects",
+                    object="Peak Cell Temperature",
+                    confidence=0.8,
+                    chunk_index=0,
+                    evidence_quote="Coolant flow lowers peak cell temperature",
+                ),
+            ],
+        )
+
+    service, _ = _service(
+        tmp_path,
+        engine,
+        completion=_FakeCompletion(knowledge_fn=knowledge_fn),
+        ingestion=IngestionSettings(
+            upload_dir=tmp_path / "uploads",
+            max_claims_per_document=1,
+        ),
+    )
+    processed = service.process_job(
+        service.enqueue_upload(
+            "cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow. Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    document_id = processed.document_id
+    assert document_id is not None
+
+    result = service.extract_document_knowledge(document_id)
+    assert result.claim_count == 1
+    assert "claims_truncated:2->1" in result.warnings
+    detail = service.get_document(document_id)
+    assert len(detail.claims) == 1
 
 
 def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
