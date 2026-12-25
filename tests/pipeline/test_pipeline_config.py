@@ -6,6 +6,11 @@ import pytest
 from pydantic import ValidationError
 
 from synapse.config import LLMSettings
+from synapse.core.claims import (
+    BIOMEDICAL_CLAIM_PROMPT_VERSION,
+    CLAIM_SCHEMA_VERSION,
+    ClaimExtractionConstraints,
+)
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import RetrievalMode, SeedExpansionConstraints, SeedPaper
 from synapse.core.similar_work import SimilarWorkConstraints
@@ -112,6 +117,40 @@ def test_code_versions_are_in_fingerprint_payload() -> None:
         "confidence_rubric",
         "novelty_rubric",
     }
+
+
+def test_claim_extraction_options_affect_fingerprint_and_snapshot() -> None:
+    base = RunConfig(entity_a_text="fish oil", entity_c_text="raynaud")
+    enabled = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        claims=ClaimExtractionConstraints(
+            enabled=True,
+            max_claims_per_document=5,
+            max_batches_per_document=2,
+        ),
+    )
+
+    assert base.claims == ClaimExtractionConstraints()
+    assert "claims" not in base._fingerprint_payload()
+    assert enabled.fingerprint() != base.fingerprint()
+    payload = enabled._fingerprint_payload()
+    assert payload["claims"]["constraints"]["enabled"] is True
+    assert payload["claims"]["constraints"]["max_claims_per_document"] == 5
+    assert payload["claims"]["constraints"]["max_batches_per_document"] == 2
+    assert payload["claims"]["prompt_template_version"] == BIOMEDICAL_CLAIM_PROMPT_VERSION
+    assert payload["claims"]["schema_version"] == CLAIM_SCHEMA_VERSION
+    snapshot = enabled.to_snapshot()
+    reloaded = RunConfig.model_validate(snapshot["config"])
+    assert reloaded == enabled
+    assert reloaded.fingerprint() == enabled.fingerprint()
+
+    limit_only = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        claims=ClaimExtractionConstraints(max_claims_per_document=3),
+    )
+    assert limit_only.fingerprint() != base.fingerprint()
 
 
 def test_snapshot_and_effective_llm_settings() -> None:

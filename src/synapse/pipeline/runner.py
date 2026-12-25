@@ -17,6 +17,7 @@ from sqlalchemy.engine import Engine
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings
 from synapse.core.bridges import BridgeScoringStage
+from synapse.core.claims import ClaimExtractionStage
 from synapse.core.dossier import Dossier, DossierStage, render_dossier_markdown
 from synapse.core.extraction import EntityExtractionStage
 from synapse.core.queries import QuerySpec
@@ -42,6 +43,7 @@ from synapse.pipeline.progress import (
 PIPELINE_STAGES: tuple[str, ...] = (
     "retrieval",
     "entity_extraction",
+    "claim_extraction",
     "bridge_scoring",
     "synthesis",
     "dossier",
@@ -195,6 +197,11 @@ class PipelineRunner:
         if stage == "entity_extraction":
             section = manifest.get("entity_extraction")
             return isinstance(section, dict) and section.get("status") == "completed"
+        if stage == "claim_extraction":
+            section = manifest.get("claim_extraction")
+            return section is None or (
+                isinstance(section, dict) and section.get("status") == "completed"
+            )
         if stage == "bridge_scoring":
             section = manifest.get("bridge_scoring")
             return isinstance(section, dict) and section.get("status") == "completed"
@@ -257,9 +264,16 @@ class PipelineRunner:
             return False
         for stage in PIPELINE_STAGES:
             entry = stages.get(stage)
-            if not isinstance(entry, dict) or entry.get("status") != "completed":
-                return False
-        return all(self._artifact_valid(run_id, stage) for stage in PIPELINE_STAGES)
+            if isinstance(entry, dict) and entry.get("status") == "completed":
+                continue
+            if stage == "claim_extraction" and entry is None:
+                continue
+            return False
+        return all(
+            self._artifact_valid(run_id, stage)
+            for stage in PIPELINE_STAGES
+            if stage in stages or stage != "claim_extraction"
+        )
 
     def _create_run(self, config: RunConfig, config_hash: str) -> str:
         with session_scope(self._engine) as session:
@@ -503,9 +517,12 @@ class PipelineRunner:
         stage_statuses: dict[str, str] = {}
         for stage in PIPELINE_STAGES:
             entry = stages.get(stage)
-            stage_statuses[stage] = str(
-                entry.get("status", "pending") if isinstance(entry, dict) else "pending"
-            )
+            if isinstance(entry, dict):
+                stage_statuses[stage] = str(entry.get("status", "pending"))
+            elif stage == "claim_extraction":
+                stage_statuses[stage] = "completed"
+            else:
+                stage_statuses[stage] = "pending"
         dossier_manifest = manifest.get("dossier")
         dossier_manifest = dossier_manifest if isinstance(dossier_manifest, dict) else {}
         artifacts = dossier_manifest.get("artifacts")
@@ -596,6 +613,14 @@ class PipelineRunner:
                 cancel_token=cancel_token,
                 domain_profile=domain_profile,
             ).run(run_id, constraints=config.extraction)
+        elif stage == "claim_extraction":
+            ClaimExtractionStage(
+                engine=self._engine,
+                llm=clients.llm,
+                pipeline_version=config.pipeline_version,
+                cancel_token=cancel_token,
+                domain_profile=domain_profile,
+            ).run(run_id, constraints=config.claims)
         elif stage == "bridge_scoring":
             BridgeScoringStage(
                 engine=self._engine,

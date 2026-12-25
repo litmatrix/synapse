@@ -72,6 +72,7 @@ def test_run_pipeline_completed_dossier_and_reads(
     assert outcome.detail.stages == {
         "retrieval": "completed",
         "entity_extraction": "completed",
+        "claim_extraction": "completed",
         "bridge_scoring": "completed",
         "synthesis": "completed",
         "dossier": "completed",
@@ -361,6 +362,23 @@ def test_citation_map_reads_stored_graph_without_building_clients(
         read_service.get_citation_map(outcome.run_id, year_from=2000, year_to=1990)
 
 
+def test_claim_extraction_request_options_build_config(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    service = _service(tmp_path, engine, pipeline_fakes())
+    request = RunRequest(
+        entity_a="fish oil",
+        entity_c="raynaud",
+        claim_extraction=True,
+        max_claims_per_document=7,
+        claim_max_batches_per_document=2,
+    )
+    config = service._build_config(request)
+    assert config.claims.enabled is True
+    assert config.claims.max_claims_per_document == 7
+    assert config.claims.max_batches_per_document == 2
+
+
 def test_read_paths_never_build_clients(
     tmp_path: Path, engine: Engine, pipeline_fakes: Any
 ) -> None:
@@ -602,7 +620,7 @@ def test_background_job_progress_reports_stages_events_and_usage(
         assert status is not None
         if (
             status.progress is not None
-            and status.progress.completed_stages == 3
+            and status.progress.completed_stages == 4
             and status.progress.current_stage == "synthesis"
         ):
             break
@@ -613,9 +631,9 @@ def test_background_job_progress_reports_stages_events_and_usage(
     assert progress.status == "running"
     assert progress.retrieval_mode == "entity_pair"
     assert progress.current_stage == "synthesis"
-    assert progress.completed_stages == 3
-    assert progress.total_stages == 5
-    assert progress.progress_ratio == pytest.approx(0.6)
+    assert progress.completed_stages == 4
+    assert progress.total_stages == 6
+    assert progress.progress_ratio == pytest.approx(4 / 6, rel=1e-3)
     assert progress.elapsed_seconds is not None
     assert progress.llm_budget_calls == 8
     assert progress.llm_budget_cost_usd == pytest.approx(1.0)
@@ -625,6 +643,8 @@ def test_background_job_progress_reports_stages_events_and_usage(
     assert "A 2 papers" in stage_by_name["retrieval"].summary
     assert stage_by_name["entity_extraction"].status == "completed"
     assert "papers annotated" in (stage_by_name["entity_extraction"].summary or "")
+    assert stage_by_name["claim_extraction"].status == "completed"
+    assert stage_by_name["claim_extraction"].summary == "disabled"
     assert stage_by_name["bridge_scoring"].status == "completed"
     assert "bridges stored" in (stage_by_name["bridge_scoring"].summary or "")
     assert stage_by_name["synthesis"].status == "running"
@@ -639,7 +659,7 @@ def test_background_job_progress_reports_stages_events_and_usage(
     assert final.state == "completed"
     assert final.progress is not None
     assert final.progress.status == "completed"
-    assert final.progress.completed_stages == 5
+    assert final.progress.completed_stages == 6
     assert final.progress.progress_ratio == pytest.approx(1.0)
     assert final.progress.llm_calls == 3
     assert final.progress.llm_cost_usd == pytest.approx(0.006)

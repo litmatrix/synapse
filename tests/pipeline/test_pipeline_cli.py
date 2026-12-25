@@ -223,6 +223,53 @@ def test_run_cli_budget_failure_resume_with_higher_budget(
     assert (cli_env / "reports" / run_id / "dossier.json").exists()
 
 
+def test_run_cli_claim_extraction_options(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    result = cli_runner.invoke(
+        app,
+        [
+            *_run_args(cli_env),
+            "--claim-extraction",
+            "--max-claims-per-document",
+            "5",
+            "--claim-max-batches-per-document",
+            "2",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(completion.calls) == 7
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            run = RunRepository(session).list_runs()[0]
+            claims_config = run.config_snapshot["config"]["claims"]
+            assert claims_config == {
+                "enabled": True,
+                "max_claims_per_document": 5,
+                "max_batches_per_document": 2,
+                "batch_chars": 6000,
+                "batch_chunks": 8,
+            }
+            section = run.manifest["claim_extraction"]
+            assert section["enabled"] is True
+            assert section["schema_version"] == "claims-v2"
+            assert section["constraints"]["max_claims_per_document"] == 5
+            assert section["counts"]["llm_calls"] == 4
+    finally:
+        engine.dispose()
+
+    conflict = cli_runner.invoke(
+        app,
+        [*_run_args(cli_env), "--claim-extraction", "--no-claim-extraction"],
+    )
+    assert conflict.exit_code != 0
+    assert "cannot be combined" in conflict.output
+
+
 def test_run_cli_seed_and_hybrid_modes(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     completion = _FakeCompletion()
     tracker = _Tracker()

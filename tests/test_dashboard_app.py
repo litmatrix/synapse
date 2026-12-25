@@ -637,6 +637,9 @@ def test_dashboard_citation_chase_controls_are_editable(
     assert at.number_input(key="new_similar_min_shared").value == 1
     assert at.number_input(key="new_similar_min_score").value == 0.0
     assert at.checkbox(key="new_similar_include_query_anchors").value is True
+    assert at.checkbox(key="new_claim_extraction").value is False
+    assert at.number_input(key="new_max_claims_per_document").value == 20
+    assert at.number_input(key="new_claim_max_batches_per_document").value == 4
 
 
 def test_dashboard_provenance_shows_citation_graph_and_paths(

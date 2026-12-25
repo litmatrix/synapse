@@ -13,6 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from synapse import __version__
 from synapse.config import LLMSettings
 from synapse.core.bridges import SCORING_VERSION, BridgeConstraints
+from synapse.core.claims import (
+    BIOMEDICAL_CLAIM_PROMPT_VERSION,
+    CLAIM_SCHEMA_VERSION,
+    ClaimExtractionConstraints,
+)
 from synapse.core.dossier import PROTOCOL_PROMPT_VERSION, DossierConstraints
 from synapse.core.extraction import ExtractionConstraints
 from synapse.core.queries import RetrievalConstraints
@@ -72,6 +77,7 @@ class RunConfig(_StrictModel):
     similar_work: SimilarWorkConstraints = Field(default_factory=SimilarWorkConstraints)
     retrieval: RetrievalConstraints = Field(default_factory=RetrievalConstraints)
     extraction: ExtractionConstraints = Field(default_factory=ExtractionConstraints)
+    claims: ClaimExtractionConstraints = Field(default_factory=ClaimExtractionConstraints)
     bridges: BridgeConstraints = Field(default_factory=BridgeConstraints)
     synthesis: SynthesisConstraints = Field(default_factory=SynthesisConstraints)
     dossier: DossierConstraints = Field(default_factory=DossierConstraints)
@@ -208,6 +214,12 @@ class RunConfig(_StrictModel):
             payload["domain_profile"] = {
                 "name": profile.name,
                 "version": profile.version,
+            }
+        if self.claims != ClaimExtractionConstraints():
+            payload["claims"] = {
+                "constraints": _canonicalize(self.claims.model_dump(mode="json")),
+                "prompt_template_version": BIOMEDICAL_CLAIM_PROMPT_VERSION,
+                "schema_version": CLAIM_SCHEMA_VERSION,
             }
         return payload
 
