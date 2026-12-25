@@ -224,10 +224,16 @@ local default).
   batched within configured char/chunk/batch caps and sent through the bounded
   `LLMClient` structured-output interface against the active domain profile's
   concept types and claim predicates. Every concept/claim quote is verified
-  against its exact chunk; invalid types, predicates, and ungrounded items are
-  dropped with warnings. Aggregated concepts/claims persist in
-  `document_concepts`/`document_claims` with mention counts, confidence, and
-  evidence quotes; successful extractions are cached per profile/prompt version.
+  against its exact chunk using `core/evidence.py`: exact matches are preferred,
+  with a whitespace/case/Unicode-normalized fallback that maps back to original
+  character offsets. Verified claim evidence spans (chunk/document offsets,
+  quote hash, verification method, section/page provenance) persist in
+  `claim_evidence`; claims also carry a deterministic `claim_key`, polarity,
+  qualifiers, and canonical subject/object fields. Invalid types, predicates,
+  and ungrounded items are dropped with warnings, and per-document claim counts
+  are capped by `MAX_CLAIMS_PER_DOCUMENT`. Aggregated concepts/claims persist in
+  `document_concepts`/`document_claims`; successful extractions are cached per
+  content hash/profile/prompt version.
 - **Local discovery**: builds a document-concept-claim NetworkX graph, ranks
   query-relevant concepts and cross-document bridge candidates using
   betweenness centrality, claim support, document spread, and lexical
@@ -498,8 +504,9 @@ Key tables:
 - `document_sections` and `document_chunks` (generic source document structure
   and provenance-preserving chunks, including local PDF page provenance)
 - `ingestion_jobs`, `document_references`, `document_concepts`,
-  `document_claims`, and `local_runs` (local corpus queue, parsed references,
-  grounded knowledge, and discovery runs/reports)
+  `document_claims`, `claim_evidence`, and `local_runs` (local corpus queue,
+  parsed references, grounded knowledge with verified evidence spans, and
+  discovery runs/reports)
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
 - `citation_edges` and `discovery_paths` (run-scoped citation graph edges,
   expansion/cross-corpus discovery paths, and step provenance)
@@ -540,8 +547,9 @@ Local corpus limits are configurable under `SYNAPSE_INGESTION__*`:
 `MAX_UPLOAD_BYTES` (default 50 MiB), `OCR_MIN_CHARS` (40),
 `CHUNK_CHARS`/`CHUNK_OVERLAP` (1200/200), `MAX_CHUNKS_PER_DOCUMENT` (200),
 `EXTRACTION_BATCH_CHARS`/`EXTRACTION_BATCH_CHUNKS` (6000/8),
-`MAX_BATCHES_PER_DOCUMENT` (20), `MAX_EVIDENCE_CHUNKS` (8), `MAX_BRIDGES` (10),
-`MAX_HYPOTHESES` (3), and `MAX_SYNTHESIS_CHARS` (5000).
+`MAX_BATCHES_PER_DOCUMENT` (20), `MAX_CLAIMS_PER_DOCUMENT` (200),
+`MAX_EVIDENCE_CHUNKS` (8), `MAX_BRIDGES` (10), `MAX_HYPOTHESES` (3), and
+`MAX_SYNTHESIS_CHARS` (5000).
 
 See `.env.example` for the full list.
 
@@ -613,6 +621,7 @@ src/synapse/
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── citation_chase.py # bounded recursive references/citations chaser and paths
 │   ├── citation_map.py   # deterministic citation-map graph, clusters, timeline layout
+│   ├── evidence.py       # exact/normalized evidence-span verification and claim keys
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
