@@ -53,6 +53,7 @@ class IngestionSettings(BaseModel):
     chunk_overlap: int = Field(default=200, ge=0)
     max_chunks_per_document: int = Field(default=200, ge=1)
     max_batches_per_document: int = Field(default=20, ge=1)
+    max_claims_per_document: int = Field(default=200, ge=1)
     extraction_batch_chars: int = Field(default=6000, ge=500)
     extraction_batch_chunks: int = Field(default=8, ge=1)
     max_evidence_chunks: int = Field(default=8, ge=1)

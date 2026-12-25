@@ -219,6 +219,11 @@ def test_verify_batch_knowledge_filters_invalid_types_relations_and_quotes() -> 
     assert len(claims) == 1
     assert claims[0].predicate == "improves"
     assert claims[0].subject == "Coolant Channel"
+    assert len(claims[0].evidence) == 1
+    span = claims[0].evidence[0]
+    assert span.verified is True
+    assert span.start_char is not None and span.end_char is not None
+    assert span.quote == "reduce peak cell temperature"
     assert any(warning.startswith("ungrounded_concept:Imaginary") for warning in warnings)
     assert any(warning.startswith("invalid_concept_type:Bad Type") for warning in warnings)
     assert any(warning.startswith("ungrounded_concept:Fake Quote") for warning in warnings)
