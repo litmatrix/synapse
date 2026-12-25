@@ -44,3 +44,4 @@ class CitationRecord(BaseModel):
     journal: str | None = None
     pub_year: int | None = None
     doi: str | None = None
+    cited_by_count: int | None = None

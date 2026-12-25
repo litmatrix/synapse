@@ -716,6 +716,59 @@ def test_dashboard_provenance_shows_citation_graph_and_paths(
     assert "included" in frames
 
 
+def test_dashboard_citation_map_tab_renders_timeline_and_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    run_id, _ = _seed_completed(tmp_path, monkeypatch, pipeline_fakes)
+    settings = get_settings()
+    edge = CitationEdge(
+        citing_pmid="201",
+        cited_pmid="101",
+        discovered_via="references",
+        queried_pmid="201",
+        first_hop=1,
+        first_root_pmid="201",
+        record_metadata={"pmid": "101", "cited_by_count": 12},
+    )
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            CitationRepository(session).replace_run_graph(run_id, [edge], [])
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    tab_labels = [getattr(tab, "label", str(tab)) for tab in at.tabs]
+    assert "Citation Map" in tab_labels
+    assert at.selectbox(key="citation_map_cluster_mode").value == "citation"
+    assert at.checkbox(key="citation_map_show_bridges").value is True
+    assert at.checkbox(key="citation_map_show_authors").value is False
+    assert at.number_input(key="citation_map_top_bridges").value == 10
+    assert "Publication year: 1980" in "\n".join(caption.value for caption in at.caption)
+    assert "Citation map" in "\n".join(subheader.value for subheader in at.subheader)
+    metrics = {(metric.label, metric.value) for metric in at.metric}
+    assert ("Papers", "4") in metrics
+    assert ("Citation edges", "1") in metrics
+    assert ("Bridges", "1") in metrics
+    assert len(at.get("vega_lite_chart")) == 1
+    selected = at.selectbox(key="citation_map_selected_node")
+    selected.select("paper:101").run()
+    assert not at.exception
+    detail_marks = _markdown_text(at)
+    assert "Paper 101" in detail_marks
+    assert "Citations in run: 1" in detail_marks
+    assert "Reported citations (stored metadata): 12" in detail_marks
+
+    at.checkbox(key="citation_map_show_authors").check().run()
+    assert not at.exception
+    assert at.checkbox(key="citation_map_show_authors").value is True
+    metrics = {(metric.label, metric.value) for metric in at.metric}
+    assert ("Authors", "1") in metrics
+
+
 def test_dashboard_app_imports_only_service_layer() -> None:
     tree = ast.parse(APP_PATH.read_text(encoding="utf-8"))
     allowed_roots = {"streamlit", "synapse.services"}

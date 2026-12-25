@@ -8,6 +8,10 @@ from __future__ import annotations
 import streamlit as st
 
 from synapse.services import (
+    CitationMapCluster,
+    CitationMapEdge,
+    CitationMapNode,
+    CitationMapView,
     DashboardService,
     LocalCorpusService,
     LocalDocumentSummary,
@@ -233,6 +237,425 @@ def _render_dossier(detail: RunDetail) -> None:
         st.markdown("**Protocol limitations**")
         for item in protocol.limitations:
             st.markdown(f"- {item}")
+
+
+def _citation_map_node_search_text(node: CitationMapNode) -> str:
+    return " ".join(
+        [
+            node.id,
+            node.label,
+            node.pmid or "",
+            node.title or "",
+            node.journal or "",
+            node.doi or "",
+            node.authors and " ".join(node.authors) or "",
+            node.side or "",
+            node.entity_type or "",
+            " ".join(node.bridge_ids),
+        ]
+    ).casefold()
+
+
+def _citation_map_detail(node: CitationMapNode, cluster: CitationMapCluster | None) -> str:
+    cluster_text = cluster.label if cluster is not None else "Unassigned"
+    if node.kind == "paper":
+        lines = [
+            f"**Paper {node.pmid or node.label}** — {node.title or node.label}",
+            f"- Year: {node.year if node.year is not None else 'unknown'} · "
+            f"Side: {node.side or 'unknown'} · Cluster: {cluster_text}",
+            f"- Authors: {', '.join(node.authors) or 'none recorded'}",
+            f"- Journal: {node.journal or 'n/a'} · DOI: {node.doi or 'n/a'}",
+            f"- Citations in run: {node.citation_count} · References in run: "
+            f"{node.reference_count}",
+        ]
+        if node.cited_by_count is not None:
+            lines.append(f"- Reported citations (stored metadata): {node.cited_by_count}")
+        if node.bridge_ids:
+            lines.append(f"- Supporting bridges: {', '.join(node.bridge_ids)}")
+        return "\n".join(lines)
+    if node.kind == "bridge":
+        return "\n".join(
+            [
+                f"**Bridge {node.label}** (`{node.entity_id or node.label}`)",
+                f"- Type: {node.entity_type or 'unknown'} · Rank: {node.rank or 'n/a'} · "
+                f"Score: {node.score if node.score is not None else 'n/a'}",
+                f"- Papers: A {node.paper_count_a or 0} · C {node.paper_count_c or 0} · "
+                f"Novelty flag: {node.novelty_flag}",
+                f"- Cluster: {cluster_text} · Linked papers: {len(node.paper_ids)}",
+            ]
+        )
+    return "\n".join(
+        [
+            f"**Author {node.label}**",
+            f"- Papers: {node.paper_count or len(node.paper_ids)} · Cluster: {cluster_text}",
+            f"- Linked PMIDs: {', '.join(node.paper_ids) or '-'}",
+        ]
+    )
+
+
+def _build_citation_map_spec(
+    view: CitationMapView,
+    nodes: list[CitationMapNode],
+    edges: list[CitationMapEdge],
+) -> dict[str, object]:
+    cluster_labels = {cluster.id: cluster.label for cluster in view.clusters}
+    node_rows: list[dict[str, object]] = []
+    node_by_id: dict[str, dict[str, object]] = {}
+    for node in nodes:
+        if node.kind == "paper":
+            node_size = 1.0 + min(4.0, 0.6 * (node.citation_count + 0.35 * node.reference_count))
+            kind_label = "Paper"
+            citation_summary = f"{node.citation_count} citations in run"
+            if node.cited_by_count is not None:
+                citation_summary += f" · {node.cited_by_count} reported"
+            authors = ", ".join(node.authors[:4])
+            if len(node.authors) > 4:
+                authors += " et al."
+            detail = " · ".join(part for part in (node.journal, node.doi, node.side) if part)
+            short_label = node.pmid or ""
+            show_label = node.citation_count + node.reference_count > 0
+        elif node.kind == "bridge":
+            node_size = 2.6
+            kind_label = "Bridge"
+            citation_summary = f"A {node.paper_count_a or 0} / C {node.paper_count_c or 0} papers"
+            authors = node.entity_type or ""
+            detail = f"rank {node.rank} · score {node.score}"
+            short_label = node.label
+            show_label = True
+        else:
+            node_size = 1.0 + min(1.5, 0.2 * (node.paper_count or len(node.paper_ids)))
+            kind_label = "Author"
+            citation_summary = f"{node.paper_count or len(node.paper_ids)} papers"
+            authors = ""
+            detail = "author"
+            short_label = ""
+            show_label = False
+        row: dict[str, object] = {
+            "id": node.id,
+            "kind": node.kind,
+            "kind_label": kind_label,
+            "label": node.label,
+            "pmid": node.pmid or "",
+            "title": node.title or node.label,
+            "authors_summary": authors or "-",
+            "citation_summary": citation_summary,
+            "detail": detail,
+            "year_label": str(node.year) if node.year is not None else "Unknown year",
+            "side": node.side or "-",
+            "cluster_id": node.cluster_id or "",
+            "cluster_label": cluster_labels.get(node.cluster_id or "", "Unassigned"),
+            "x": node.x,
+            "y": node.y,
+            "node_size": node_size,
+            "short_label": short_label,
+            "show_label": show_label,
+        }
+        node_rows.append(row)
+        node_by_id[node.id] = row
+
+    edge_rows: list[dict[str, object]] = []
+    for edge in edges:
+        source = node_by_id.get(edge.source)
+        target = node_by_id.get(edge.target)
+        if source is None or target is None:
+            continue
+        edge_rows.append(
+            {
+                "x": source["x"],
+                "y": source["y"],
+                "x2": target["x"],
+                "y2": target["y"],
+                "edge_kind": edge.kind,
+                "source_label": source["label"],
+                "target_label": target["label"],
+                "direction": "citing → cited" if edge.directed else "undirected",
+                "discovered_via": edge.discovered_via or "-",
+            }
+        )
+
+    x_encoding: dict[str, object] = {
+        "field": "x",
+        "type": "quantitative",
+        "title": "Publication year",
+        "scale": {"zero": False},
+        "axis": {"format": ".0f", "tickMinStep": 1},
+    }
+    y_encoding: dict[str, object] = {
+        "field": "y",
+        "type": "quantitative",
+        "axis": None,
+        "scale": {"zero": False},
+    }
+    spec: dict[str, object] = {
+        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+        "layer": [
+            {
+                "data": {"values": edge_rows},
+                "mark": {"type": "rule", "opacity": 0.35, "strokeWidth": 1.4},
+                "encoding": {
+                    "x": x_encoding,
+                    "y": y_encoding,
+                    "x2": {"field": "x2"},
+                    "y2": {"field": "y2"},
+                    "color": {
+                        "field": "edge_kind",
+                        "type": "nominal",
+                        "title": "Edge",
+                        "scale": {
+                            "domain": ["citation", "authorship", "bridge"],
+                            "range": ["#4c78a8", "#9c755f", "#f58518"],
+                        },
+                    },
+                    "strokeDash": {
+                        "field": "edge_kind",
+                        "type": "nominal",
+                        "scale": {
+                            "domain": ["citation", "authorship", "bridge"],
+                            "range": [[1, 0], [4, 3], [2, 2]],
+                        },
+                        "legend": None,
+                    },
+                    "tooltip": [
+                        {"field": "edge_kind", "type": "nominal", "title": "Edge"},
+                        {"field": "source_label", "type": "nominal", "title": "From"},
+                        {"field": "target_label", "type": "nominal", "title": "To"},
+                        {"field": "direction", "type": "nominal", "title": "Direction"},
+                        {"field": "discovered_via", "type": "nominal", "title": "Discovered via"},
+                    ],
+                },
+            },
+            {
+                "data": {"values": node_rows},
+                "mark": {
+                    "type": "point",
+                    "filled": True,
+                    "stroke": "#ffffff",
+                    "strokeWidth": 0.8,
+                },
+                "encoding": {
+                    "x": x_encoding,
+                    "y": y_encoding,
+                    "color": {
+                        "field": "cluster_label",
+                        "type": "nominal",
+                        "title": "Cluster",
+                        "scale": {"scheme": "tableau10"},
+                    },
+                    "shape": {
+                        "field": "kind",
+                        "type": "nominal",
+                        "title": "Node type",
+                        "scale": {
+                            "domain": ["paper", "bridge", "author"],
+                            "range": ["circle", "diamond", "triangle-up"],
+                        },
+                    },
+                    "size": {
+                        "field": "node_size",
+                        "type": "quantitative",
+                        "title": "Citation count",
+                        "scale": {"range": [80, 500]},
+                        "legend": None,
+                    },
+                    "tooltip": [
+                        {"field": "kind_label", "type": "nominal", "title": "Type"},
+                        {"field": "label", "type": "nominal", "title": "Name"},
+                        {"field": "pmid", "type": "nominal", "title": "PMID"},
+                        {"field": "year_label", "type": "nominal", "title": "Year"},
+                        {"field": "side", "type": "nominal", "title": "Side"},
+                        {"field": "cluster_label", "type": "nominal", "title": "Cluster"},
+                        {"field": "citation_summary", "type": "nominal", "title": "Citations"},
+                        {"field": "authors_summary", "type": "nominal", "title": "Authors"},
+                        {"field": "detail", "type": "nominal", "title": "Detail"},
+                    ],
+                },
+            },
+            {
+                "data": {"values": node_rows},
+                "transform": [{"filter": {"field": "show_label", "equal": True}}],
+                "mark": {"type": "text", "dy": -11, "fontSize": 9},
+                "encoding": {
+                    "x": x_encoding,
+                    "y": y_encoding,
+                    "text": {"field": "short_label", "type": "nominal"},
+                },
+            },
+        ],
+        "resolve": {"scale": {"x": "shared", "y": "shared"}},
+    }
+    return spec
+
+
+def _render_citation_map(detail: RunDetail, service: DashboardService) -> None:
+    summary = detail.summary
+    st.subheader("Citation map")
+    st.caption(
+        "Timeline view over stored citation edges, paper authors, and ranked bridge entities. "
+        "Node size reflects citations within this run; hover for reported citation counts when stored."
+    )
+    controls = st.columns(4)
+    with controls[0]:
+        cluster_mode = st.selectbox(
+            "Cluster mode",
+            options=["citation", "bridge", "author"],
+            format_func=lambda value: {
+                "citation": "Citation communities",
+                "bridge": "Bridge groups",
+                "author": "Author communities",
+            }.get(str(value), str(value)),
+            key="citation_map_cluster_mode",
+        )
+    with controls[1]:
+        include_bridges = st.checkbox(
+            "Show bridge nodes",
+            value=True,
+            key="citation_map_show_bridges",
+        )
+    with controls[2]:
+        top_bridges = st.number_input(
+            "Top bridges",
+            min_value=1,
+            max_value=50,
+            value=10,
+            step=1,
+            key="citation_map_top_bridges",
+            disabled=not include_bridges,
+        )
+    with controls[3]:
+        include_authors = st.checkbox(
+            "Show author nodes",
+            value=False,
+            key="citation_map_show_authors",
+        )
+
+    base_view = service.get_citation_map(
+        summary.run_id,
+        cluster_mode=cluster_mode,
+        include_authors=bool(include_authors),
+        include_bridges=bool(include_bridges),
+        top_bridges=int(top_bridges),
+    )
+    year_from: int | None = None
+    year_to: int | None = None
+    if len(base_view.available_years) > 1:
+        min_year = base_view.available_years[0]
+        max_year = base_view.available_years[-1]
+        selected_years = st.slider(
+            "Publication year range",
+            min_value=min_year,
+            max_value=max_year,
+            value=(min_year, max_year),
+            key="citation_map_year_range",
+        )
+        if selected_years != (min_year, max_year):
+            year_from, year_to = int(selected_years[0]), int(selected_years[1])
+    elif base_view.available_years:
+        st.caption(f"Publication year: {base_view.available_years[0]}")
+
+    if year_from is not None and year_to is not None:
+        view = service.get_citation_map(
+            summary.run_id,
+            cluster_mode=cluster_mode,
+            include_authors=bool(include_authors),
+            include_bridges=bool(include_bridges),
+            year_from=year_from,
+            year_to=year_to,
+            top_bridges=int(top_bridges),
+        )
+    else:
+        view = base_view
+
+    metric_cols = st.columns(5)
+    metric_cols[0].metric("Papers", view.paper_count)
+    metric_cols[1].metric("Citation edges", view.citation_edge_count)
+    metric_cols[2].metric("Clusters", len(view.clusters))
+    metric_cols[3].metric("Authors", view.author_count)
+    metric_cols[4].metric("Bridges", view.bridge_count)
+
+    if "no_citation_edges_in_run" in view.warnings:
+        st.info(
+            "No citation edges are stored for this run yet. Citation chasing and Similar Work "
+            "populate the citation graph; author and bridge nodes are still shown when available."
+        )
+    for warning in view.warnings:
+        if warning == "no_citation_edges_in_run":
+            continue
+        st.caption(f"Note: {warning}")
+    if view.truncated:
+        st.caption("Some graph nodes or edges were capped for readability.")
+
+    filter_cols = st.columns(2)
+    with filter_cols[0]:
+        search = st.text_input(
+            "Search nodes",
+            placeholder="PMID, title, author, journal, bridge…",
+            key="citation_map_search",
+        )
+    with filter_cols[1]:
+        selected_clusters = st.multiselect(
+            "Filter clusters",
+            options=[cluster.id for cluster in view.clusters],
+            format_func=lambda cluster_id: next(
+                (cluster.label for cluster in view.clusters if cluster.id == cluster_id),
+                cluster_id,
+            ),
+            key="citation_map_cluster_filter",
+        )
+
+    search_text = str(search or "").strip().casefold()
+    selected_cluster_set = set(selected_clusters or [])
+    filtered_nodes = [
+        node
+        for node in view.nodes
+        if (not selected_cluster_set or node.cluster_id in selected_cluster_set)
+        and (not search_text or search_text in _citation_map_node_search_text(node))
+    ]
+    filtered_node_ids = {node.id for node in filtered_nodes}
+    filtered_edges = [
+        edge
+        for edge in view.edges
+        if edge.source in filtered_node_ids and edge.target in filtered_node_ids
+    ]
+
+    if not filtered_nodes:
+        st.info("No citation-map nodes match the current filters.")
+        return
+
+    chart_spec = _build_citation_map_spec(view, filtered_nodes, filtered_edges)
+    st.vega_lite_chart(
+        {},
+        chart_spec,
+        width="stretch",
+        height=560,
+        key="citation_map_chart",
+    )
+
+    cluster_by_id = {cluster.id: cluster for cluster in view.clusters}
+    selected_node_id = st.selectbox(
+        "Inspect node",
+        options=[""] + [node.id for node in filtered_nodes],
+        format_func=lambda node_id: next(
+            (
+                f"{node.kind}: {node.label} ({node.id})"
+                for node in filtered_nodes
+                if node.id == node_id
+            ),
+            node_id,
+        ),
+        key="citation_map_selected_node",
+    )
+    if selected_node_id:
+        selected_node = next(
+            (node for node in filtered_nodes if node.id == selected_node_id),
+            None,
+        )
+        if selected_node is not None:
+            st.markdown(
+                _citation_map_detail(
+                    selected_node,
+                    cluster_by_id.get(selected_node.cluster_id or ""),
+                )
+            )
 
 
 def _render_bridges(detail: RunDetail) -> None:
@@ -1443,8 +1866,8 @@ if selected_run_id is not None:
     except LookupError as exc:
         st.error(str(exc))
 
-run_tab, dossier_tab, bridges_tab, provenance_tab, corpus_tab = st.tabs(
-    ["Run New", "Dossier", "Bridges", "Provenance", "Corpus"]
+run_tab, dossier_tab, citation_map_tab, bridges_tab, provenance_tab, corpus_tab = st.tabs(
+    ["Run New", "Dossier", "Citation Map", "Bridges", "Provenance", "Corpus"]
 )
 
 with run_tab:
@@ -1462,6 +1885,12 @@ with dossier_tab:
             _render_dossier(detail)
         else:
             st.info(detail.dossier_error or "This run does not have a dossier yet.")
+
+with citation_map_tab:
+    if detail is None:
+        st.info("No run selected.")
+    else:
+        _render_citation_map(detail, service)
 
 with bridges_tab:
     if detail is None or detail.dossier is None:

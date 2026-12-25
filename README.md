@@ -178,11 +178,19 @@ server with Ctrl+C in the shell.
   safe pipeline boundary, marks the run `cancelled`, and preserves completed
   stages so running the same query again resumes from the first incomplete
   stage.
-- **Dossier**, **Bridges**, and **Provenance** tabs show the hypothesis, scores,
-  causal chain, experimental protocol, bridge network, citations, verification
-  reports, models/prompt/rubric versions, seed resolution/expansion provenance,
-  persisted citation-graph edge/path summaries and bounded discovery-path rows,
-  Similar Work candidate evidence, and JSON/Markdown dossier downloads.
+- **Dossier**, **Citation Map**, **Bridges**, and **Provenance** tabs show the
+  hypothesis, scores, causal chain, experimental protocol, bridge network,
+  citations, verification reports, models/prompt/rubric versions, seed
+  resolution/expansion provenance, persisted citation-graph edge/path summaries
+  and bounded discovery-path rows, Similar Work candidate evidence, and
+  JSON/Markdown dossier downloads. The **Citation Map** tab renders an
+  interactive timeline of stored citation edges, authors, and ranked bridges:
+  publication year is the x-axis, node size reflects in-run citation counts,
+  colors represent deterministic citation/bridge/author clusters, and optional
+  author/bridge overlays expose stored metadata. Citation counts keep in-run
+  edge counts separate from reported Europe PMC `citedByCount` values captured
+  in citation record metadata, and the map warns clearly when a run has no
+  stored citation edges yet.
 - The **Corpus** tab uploads PDF/DOCX/Markdown/text files, processes the
   ingestion queue, lists documents with section/chunk/reference/concept/claim
   counts, inspects chunks/references/concepts/claims, runs engineering local
@@ -604,6 +612,7 @@ src/synapse/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── citation_chase.py # bounded recursive references/citations chaser and paths
+│   ├── citation_map.py   # deterministic citation-map graph, clusters, timeline layout
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references

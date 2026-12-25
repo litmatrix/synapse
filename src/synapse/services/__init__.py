@@ -1,5 +1,11 @@
 """Application service layer consumed by user interfaces."""
 
+from synapse.core.citation_map import (
+    CitationMapCluster,
+    CitationMapEdge,
+    CitationMapNode,
+    CitationMapView,
+)
 from synapse.services.dashboard import (
     CitationPathView,
     DashboardService,
@@ -28,6 +34,10 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "CitationMapCluster",
+    "CitationMapEdge",
+    "CitationMapNode",
+    "CitationMapView",
     "CitationPathView",
     "DashboardService",
     "IngestionJobSummary",
