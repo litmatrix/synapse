@@ -49,6 +49,7 @@ def test_citations_parses_fixture(fixtures_dir: Path, cache_repo: Any) -> None:
     assert first.author_string == "Lv Y, Yuan Y, Zhong X, Yu Q, Lu X, Qu B, Zhao H."
     assert first.journal == "Sci Rep"
     assert first.pub_year == 2024
+    assert first.cited_by_count == 1
 
 
 def test_references_parses_fixture(fixtures_dir: Path) -> None:

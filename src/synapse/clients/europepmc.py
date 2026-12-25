@@ -56,6 +56,7 @@ def _parse_record(item: dict[str, Any]) -> CitationRecord | None:
         journal=journal,
         pub_year=_optional_int(item.get("pubYear")),
         doi=_optional_str(item.get("doi")),
+        cited_by_count=_optional_int(item.get("citedByCount")),
     )
 
 
