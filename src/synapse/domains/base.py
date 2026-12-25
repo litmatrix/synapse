@@ -8,7 +8,7 @@ hard-coding biomedical assumptions.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -191,6 +191,44 @@ class ExtractedConcept(_StrictModel):
     evidence_quote: str = Field(min_length=1)
 
 
+ClaimPolarity = Literal["positive", "negative", "neutral", "mixed"]
+
+
+class EvidenceSpan(_StrictModel):
+    """Verified source span supporting an extracted concept or claim."""
+
+    document_id: int | None = Field(default=None, ge=1)
+    chunk_index: int = Field(ge=0)
+    section_index: int | None = Field(default=None, ge=0)
+    page: int | None = Field(default=None, ge=1)
+    quote: str = Field(min_length=1)
+    quote_hash: str = Field(default="", max_length=64)
+    start_char: int | None = Field(default=None, ge=0)
+    end_char: int | None = Field(default=None, ge=0)
+    document_start_offset: int | None = Field(default=None, ge=0)
+    document_end_offset: int | None = Field(default=None, ge=0)
+    verification_method: str = "exact"
+    verified: bool = False
+
+    @model_validator(mode="after")
+    def _validate_offsets(self) -> EvidenceSpan:
+        if (
+            self.start_char is not None
+            and self.end_char is not None
+            and self.end_char <= self.start_char
+        ):
+            raise ValueError("evidence span end_char must be greater than start_char")
+        if (
+            self.document_start_offset is not None
+            and self.document_end_offset is not None
+            and self.document_end_offset <= self.document_start_offset
+        ):
+            raise ValueError(
+                "evidence span document_end_offset must be greater than document_start_offset"
+            )
+        return self
+
+
 class ExtractedClaim(_StrictModel):
     """One grounded subject-predicate-object claim extracted from a chunk."""
 
@@ -200,6 +238,9 @@ class ExtractedClaim(_StrictModel):
     confidence: float = Field(ge=0.0, le=1.0)
     chunk_index: int = Field(ge=0)
     evidence_quote: str = Field(min_length=1)
+    polarity: ClaimPolarity = "positive"
+    qualifiers: list[str] = Field(default_factory=list)
+    evidence: list[EvidenceSpan] = Field(default_factory=list)
 
 
 class DocumentKnowledge(_StrictModel):
@@ -233,6 +274,12 @@ class StoredClaim(_StrictModel):
     confidence: float = Field(ge=0.0, le=1.0)
     chunk_index: int = Field(ge=0)
     evidence_quote: str = Field(min_length=1)
+    claim_key: str = ""
+    polarity: ClaimPolarity = "positive"
+    qualifiers: list[str] = Field(default_factory=list)
+    subject_canonical: str | None = None
+    object_canonical: str | None = None
+    evidence: list[EvidenceSpan] = Field(default_factory=list)
 
 
 class DomainProfile(_StrictModel):
