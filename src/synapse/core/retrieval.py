@@ -43,6 +43,16 @@ from synapse.core.seeds import (
     SeedExpansionConstraints,
     SeedPaper,
 )
+from synapse.core.similar_work import (
+    SIMILAR_WORK_VERSION,
+    EmbeddingFn,
+    FusedSimilarWorkCandidate,
+    SimilarWorkCandidate,
+    SimilarWorkConstraints,
+    SimilarWorkFinder,
+    SimilarWorkResult,
+    fuse_similar_candidates,
+)
 from synapse.db.base import PaperSource, RunPaperSide, RunStatus, utcnow
 from synapse.db.engine import session_scope
 from synapse.db.models import RunPaper
@@ -51,6 +61,7 @@ from synapse.db.repositories import (
     DocumentRepository,
     PaperRepository,
     RunRepository,
+    SimilarWorkRepository,
 )
 
 SEARCH_PAGE_SIZE = 500
@@ -109,12 +120,14 @@ class RetrievalStage:
         europepmc: EuropePMCClient | None = None,
         pipeline_version: str = "0.1.0",
         cancel_token: CancellationToken | None = None,
+        embed_fn: EmbeddingFn | None = None,
     ) -> None:
         self._engine = engine
         self._pubmed = pubmed
         self._europepmc = europepmc
         self._pipeline_version = pipeline_version
         self._cancel_token = cancel_token
+        self._embed_fn = embed_fn
 
     def _check_cancelled(self) -> None:
         if self._cancel_token is not None:
@@ -294,6 +307,7 @@ class RetrievalStage:
         seed_papers_a: tuple[SeedPaper, ...] = (),
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
+        similar_work: SimilarWorkConstraints | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "pipeline_version": self._pipeline_version,
@@ -308,21 +322,33 @@ class RetrievalStage:
             "direct_pmids": direct_pmids,
             "direct_cooccurrence_count": direct_count,
         }
-        if retrieval_mode is not RetrievalMode.ENTITY_PAIR or (
-            seed_expansion is not None and seed_expansion.chase_entity_roots
+        similar_constraints = similar_work or SimilarWorkConstraints()
+        similar_entity_opt_in = (
+            retrieval_mode is RetrievalMode.ENTITY_PAIR and similar_constraints.enabled is True
+        )
+        if (
+            retrieval_mode is not RetrievalMode.ENTITY_PAIR
+            or (seed_expansion is not None and seed_expansion.chase_entity_roots)
+            or similar_entity_opt_in
         ):
             expansion = seed_expansion or SeedExpansionConstraints()
+            if retrieval_mode is not RetrievalMode.ENTITY_PAIR:
+                extension_version = "seed-hybrid-v3"
+            else:
+                version_parts: list[str] = []
+                if expansion.chase_entity_roots:
+                    version_parts.append("entity-citation-chase-v1")
+                if similar_entity_opt_in:
+                    version_parts.append("entity-similar-work-v1")
+                extension_version = "+".join(version_parts) or "entity-retrieval-v1"
             payload.update(
                 {
                     "retrieval_mode": retrieval_mode.value,
                     "seed_papers_a": [seed.canonical for seed in seed_papers_a],
                     "seed_papers_c": [seed.canonical for seed in seed_papers_c],
                     "seed_expansion": expansion.model_dump(mode="json"),
-                    "retrieval_extension_version": (
-                        "seed-hybrid-v2"
-                        if retrieval_mode is not RetrievalMode.ENTITY_PAIR
-                        else "entity-citation-chase-v1"
-                    ),
+                    "similar_work": similar_constraints.model_dump(mode="json"),
+                    "retrieval_extension_version": extension_version,
                 }
             )
         return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
@@ -344,6 +370,37 @@ class RetrievalStage:
         mindate, maxdate = date_bounds(constraints)
         return query_a_str, query_c_str, direct_query, mindate, maxdate
 
+    def _select_similar_anchors(
+        self,
+        *,
+        seeds: list[str],
+        query_pmids: list[str],
+        expansion_ranked: list[str],
+        constraints: SimilarWorkConstraints,
+    ) -> list[str]:
+        ordered: list[str] = []
+        seen: set[str] = set()
+        for pmid in seeds:
+            cleaned = str(pmid).strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                ordered.append(cleaned)
+        if constraints.include_query_hits_as_anchors:
+            for pmid in sorted(set(query_pmids)):
+                cleaned = str(pmid).strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    ordered.append(cleaned)
+        if not ordered:
+            for pmid in expansion_ranked:
+                cleaned = str(pmid).strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    ordered.append(cleaned)
+                if len(ordered) >= constraints.max_anchors_per_side:
+                    break
+        return ordered[: constraints.max_anchors_per_side]
+
     def run(
         self,
         entity_a: str,
@@ -357,6 +414,7 @@ class RetrievalStage:
         seed_papers_a: tuple[SeedPaper, ...] = (),
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
+        similar_work: SimilarWorkConstraints | None = None,
     ) -> RetrievalResult:
         resolved_constraints = constraints or RetrievalConstraints()
         entity_a_text = entity_a.strip()
@@ -390,6 +448,7 @@ class RetrievalStage:
                 seed_papers_a=seed_papers_a,
                 seed_papers_c=seed_papers_c,
                 seed_expansion=seed_expansion,
+                similar_work=similar_work,
             )
         except PipelineCancelledError:
             raise
@@ -410,6 +469,7 @@ class RetrievalStage:
         seed_papers_a: tuple[SeedPaper, ...] = (),
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
+        similar_work: SimilarWorkConstraints | None = None,
     ) -> RetrievalResult:
         """Run Stage 1 inside an orchestrator-owned run without changing status."""
         resolved_constraints = constraints or RetrievalConstraints()
@@ -442,6 +502,7 @@ class RetrievalStage:
             seed_papers_a=seed_papers_a,
             seed_papers_c=seed_papers_c,
             seed_expansion=seed_expansion,
+            similar_work=similar_work,
         )
 
     def _execute(
@@ -461,10 +522,12 @@ class RetrievalStage:
         seed_papers_a: tuple[SeedPaper, ...] = (),
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
+        similar_work: SimilarWorkConstraints | None = None,
     ) -> RetrievalResult:
         self._check_cancelled()
         mode = retrieval_mode
         expansion_constraints = seed_expansion or SeedExpansionConstraints()
+        similar_constraints = similar_work or SimilarWorkConstraints()
         query_manifest_a = query_a if mode is not RetrievalMode.SEED_PAPERS else None
         query_manifest_c = query_c if mode is not RetrievalMode.SEED_PAPERS else None
         direct_manifest_query = direct_query if mode is not RetrievalMode.SEED_PAPERS else None
@@ -660,10 +723,311 @@ class RetrievalStage:
             raw_count_a = len(raw_a_set)
             raw_count_c = len(raw_c_set)
 
+        if mode is RetrievalMode.ENTITY_PAIR:
+            existing_side_a = set(query_raw_a) | set(candidate_a) | set(expansion_ranked_a)
+            existing_side_c = set(query_raw_c) | set(candidate_c) | set(expansion_ranked_c)
+            query_anchor_candidates_a = list(candidate_a)
+            query_anchor_candidates_c = list(candidate_c)
+            query_side_pool_a = list(candidate_a)
+            query_side_pool_c = list(candidate_c)
+            seed_anchor_pmids_a: list[str] = []
+            seed_anchor_pmids_c: list[str] = []
+        else:
+            existing_side_a = (
+                set(query_raw_a) | set(resolved_seed_pmids_a) | set(expansion_ranked_a)
+            )
+            existing_side_c = (
+                set(query_raw_c) | set(resolved_seed_pmids_c) | set(expansion_ranked_c)
+            )
+            query_anchor_candidates_a = list(query_raw_a)
+            query_anchor_candidates_c = list(query_raw_c)
+            query_side_pool_a = list(query_candidate_a)
+            query_side_pool_c = list(query_candidate_c)
+            seed_anchor_pmids_a = list(resolved_seed_pmids_a)
+            seed_anchor_pmids_c = list(resolved_seed_pmids_c)
+
+        similar_enabled = similar_constraints.enabled_for_mode(mode.value)
+        similar_result_a = SimilarWorkResult(side="A")
+        similar_result_c = SimilarWorkResult(side="C")
+        similar_rows_a: list[SimilarWorkCandidate] = []
+        similar_rows_c: list[SimilarWorkCandidate] = []
+        similar_fused_a: list[FusedSimilarWorkCandidate] = []
+        similar_fused_c: list[FusedSimilarWorkCandidate] = []
+        similar_selected_a: list[FusedSimilarWorkCandidate] = []
+        similar_selected_c: list[FusedSimilarWorkCandidate] = []
+        similar_status_a: dict[str, tuple[str, str | None]] = {}
+        similar_status_c: dict[str, tuple[str, str | None]] = {}
+        similar_anchors_a: list[str] = []
+        similar_anchors_c: list[str] = []
+        similar_reasons_a: set[str] = set()
+        similar_reasons_c: set[str] = set()
+        similar_errors_a: list[str] = []
+        similar_errors_c: list[str] = []
+        similar_warnings: list[str] = []
+        similar_fetch_a: list[str] = []
+        similar_fetch_c: list[str] = []
+        similar_embedding_unavailable = False
+
+        if similar_enabled:
+            similar_anchors_a = self._select_similar_anchors(
+                seeds=seed_anchor_pmids_a,
+                query_pmids=query_anchor_candidates_a,
+                expansion_ranked=expansion_ranked_a,
+                constraints=similar_constraints,
+            )
+            similar_anchors_c = self._select_similar_anchors(
+                seeds=seed_anchor_pmids_c,
+                query_pmids=query_anchor_candidates_c,
+                expansion_ranked=expansion_ranked_c,
+                constraints=similar_constraints,
+            )
+            citation_methods = similar_constraints.methods & {
+                "bibliographic_coupling",
+                "co_citation",
+            }
+            if self._europepmc is None and citation_methods:
+                similar_warnings.append("similar_work_unavailable")
+            if "embedding" in similar_constraints.methods and self._embed_fn is None:
+                similar_embedding_unavailable = True
+                similar_warnings.append("similar_work_embedding_unavailable")
+            finder = SimilarWorkFinder(
+                self._europepmc,
+                cancel_token=self._cancel_token,
+                embed_fn=self._embed_fn,
+            )
+
+            def _similar_year_allowed(year: int | None) -> bool:
+                return year is None or _within_year_bounds(year, constraints)
+
+            similar_result_a = finder.find_citation(
+                similar_anchors_a,
+                constraints=similar_constraints,
+                side="A",
+                year_allowed=_similar_year_allowed,
+            )
+            similar_result_c = finder.find_citation(
+                similar_anchors_c,
+                constraints=similar_constraints,
+                side="C",
+                year_allowed=_similar_year_allowed,
+            )
+            similar_fused_a = fuse_similar_candidates(
+                similar_result_a.candidates,
+                constraints=similar_constraints,
+            )
+            similar_fused_c = fuse_similar_candidates(
+                similar_result_c.candidates,
+                constraints=similar_constraints,
+            )
+            similar_reasons_a.update(similar_result_a.truncation_reasons)
+            similar_reasons_c.update(similar_result_c.truncation_reasons)
+            similar_errors_a.extend(similar_result_a.errors)
+            similar_errors_c.extend(similar_result_c.errors)
+
+            def _eligible_candidate_pmids(
+                fused: list[FusedSimilarWorkCandidate],
+                own: set[str],
+                opposite: set[str],
+            ) -> set[str]:
+                return {
+                    candidate.candidate_pmid
+                    for candidate in fused
+                    if candidate.candidate_pmid not in own
+                    and candidate.candidate_pmid not in opposite
+                }
+
+            cross_side_candidates = _eligible_candidate_pmids(
+                similar_fused_a, existing_side_a, existing_side_c
+            ) & _eligible_candidate_pmids(similar_fused_c, existing_side_c, existing_side_a)
+
+            def _classify_fused(
+                fused: list[FusedSimilarWorkCandidate],
+                own: set[str],
+                opposite: set[str],
+            ) -> dict[str, tuple[str, str | None]]:
+                statuses: dict[str, tuple[str, str | None]] = {}
+                for candidate in fused:
+                    pmid = candidate.candidate_pmid
+                    if pmid in cross_side_candidates:
+                        statuses[pmid] = ("excluded_side", "discovered_by_both_sides")
+                    elif pmid in opposite:
+                        statuses[pmid] = ("excluded_opposite_side", "present_on_opposite_side")
+                    elif pmid in own:
+                        statuses[pmid] = ("excluded_existing", "already_on_side")
+                    else:
+                        statuses[pmid] = ("selected", None)
+                return statuses
+
+            similar_status_a = _classify_fused(similar_fused_a, existing_side_a, existing_side_c)
+            similar_status_c = _classify_fused(similar_fused_c, existing_side_c, existing_side_a)
+            selected_a = [
+                candidate
+                for candidate in similar_fused_a
+                if similar_status_a[candidate.candidate_pmid][0] == "selected"
+            ]
+            selected_c = [
+                candidate
+                for candidate in similar_fused_c
+                if similar_status_c[candidate.candidate_pmid][0] == "selected"
+            ]
+            if len(selected_a) > similar_constraints.max_candidates_per_side:
+                similar_reasons_a.add("max_candidates_per_side")
+                for candidate in selected_a[similar_constraints.max_candidates_per_side :]:
+                    similar_status_a[candidate.candidate_pmid] = (
+                        "excluded_limit",
+                        "max_candidates_per_side",
+                    )
+                selected_a = selected_a[: similar_constraints.max_candidates_per_side]
+            if len(selected_c) > similar_constraints.max_candidates_per_side:
+                similar_reasons_c.add("max_candidates_per_side")
+                for candidate in selected_c[similar_constraints.max_candidates_per_side :]:
+                    similar_status_c[candidate.candidate_pmid] = (
+                        "excluded_limit",
+                        "max_candidates_per_side",
+                    )
+                selected_c = selected_c[: similar_constraints.max_candidates_per_side]
+
+            if len(selected_a) + len(selected_c) > similar_constraints.max_candidates_total:
+                combined_selected = [("A", candidate) for candidate in selected_a] + [
+                    ("C", candidate) for candidate in selected_c
+                ]
+                combined_selected.sort(
+                    key=lambda item: (
+                        -item[1].score,
+                        item[0],
+                        item[1].candidate_pmid,
+                    )
+                )
+                keep = combined_selected[: similar_constraints.max_candidates_total]
+                keep_keys = {(side, candidate.candidate_pmid) for side, candidate in keep}
+                for side, candidate in combined_selected[
+                    similar_constraints.max_candidates_total :
+                ]:
+                    if side == "A":
+                        similar_status_a[candidate.candidate_pmid] = (
+                            "excluded_limit",
+                            "max_candidates_total",
+                        )
+                        similar_reasons_a.add("max_candidates_total")
+                    else:
+                        similar_status_c[candidate.candidate_pmid] = (
+                            "excluded_limit",
+                            "max_candidates_total",
+                        )
+                        similar_reasons_c.add("max_candidates_total")
+                selected_a = [
+                    candidate
+                    for candidate in selected_a
+                    if ("A", candidate.candidate_pmid) in keep_keys
+                ]
+                selected_c = [
+                    candidate
+                    for candidate in selected_c
+                    if ("C", candidate.candidate_pmid) in keep_keys
+                ]
+            similar_selected_a = selected_a
+            similar_selected_c = selected_c
+            similar_fetch_a = [candidate.candidate_pmid for candidate in selected_a]
+            similar_fetch_c = [candidate.candidate_pmid for candidate in selected_c]
+
+            def _status_rows(
+                result: SimilarWorkResult,
+                statuses: dict[str, tuple[str, str | None]],
+            ) -> list[SimilarWorkCandidate]:
+                rows: list[SimilarWorkCandidate] = []
+                for row in result.candidates:
+                    status, reason = statuses.get(
+                        row.candidate_pmid, ("filtered", "below_weight_threshold")
+                    )
+                    rows.append(
+                        row.model_copy(update={"status": status, "exclusion_reason": reason})
+                    )
+                return rows
+
+            similar_rows_a = _status_rows(similar_result_a, similar_status_a)
+            similar_rows_c = _status_rows(similar_result_c, similar_status_c)
+            fetch_pmids = list(dict.fromkeys([*fetch_pmids, *similar_fetch_a, *similar_fetch_c]))
+
         self._check_cancelled()
         articles = self._pubmed.fetch(fetch_pmids) if fetch_pmids else []
         self._check_cancelled()
         articles_by_pmid = {article.pmid: article for article in articles}
+
+        similar_embedding_result_a = SimilarWorkResult(side="A")
+        similar_embedding_result_c = SimilarWorkResult(side="C")
+        if (
+            similar_enabled
+            and "embedding" in similar_constraints.methods
+            and self._embed_fn is not None
+        ):
+            embed_finder = SimilarWorkFinder(
+                None,
+                cancel_token=self._cancel_token,
+                embed_fn=self._embed_fn,
+            )
+
+            def _article_text(pmid: str) -> str | None:
+                article = articles_by_pmid.get(pmid)
+                if article is None:
+                    return None
+                abstract = (article.abstract or "").strip()
+                title = article.title.strip()
+                if abstract:
+                    return f"{title}\n{abstract}"
+                return title or None
+
+            def _embedding_result_for_side(
+                side: SideLabel,
+                anchors: list[str],
+                pool: list[str],
+            ) -> SimilarWorkResult:
+                anchor_texts: dict[str, str] = {}
+                for anchor in anchors:
+                    text = _article_text(anchor)
+                    if text is not None:
+                        anchor_texts[anchor] = text
+                candidate_texts: dict[str, str] = {}
+                for pmid in pool:
+                    if pmid in anchor_texts:
+                        continue
+                    text = _article_text(pmid)
+                    if text is not None:
+                        candidate_texts[pmid] = text
+                return embed_finder.find_embeddings(
+                    anchor_texts,
+                    candidate_texts,
+                    constraints=similar_constraints,
+                    side=side,
+                )
+
+            pool_a = list(
+                dict.fromkeys(
+                    [
+                        *seed_anchor_pmids_a,
+                        *query_side_pool_a,
+                        *expansion_fetch_a,
+                        *similar_fetch_a,
+                    ]
+                )
+            )
+            pool_c = list(
+                dict.fromkeys(
+                    [
+                        *seed_anchor_pmids_c,
+                        *query_side_pool_c,
+                        *expansion_fetch_c,
+                        *similar_fetch_c,
+                    ]
+                )
+            )
+            similar_embedding_result_a = _embedding_result_for_side("A", similar_anchors_a, pool_a)
+            similar_embedding_result_c = _embedding_result_for_side("C", similar_anchors_c, pool_c)
+            similar_reasons_a.update(similar_embedding_result_a.truncation_reasons)
+            similar_reasons_c.update(similar_embedding_result_c.truncation_reasons)
+            similar_errors_a.extend(similar_embedding_result_a.errors)
+            similar_errors_c.extend(similar_embedding_result_c.errors)
+            similar_rows_a.extend(similar_embedding_result_a.candidates)
+            similar_rows_c.extend(similar_embedding_result_c.candidates)
 
         def _filter_expansion(pmids: list[str]) -> tuple[list[str], int]:
             accepted: list[str] = []
@@ -678,6 +1042,9 @@ class RetrievalStage:
                 accepted.append(pmid)
             return accepted, filtered
 
+        similar_valid_a, filtered_similar_a = _filter_expansion(similar_fetch_a)
+        similar_valid_c, filtered_similar_c = _filter_expansion(similar_fetch_c)
+
         if mode is RetrievalMode.ENTITY_PAIR:
             query_valid_a = [pmid for pmid in candidate_a if pmid in articles_by_pmid]
             query_valid_c = [pmid for pmid in candidate_c if pmid in articles_by_pmid]
@@ -685,12 +1052,12 @@ class RetrievalStage:
             expanded_valid_c, filtered_c = _filter_expansion(expansion_fetch_c)
             ordered_a = [
                 pmid
-                for pmid in dict.fromkeys([*query_valid_a, *expanded_valid_a])
+                for pmid in dict.fromkeys([*query_valid_a, *expanded_valid_a, *similar_valid_a])
                 if pmid not in excluded_ids and pmid in articles_by_pmid
             ]
             ordered_c = [
                 pmid
-                for pmid in dict.fromkeys([*query_valid_c, *expanded_valid_c])
+                for pmid in dict.fromkeys([*query_valid_c, *expanded_valid_c, *similar_valid_c])
                 if pmid not in excluded_ids and pmid in articles_by_pmid
             ]
             corpus_truncated_a = (
@@ -707,6 +1074,8 @@ class RetrievalStage:
             included_set_c = set(included_c)
             expanded_pmids_a = sorted(pmid for pmid in expanded_valid_a if pmid in included_set_a)
             expanded_pmids_c = sorted(pmid for pmid in expanded_valid_c if pmid in included_set_c)
+            similar_pmids_a = sorted(pmid for pmid in similar_valid_a if pmid in included_set_a)
+            similar_pmids_c = sorted(pmid for pmid in similar_valid_c if pmid in included_set_c)
             excluded_pmids = [pmid for pmid in direct_pmids if pmid in articles_by_pmid]
             missing_pmids = [pmid for pmid in fetch_pmids if pmid not in articles_by_pmid]
             expansion_manifest_a.update(
@@ -753,8 +1122,16 @@ class RetrievalStage:
                     ordered.append(pmid)
                 return ordered
 
-            ordered_a = _merge_side(resolved_seed_pmids_a, query_valid_a, expanded_valid_a)
-            ordered_c = _merge_side(resolved_seed_pmids_c, query_valid_c, expanded_valid_c)
+            ordered_a = _merge_side(
+                resolved_seed_pmids_a,
+                query_valid_a,
+                [*expanded_valid_a, *similar_valid_a],
+            )
+            ordered_c = _merge_side(
+                resolved_seed_pmids_c,
+                query_valid_c,
+                [*expanded_valid_c, *similar_valid_c],
+            )
             corpus_truncated_a = len(ordered_a) > constraints.max_papers_per_side
             corpus_truncated_c = len(ordered_c) > constraints.max_papers_per_side
             included_a = ordered_a[: constraints.max_papers_per_side]
@@ -763,6 +1140,8 @@ class RetrievalStage:
             included_set_c = set(included_c)
             expanded_pmids_a = sorted(pmid for pmid in expanded_valid_a if pmid in included_set_a)
             expanded_pmids_c = sorted(pmid for pmid in expanded_valid_c if pmid in included_set_c)
+            similar_pmids_a = sorted(pmid for pmid in similar_valid_a if pmid in included_set_a)
+            similar_pmids_c = sorted(pmid for pmid in similar_valid_c if pmid in included_set_c)
             excluded_pmids = [pmid for pmid in sorted(excluded_ids) if pmid in articles_by_pmid]
             missing_pmids = [pmid for pmid in fetch_pmids if pmid not in articles_by_pmid]
 
@@ -818,8 +1197,148 @@ class RetrievalStage:
             if chase_c.errors:
                 warnings.append("citation_chase_error:C")
 
+        def _finalize_similar_rows(
+            rows: list[SimilarWorkCandidate],
+            *,
+            included_set: set[str],
+            valid_pmids: list[str],
+            fetch_pmids_side: list[str],
+            selected: list[FusedSimilarWorkCandidate],
+        ) -> list[SimilarWorkCandidate]:
+            valid_set = set(valid_pmids)
+            fetch_set = set(fetch_pmids_side)
+            rank_by_pmid = {
+                candidate.candidate_pmid: index for index, candidate in enumerate(selected, start=1)
+            }
+            finalized: list[SimilarWorkCandidate] = []
+            for row in rows:
+                status = row.status
+                reason = row.exclusion_reason
+                if status in {"selected", "candidate"}:
+                    if row.candidate_pmid in included_set:
+                        status = "included"
+                        reason = None
+                    elif row.candidate_pmid in valid_set:
+                        status = "filtered"
+                        reason = "corpus_cap"
+                    elif row.candidate_pmid in fetch_set:
+                        status = "excluded_date"
+                        reason = "date_bounds_or_missing_metadata"
+                    else:
+                        status = "filtered"
+                        reason = "not_selected"
+                rank = rank_by_pmid.get(row.candidate_pmid, row.rank)
+                finalized.append(
+                    row.model_copy(
+                        update={
+                            "status": status,
+                            "exclusion_reason": reason,
+                            "rank": rank,
+                        }
+                    )
+                )
+            return finalized
+
+        similar_rows_a = _finalize_similar_rows(
+            similar_rows_a,
+            included_set=included_set_a,
+            valid_pmids=similar_valid_a,
+            fetch_pmids_side=similar_fetch_a,
+            selected=similar_selected_a,
+        )
+        similar_rows_c = _finalize_similar_rows(
+            similar_rows_c,
+            included_set=included_set_c,
+            valid_pmids=similar_valid_c,
+            fetch_pmids_side=similar_fetch_c,
+            selected=similar_selected_c,
+        )
+        warnings.extend(similar_warnings)
+        if similar_enabled and similar_errors_a:
+            warnings.append("similar_work_error:A")
+        if similar_enabled and similar_errors_c:
+            warnings.append("similar_work_error:C")
+        if similar_enabled and similar_reasons_a:
+            warnings.append("similar_work_truncated:A")
+        if similar_enabled and similar_reasons_c:
+            warnings.append("similar_work_truncated:C")
+
+        def _similar_side_manifest(
+            *,
+            result: SimilarWorkResult,
+            embedding_result: SimilarWorkResult,
+            fused: list[FusedSimilarWorkCandidate],
+            selected: list[FusedSimilarWorkCandidate],
+            rows: list[SimilarWorkCandidate],
+            anchors: list[str],
+            reasons: set[str],
+            accepted_pmids: list[str],
+            filtered_date: int,
+        ) -> dict[str, Any]:
+            method_counts: dict[str, int] = {}
+            for row in rows:
+                method_counts[row.method] = method_counts.get(row.method, 0) + 1
+            side_reasons = sorted(
+                set(reasons)
+                | set(result.truncation_reasons)
+                | set(embedding_result.truncation_reasons)
+            )
+            side_errors = sorted(set([*result.errors, *embedding_result.errors]))
+            return {
+                "enabled": similar_enabled,
+                "anchors": anchors if similar_enabled else [],
+                "candidate_count": len(fused),
+                "selected_pmids": [candidate.candidate_pmid for candidate in selected],
+                "accepted_pmids": accepted_pmids,
+                "method_counts": method_counts,
+                "lookups": result.lookups,
+                "raw_records": result.raw_records,
+                "skipped_no_pmid": result.skipped_no_pmid,
+                "filtered_by_date_bounds": (result.filtered_by_date_bounds + filtered_date),
+                "edges_count": len(result.edges),
+                "embedding_used": embedding_result.embedding_used,
+                "truncation_reasons": side_reasons,
+                "truncated": bool(side_reasons),
+                "error_count": len(side_errors),
+                "errors": side_errors[:20],
+                "top_candidates": [
+                    {
+                        "candidate_pmid": candidate.candidate_pmid,
+                        "score": candidate.score,
+                        "anchor_pmid": candidate.anchor_pmid,
+                        "methods": candidate.methods,
+                        "shared_neighbor_count": candidate.shared_neighbor_count,
+                    }
+                    for candidate in selected[:10]
+                ],
+            }
+
+        similar_manifest_a = _similar_side_manifest(
+            result=similar_result_a,
+            embedding_result=similar_embedding_result_a,
+            fused=similar_fused_a,
+            selected=similar_selected_a,
+            rows=similar_rows_a,
+            anchors=similar_anchors_a,
+            reasons=similar_reasons_a,
+            accepted_pmids=similar_pmids_a,
+            filtered_date=filtered_similar_a,
+        )
+        similar_manifest_c = _similar_side_manifest(
+            result=similar_result_c,
+            embedding_result=similar_embedding_result_c,
+            fused=similar_fused_c,
+            selected=similar_selected_c,
+            rows=similar_rows_c,
+            anchors=similar_anchors_c,
+            reasons=similar_reasons_c,
+            accepted_pmids=similar_pmids_c,
+            filtered_date=filtered_similar_c,
+        )
+
         edge_map: dict[tuple[str, str], CitationEdge] = {}
-        for edge in [*chase_a.edges, *chase_c.edges]:
+        similar_edges = [*similar_result_a.edges, *similar_result_c.edges]
+        for edge in [*chase_a.edges, *chase_c.edges, *similar_edges]:
             edge_map.setdefault((edge.citing_pmid, edge.cited_pmid), edge)
         citation_edges = [edge_map[key] for key in sorted(edge_map)]
 
@@ -886,6 +1405,7 @@ class RetrievalStage:
             seed_papers_a=seed_papers_a,
             seed_papers_c=seed_papers_c,
             seed_expansion=expansion_constraints,
+            similar_work=similar_constraints,
         )
         seed_empty_sides: list[str] = []
         if mode is RetrievalMode.SEED_PAPERS:
@@ -911,10 +1431,12 @@ class RetrievalStage:
                 "search_ids_truncated": search_truncated_a,
                 "seed_pmids": sorted(resolved_seed_pmids_a),
                 "expanded_pmids": expanded_pmids_a,
+                "similar_work_pmids": similar_pmids_a,
                 "source_counts": {
                     "query": len(query_raw_a),
                     "seeds": len(resolved_seed_pmids_a),
                     "expansion": len(expansion_ranked_a),
+                    "similar_work": len(similar_fetch_a),
                     "included": len(included_a),
                 },
             },
@@ -928,10 +1450,12 @@ class RetrievalStage:
                 "search_ids_truncated": search_truncated_c,
                 "seed_pmids": sorted(resolved_seed_pmids_c),
                 "expanded_pmids": expanded_pmids_c,
+                "similar_work_pmids": similar_pmids_c,
                 "source_counts": {
                     "query": len(query_raw_c),
                     "seeds": len(resolved_seed_pmids_c),
                     "expansion": len(expansion_ranked_c),
+                    "similar_work": len(similar_fetch_c),
                     "included": len(included_c),
                 },
             },
@@ -960,9 +1484,42 @@ class RetrievalStage:
                 "paths_count": len(citation_paths),
                 "expansion_paths_count": len(expansion_paths),
                 "cross_corpus_paths_count": len(cross_corpus_paths),
+                "similar_work_edges_count": len(similar_edges),
                 "covered_pmids": covered_pmids,
                 "truncated": chase_a.truncated or chase_c.truncated,
                 "error_count": len(chase_a.errors) + len(chase_c.errors),
+            },
+            "similar_work": {
+                "version": SIMILAR_WORK_VERSION,
+                "enabled": similar_enabled,
+                "available": self._europepmc is not None or self._embed_fn is not None,
+                "methods": sorted(similar_constraints.methods) if similar_enabled else [],
+                "constraints": similar_constraints.model_dump(mode="json"),
+                "embedding_unavailable": similar_embedding_unavailable,
+                "A": similar_manifest_a,
+                "C": similar_manifest_c,
+                "candidates_total": len(similar_rows_a) + len(similar_rows_c),
+                "selected_total": len(similar_fetch_a) + len(similar_fetch_c),
+                "accepted_total": len(similar_pmids_a) + len(similar_pmids_c),
+                "persisted": True,
+                "errors": sorted(
+                    set(
+                        [
+                            *similar_result_a.errors,
+                            *similar_result_c.errors,
+                            *similar_embedding_result_a.errors,
+                            *similar_embedding_result_c.errors,
+                        ]
+                    )
+                ),
+                "truncation_reasons": sorted(
+                    set(
+                        [
+                            *similar_reasons_a,
+                            *similar_reasons_c,
+                        ]
+                    )
+                ),
             },
             "retrieval_warnings": retrieval_warnings,
             "constraints": constraints.model_dump(mode="json"),
@@ -1026,6 +1583,9 @@ class RetrievalStage:
                 session.execute(delete(RunPaper).where(RunPaper.run_id == run_id))
                 session.flush()
             CitationRepository(session).replace_run_graph(run_id, citation_edges, citation_paths)
+            SimilarWorkRepository(session).replace_run_candidates(
+                run_id, [*similar_rows_a, *similar_rows_c]
+            )
             paper_ids_a = [pmid_to_id[pmid] for pmid in included_a if pmid in pmid_to_id]
             paper_ids_c = [pmid_to_id[pmid] for pmid in included_c if pmid in pmid_to_id]
             excluded_paper_ids = [pmid_to_id[pmid] for pmid in excluded_pmids if pmid in pmid_to_id]

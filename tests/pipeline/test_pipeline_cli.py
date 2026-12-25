@@ -436,6 +436,123 @@ def test_run_cli_citation_chase_bounds_and_entity_roots(
         engine.dispose()
 
 
+def test_run_cli_similar_work_options(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    enabled = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--retrieval-mode",
+            "seed-papers",
+            "--seed-a",
+            "101",
+            "--seed-c",
+            "201",
+            "--seed-expansion",
+            "none",
+            "--similar-work",
+            "--similar-methods",
+            "bibliographic-coupling,co-citation",
+            "--similar-max-anchors",
+            "4",
+            "--similar-max-neighbors",
+            "12",
+            "--similar-max-lookups",
+            "30",
+            "--similar-max-candidates",
+            "15",
+            "--similar-max-candidates-total",
+            "25",
+            "--similar-min-shared",
+            "2",
+            "--similar-min-score",
+            "0.1",
+            "--similar-bibliographic-weight",
+            "1.5",
+            "--similar-co-citation-weight",
+            "0.5",
+            "--similar-embedding-weight",
+            "0.25",
+            "--no-similar-include-query-anchors",
+            "--citation-check-limit",
+            "0",
+            "--output-dir",
+            str(cli_env / "reports"),
+        ],
+    )
+    assert enabled.exit_code == 0, enabled.output
+
+    disabled = cli_runner.invoke(
+        app,
+        [
+            "run",
+            "--retrieval-mode",
+            "seed-papers",
+            "--seed-a",
+            "101",
+            "--seed-c",
+            "201",
+            "--seed-expansion",
+            "none",
+            "--no-similar-work",
+            "--citation-check-limit",
+            "0",
+            "--output-dir",
+            str(cli_env / "reports"),
+        ],
+    )
+    assert disabled.exit_code == 0, disabled.output
+
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            runs = RunRepository(session).list_runs()
+            assert len(runs) == 2
+            enabled_run = next(
+                run
+                for run in runs
+                if run.config_snapshot["config"]["similar_work"]["enabled"] is True
+            )
+            disabled_run = next(
+                run
+                for run in runs
+                if run.config_snapshot["config"]["similar_work"]["enabled"] is False
+            )
+            enabled_config = enabled_run.config_snapshot["config"]["similar_work"]
+            assert enabled_config["enabled"] is True
+            assert set(enabled_config["methods"]) == {
+                "bibliographic_coupling",
+                "co_citation",
+            }
+            assert enabled_config["max_anchors_per_side"] == 4
+            assert enabled_config["max_neighbors_per_anchor"] == 12
+            assert enabled_config["max_two_hop_lookups_per_side"] == 30
+            assert enabled_config["max_candidates_per_side"] == 15
+            assert enabled_config["max_candidates_total"] == 25
+            assert enabled_config["min_shared_neighbors"] == 2
+            assert enabled_config["min_similarity_score"] == pytest.approx(0.1)
+            assert enabled_config["bibliographic_coupling_weight"] == pytest.approx(1.5)
+            assert enabled_config["co_citation_weight"] == pytest.approx(0.5)
+            assert enabled_config["embedding_weight"] == pytest.approx(0.25)
+            assert enabled_config["include_query_hits_as_anchors"] is False
+            enabled_manifest = enabled_run.manifest["similar_work"]
+            assert enabled_manifest["enabled"] is True
+            assert enabled_manifest["persisted"] is True
+            assert enabled_manifest["methods"] == [
+                "bibliographic_coupling",
+                "co_citation",
+            ]
+
+            disabled_config = disabled_run.config_snapshot["config"]["similar_work"]
+            assert disabled_config["enabled"] is False
+            assert disabled_run.manifest["similar_work"]["enabled"] is False
+    finally:
+        engine.dispose()
+
+
 def test_run_cli_rejects_unknown_domain_profile(
     cli_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

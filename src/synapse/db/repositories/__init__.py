@@ -20,6 +20,10 @@ from synapse.db.repositories.local_corpus import (
 from synapse.db.repositories.mentions import MentionRepository
 from synapse.db.repositories.papers import PaperRepository
 from synapse.db.repositories.runs import RunRepository
+from synapse.db.repositories.similar_work import (
+    PaperEmbeddingRepository,
+    SimilarWorkRepository,
+)
 
 __all__ = [
     "BridgeRecord",
@@ -35,8 +39,10 @@ __all__ = [
     "LocalKnowledgeRepository",
     "LocalRunRepository",
     "MentionRepository",
+    "PaperEmbeddingRepository",
     "PaperRepository",
     "RunRepository",
+    "SimilarWorkRepository",
     "canonical_request_key",
     "compute_prompt_hash",
 ]

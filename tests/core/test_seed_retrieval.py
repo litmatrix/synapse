@@ -17,6 +17,7 @@ from synapse.core.seeds import (
     SeedExpansionConstraints,
     SeedPaper,
 )
+from synapse.core.similar_work import SimilarWorkConstraints
 from synapse.db.base import NoveltyStatus, RunStatus
 from synapse.db.engine import session_scope
 from synapse.db.repositories import PaperRepository, RunRepository
@@ -129,12 +130,14 @@ def _stage(
     europepmc: _FakeEuropePMC | None = None,
     *,
     cancel_token: CancellationToken | None = None,
+    embed_fn: Any = None,
 ) -> RetrievalStage:
     return RetrievalStage(
         engine=engine,
         pubmed=pubmed,  # type: ignore[arg-type]
         europepmc=europepmc,  # type: ignore[arg-type]
         cancel_token=cancel_token,
+        embed_fn=embed_fn,
     )
 
 
@@ -179,6 +182,7 @@ def test_seed_papers_mode_resolves_expands_and_persists(engine: Engine) -> None:
         "query": 0,
         "seeds": 2,
         "expansion": 2,
+        "similar_work": 0,
         "included": 4,
     }
     seeds_a = {entry["input"]: entry for entry in manifest["seeds"]["A"]}
@@ -283,6 +287,7 @@ def test_seed_expansion_respects_year_direction_limits_and_warnings(engine: Engi
             directions=frozenset({"references"}),
             max_results_per_seed=1,
         ),
+        similar_work=SimilarWorkConstraints(enabled=False),
         constraints=RetrievalConstraints(
             before_year=1986,
             max_papers_per_side=5,
@@ -547,6 +552,197 @@ def test_seed_expansion_truncation_reports_citation_chase_warning(engine: Engine
     assert manifest["expansion"]["A"]["truncated"] is True
     assert "citation_chase_truncated:A" in manifest["retrieval_warnings"]
     assert "seed_expansion_truncated:A" in manifest["retrieval_warnings"]
+
+
+def test_similar_work_candidates_added_to_stage1_corpus_and_persisted(
+    engine: Engine,
+) -> None:
+    from synapse.db.repositories import SimilarWorkRepository
+
+    pubmed = _FakePubMed()
+    europepmc = _FakeEuropePMC(
+        references={"101": ["201", "202"]},
+        citations={"201": ["103", "101"], "202": ["104"]},
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(SeedPaper.from_text("101"),),
+        seed_papers_c=(SeedPaper.from_text("900"),),
+        seed_expansion=SeedExpansionConstraints(directions=frozenset()),
+        similar_work=SimilarWorkConstraints(
+            enabled=True,
+            methods=frozenset({"bibliographic_coupling"}),
+        ),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    assert manifest["entity_a"]["included_pmids"] == ["101", "103", "104"]
+    assert manifest["entity_a"]["similar_work_pmids"] == ["103", "104"]
+    assert manifest["entity_a"]["source_counts"]["similar_work"] == 2
+    assert manifest["entity_c"]["included_pmids"] == ["900"]
+    similar = manifest["similar_work"]
+    assert similar["version"] == "similar-work-v1"
+    assert similar["enabled"] is True
+    assert similar["persisted"] is True
+    assert similar["methods"] == ["bibliographic_coupling"]
+    assert similar["A"]["anchors"] == ["101"]
+    assert similar["A"]["candidate_count"] == 2
+    assert similar["A"]["selected_pmids"] == ["103", "104"]
+    assert similar["A"]["accepted_pmids"] == ["103", "104"]
+    assert similar["A"]["method_counts"] == {"bibliographic_coupling": 2}
+    assert similar["A"]["lookups"] == 3
+    assert similar["A"]["edges_count"] >= 4
+    assert similar["C"]["selected_pmids"] == []
+    assert similar["C"]["anchors"] == ["900"]
+    assert similar["selected_total"] == 2
+    assert similar["accepted_total"] == 2
+    assert similar["embedding_unavailable"] is False
+    assert similar["truncation_reasons"] == []
+    assert similar["errors"] == []
+    assert "similar_work_error:A" not in manifest["retrieval_warnings"]
+    assert "similar_work_truncated:A" not in manifest["retrieval_warnings"]
+    assert manifest["citation_graph"]["similar_work_edges_count"] >= 4
+
+    with session_scope(engine) as session:
+        rows = SimilarWorkRepository(session).get_candidates(result.run_id, side="A")
+    assert [(row.candidate_pmid, row.method, row.status) for row in rows] == [
+        ("103", "bibliographic_coupling", "included"),
+        ("104", "bibliographic_coupling", "included"),
+    ]
+    assert rows[0].anchor_pmid == "101"
+    assert rows[0].anchor_pmids == ["101"]
+    assert rows[0].shared_neighbor_count == 1
+    assert rows[0].shared_neighbors == ["201"]
+    assert rows[0].component_scores["anchor_neighbor_count"] == 2.0
+    assert rows[0].rank == 1
+    assert rows[1].rank == 2
+
+
+def test_similar_work_filters_overlap_and_caps_candidates(engine: Engine) -> None:
+    pubmed = _FakePubMed()
+    europepmc = _FakeEuropePMC(
+        references={"101": ["201", "202"], "900": ["301", "302"]},
+        citations={
+            "201": ["103", "104", "101"],
+            "202": ["105", "101"],
+            "301": ["106", "900"],
+            "302": ["107", "900"],
+        },
+    )
+    stage = _stage(engine, pubmed, europepmc)
+
+    result = stage.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.SEED_PAPERS,
+        seed_papers_a=(SeedPaper.from_text("101"),),
+        seed_papers_c=(SeedPaper.from_text("900"),),
+        seed_expansion=SeedExpansionConstraints(directions=frozenset()),
+        similar_work=SimilarWorkConstraints(
+            enabled=True,
+            methods=frozenset({"bibliographic_coupling"}),
+            max_candidates_per_side=1,
+            max_candidates_total=1,
+        ),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    manifest = result.manifest
+    similar = manifest["similar_work"]
+    assert len(similar["A"]["selected_pmids"]) <= 1
+    assert len(similar["C"]["selected_pmids"]) <= 1
+    assert similar["selected_total"] <= 1
+    assert "max_candidates_per_side" in similar["truncation_reasons"]
+    assert "similar_work_truncated:A" in manifest["retrieval_warnings"]
+    assert "similar_work_truncated:C" in manifest["retrieval_warnings"]
+
+
+def test_similar_work_embedding_in_entity_pair_candidate_pool(engine: Engine) -> None:
+    from synapse.core.queries import QuerySpec, build_direct_query, build_entity_query
+    from synapse.db.repositories import SimilarWorkRepository
+
+    qa = build_entity_query(QuerySpec(text="fish oil"))
+    qc = build_entity_query(QuerySpec(text="raynaud"))
+    qa_direct = build_direct_query(qa, qc)
+    pubmed = _FakePubMed(query_results={qa: ["101", "102"], qc: ["201"], qa_direct: []})
+
+    def fake_embed(texts: Any) -> list[list[float]]:
+        return [[1.0, 1.0] if "102" in text else [1.0, 0.0] for text in texts]
+
+    stage = _stage(engine, pubmed, embed_fn=fake_embed)
+    result = stage.run(
+        "fish oil",
+        "raynaud",
+        retrieval_mode=RetrievalMode.ENTITY_PAIR,
+        similar_work=SimilarWorkConstraints(
+            enabled=True,
+            methods=frozenset({"embedding"}),
+            max_anchors_per_side=1,
+            min_similarity_score=0.5,
+        ),
+        constraints=RetrievalConstraints(
+            max_papers_per_side=10,
+            citation_check_limit=0,
+        ),
+    )
+
+    similar = result.manifest["similar_work"]
+    assert similar["enabled"] is True
+    assert similar["A"]["embedding_used"] is True
+    assert similar["A"]["anchors"] == ["101"]
+    assert similar["A"]["method_counts"] == {"embedding": 1}
+    assert similar["A"]["accepted_pmids"] == []
+    assert similar["embedding_unavailable"] is False
+
+    with session_scope(engine) as session:
+        rows = SimilarWorkRepository(session).get_candidates(
+            result.run_id, side="A", method="embedding"
+        )
+    assert len(rows) == 1
+    assert rows[0].candidate_pmid == "102"
+    assert rows[0].status == "included"
+    assert rows[0].score > 0.5
+
+
+def test_entity_pair_similar_work_is_opt_in_and_changes_fingerprint(engine: Engine) -> None:
+    pubmed = _FakePubMed()
+    stage = _stage(engine, pubmed)
+
+    default_result = stage.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.ENTITY_PAIR,
+        constraints=RetrievalConstraints(citation_check_limit=0),
+    )
+    assert default_result.manifest["similar_work"]["enabled"] is False
+    assert default_result.manifest["similar_work"]["persisted"] is True
+
+    from synapse.core.queries import QuerySpec, build_direct_query, build_entity_query
+
+    qa = build_entity_query(QuerySpec(text="Seed A"))
+    qc = build_entity_query(QuerySpec(text="Seed C"))
+    qa_direct = build_direct_query(qa, qc)
+    pubmed2 = _FakePubMed(query_results={qa: ["101"], qc: ["201"], qa_direct: []})
+    stage2 = _stage(engine, pubmed2)
+    enabled_result = stage2.run(
+        "Seed A",
+        "Seed C",
+        retrieval_mode=RetrievalMode.ENTITY_PAIR,
+        similar_work=SimilarWorkConstraints(enabled=True),
+        constraints=RetrievalConstraints(citation_check_limit=0),
+    )
+    assert enabled_result.manifest["similar_work"]["enabled"] is True
 
 
 def test_seed_mode_novelty_unchecked_cannot_be_novel() -> None:

@@ -89,7 +89,7 @@ flowchart TB
     end
 
     subgraph Storage["Persistence"]
-        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
+        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>similar_work_candidates · paper_embeddings<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
         ART["Report artifacts<br/>SYNAPSE_REPORT_DIR/run_id/<br/>dossier.json · dossier.md"]
         REPORT["Evaluation report<br/>evaluation_report.json/.md"]
     end
@@ -187,7 +187,13 @@ and abstract sections/chunks (offset-preserving generic document structure) are
 persisted, along with run membership, corpus scope key/hash, seed
 resolution/expansion provenance, and the retrieval manifest. Entity-pair roots
 can opt in to bounded citation chasing while defaults preserve existing
-biomedical fingerprints.
+biomedical fingerprints. Similar Work adds bounded co-citation and
+bibliographic-coupling candidates from two-hop Europe PMC neighborhoods
+(`references -> citations` or `citations -> references`), persists method-level
+evidence in `similar_work_candidates`, and optionally reranks the bounded
+candidate pool with cached LiteLLM embeddings; selected candidates merge into
+the same A/C corpora so Stages 2/3 entity extraction and bridge scoring
+apply unchanged.
 
 ### 4. Stage 2 — Entity Extraction
 

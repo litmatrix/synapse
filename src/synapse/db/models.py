@@ -432,6 +432,50 @@ class DiscoveryPath(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class SimilarWorkCandidate(Base):
+    __tablename__ = "similar_work_candidates"
+    __table_args__ = (
+        UniqueConstraint("run_id", "side", "method", "candidate_pmid"),
+        Index("ix_similar_work_candidates_run_id", "run_id"),
+        Index("ix_similar_work_candidates_candidate_pmid", "candidate_pmid"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
+    side: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    anchor_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    anchor_pmids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    candidate_pmid: Mapped[str] = mapped_column(String(32), nullable=False)
+    method: Mapped[str] = mapped_column(String(32), nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    shared_neighbor_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    shared_neighbors: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    component_scores: Mapped[dict[str, float]] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="candidate")
+    exclusion_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class PaperEmbedding(Base):
+    __tablename__ = "paper_embeddings"
+    __table_args__ = (
+        UniqueConstraint("paper_id", "model"),
+        Index("ix_paper_embeddings_paper_id", "paper_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector: Mapped[list[float]] = mapped_column(JSON, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class LocalRun(Base):
     __tablename__ = "local_runs"
     __table_args__ = (Index("ix_local_runs_status", "status"),)

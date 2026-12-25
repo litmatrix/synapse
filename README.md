@@ -112,6 +112,16 @@ uv run synapse run --a "fish oil" --c "raynaud" \
   --citation-chase-entity-roots --citation-max-depth 2 \
   --citation-max-frontier 10 --citation-max-nodes 100
 
+# Similar Work candidates from co-citation and bibliographic coupling
+uv run synapse run --a "fish oil" --c "raynaud" \
+  --similar-work --similar-methods both \
+  --similar-max-anchors 10 --similar-max-neighbors 50 \
+  --similar-max-lookups 100 --similar-max-candidates 100
+
+# Disable or tune Similar Work explicitly (seed/hybrid default to auto-enabled)
+uv run synapse run --retrieval-mode seed-papers \
+  --seed-a PMID:101 --seed-c PMID:201 --no-similar-work
+
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
 uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
@@ -172,7 +182,7 @@ server with Ctrl+C in the shell.
   causal chain, experimental protocol, bridge network, citations, verification
   reports, models/prompt/rubric versions, seed resolution/expansion provenance,
   persisted citation-graph edge/path summaries and bounded discovery-path rows,
-  and JSON/Markdown dossier downloads.
+  Similar Work candidate evidence, and JSON/Markdown dossier downloads.
 - The **Corpus** tab uploads PDF/DOCX/Markdown/text files, processes the
   ingestion queue, lists documents with section/chunk/reference/concept/claim
   counts, inspects chunks/references/concepts/claims, runs engineering local
@@ -321,7 +331,23 @@ truncation reasons, citation-graph edge/path counts, and retrieval warnings.
 - Default entity-pair runs do not chase citations from entity-query roots;
   passing `--citation-chase-entity-roots` opts in to bounded root chasing and
   includes the new expansion settings in config fingerprints. Seed/hybrid mode
-  fingerprints record the expanded constraint set and `seed-hybrid-v2`.
+  fingerprints record the expanded constraint set and `seed-hybrid-v3`.
+- **Similar Work** (`core/similar_work.py`) adds bounded co-citation,
+  bibliographic-coupling, and optional embedding candidates as another Stage 1
+  source. It runs bounded two-hop Europe PMC neighborhoods from per-side anchors
+  (seeds and/or top query hits): bibliographic coupling follows
+  `references -> citations` to papers sharing references, and co-citation
+  follows `citations -> references` to papers cited together. Lookup/candidate
+  caps, date filtering, overlap exclusion, method weights, and deterministic
+  ranking are configurable; candidate rows and evidence are persisted in
+  `similar_work_candidates` and summarized under `runs.manifest["similar_work"]`.
+  Citation methods auto-enable for seed/hybrid modes and remain opt-in for
+  entity-pair runs; embedding similarity uses an optional LiteLLM embedding
+  model (`SYNAPSE_LLM__EMBEDDING_MODEL`) to rerank the bounded candidate pool
+  and is skipped gracefully when unavailable.
+- Similar Work papers enter Stage 2/3 like any other Stage 1 corpus paper, so
+  their entities flow into entity co-occurrence, bridge scoring, synthesis, and
+  dossiers; paper-level similarity candidates remain available as provenance.
 - Seed-only runs cannot run a direct entity co-occurrence query; the manifest
   marks `direct_cooccurrence_checked: false`, novelty scoring withholds the
   direct-absence component, and the dossier emits
@@ -469,6 +495,8 @@ Key tables:
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
 - `citation_edges` and `discovery_paths` (run-scoped citation graph edges,
   expansion/cross-corpus discovery paths, and step provenance)
+- `similar_work_candidates` and `paper_embeddings` (run-scoped Similar Work
+  candidate evidence and optional cached title/abstract embeddings)
 - `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
 - `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
 - `http_cache` and `llm_calls` (raw API responses and prompt/model provenance)
@@ -544,7 +572,10 @@ example `opencode_go/deepseek-v4.1-flash` or `opencode_go/glm-5.3-flash`. A
 subscription login inside the OpenCode coding app does not authenticate
 LiteLLM; use an API key from the OpenCode Console. `OPENCODE_GO_API_KEY` is
 also supported by LiteLLM. Leave `SYNAPSE_LLM__CRITIC_MODEL` unset to reuse the
-same model for the critic pass.
+same model for the critic pass. Set `SYNAPSE_LLM__EMBEDDING_MODEL` (for example
+`text-embedding-3-small`) to enable the optional Similar Work embedding
+provider; when unset, embedding methods are skipped with a manifest warning
+while citation-based similarity continues to work.
 
 ## Project Layout
 
@@ -573,6 +604,7 @@ src/synapse/
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── citation_chase.py # bounded recursive references/citations chaser and paths
+│   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
 │   ├── local_corpus.py # grounded local extraction, graph, retrieval, synthesis helpers

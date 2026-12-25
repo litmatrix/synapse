@@ -11,6 +11,7 @@ from synapse.services.dashboard import (
     RunProgress,
     RunRequest,
     SeedResolution,
+    SimilarWorkCandidateView,
     StageProgress,
     create_dashboard_service,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "RunProgress",
     "RunRequest",
     "SeedResolution",
+    "SimilarWorkCandidateView",
     "StageProgress",
     "create_dashboard_service",
     "create_local_corpus_service",

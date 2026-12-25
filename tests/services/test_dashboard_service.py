@@ -18,8 +18,14 @@ from synapse.core.citation_chase import (
     compute_path_hash,
 )
 from synapse.core.dossier import Dossier
+from synapse.core.similar_work import SimilarWorkCandidate
 from synapse.db.engine import session_scope
-from synapse.db.repositories import CitationRepository, HypothesisRepository, RunRepository
+from synapse.db.repositories import (
+    CitationRepository,
+    HypothesisRepository,
+    RunRepository,
+    SimilarWorkRepository,
+)
 from synapse.services import (
     DashboardService,
     RunRequest,
@@ -206,6 +212,86 @@ def test_citation_chase_run_request_options_and_detail(
     assert stored_path.nodes == ["101", "103"]
     assert stored_path.directions == ["references"]
     assert stored_path.steps[0]["citing_pmid"] == "101"
+
+
+def test_similar_work_request_options_and_detail(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    request = RunRequest(
+        entity_a="fish oil",
+        entity_c="raynaud",
+        similar_work=True,
+        similar_methods="bibliographic-coupling,co-citation",
+        similar_max_anchors=4,
+        similar_max_neighbors=12,
+        similar_max_lookups=30,
+        similar_max_candidates=15,
+        similar_max_candidates_total=25,
+        similar_min_shared=2,
+        similar_min_score=0.1,
+        similar_bibliographic_weight=1.5,
+        similar_co_citation_weight=0.5,
+        similar_embedding_weight=0.25,
+        similar_include_query_anchors=False,
+        max_llm_calls=8,
+    )
+
+    outcome = service.run_pipeline(request)
+
+    assert outcome.success is True
+    assert outcome.run_id is not None
+    assert outcome.detail is not None
+    assert outcome.detail.similar_work["version"] == "similar-work-v1"
+    assert outcome.detail.similar_work["enabled"] is True
+    assert outcome.detail.similar_work["persisted"] is True
+    assert outcome.detail.similar_candidates == []
+
+    config = service._build_config(request)
+    similar = config.similar_work
+    assert similar.enabled is True
+    assert similar.methods == frozenset({"bibliographic_coupling", "co_citation"})
+    assert similar.max_anchors_per_side == 4
+    assert similar.max_neighbors_per_anchor == 12
+    assert similar.max_two_hop_lookups_per_side == 30
+    assert similar.max_candidates_per_side == 15
+    assert similar.max_candidates_total == 25
+    assert similar.min_shared_neighbors == 2
+    assert similar.min_similarity_score == pytest.approx(0.1)
+    assert similar.bibliographic_coupling_weight == pytest.approx(1.5)
+    assert similar.co_citation_weight == pytest.approx(0.5)
+    assert similar.embedding_weight == pytest.approx(0.25)
+    assert similar.include_query_hits_as_anchors is False
+    assert similar.enabled_for_mode("entity_pair") is True
+
+    candidate = SimilarWorkCandidate(
+        side="A",
+        anchor_pmid="101",
+        anchor_pmids=["101"],
+        candidate_pmid="303",
+        method="bibliographic_coupling",
+        score=0.9,
+        rank=1,
+        shared_neighbor_count=2,
+        shared_neighbors=["201", "202"],
+        component_scores={"overlap": 0.9, "raw_shared": 2.0},
+        status="included",
+    )
+    with session_scope(engine) as session:
+        SimilarWorkRepository(session).replace_run_candidates(outcome.run_id, [candidate])
+
+    detail = service.get_run(outcome.run_id)
+    assert len(detail.similar_candidates) == 1
+    stored = detail.similar_candidates[0]
+    assert stored.side == "A"
+    assert stored.candidate_pmid == "303"
+    assert stored.anchor_pmid == "101"
+    assert stored.method == "bibliographic_coupling"
+    assert stored.score == pytest.approx(0.9)
+    assert stored.shared_neighbor_count == 2
+    assert stored.shared_neighbors == ["201", "202"]
+    assert stored.status == "included"
 
 
 def test_read_paths_never_build_clients(

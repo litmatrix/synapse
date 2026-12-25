@@ -27,9 +27,10 @@ from synapse.core.local_corpus import (
     LocalEvidenceReference,
     LocalHypothesis,
 )
+from synapse.core.similar_work import SimilarWorkCandidate
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
-from synapse.db.repositories import CitationRepository
+from synapse.db.repositories import CitationRepository, SimilarWorkRepository
 from synapse.domains.base import DocumentKnowledge, ExtractedClaim, ExtractedConcept
 from synapse.pipeline import runner as runner_module
 from synapse.services import DashboardService, LocalCorpusService, RunRequest
@@ -623,6 +624,19 @@ def test_dashboard_citation_chase_controls_are_editable(
     assert at.number_input(key="new_citation_max_paths").value == 1000
     assert at.number_input(key="new_citation_max_paths_per_target").value == 2
     assert at.number_input(key="new_citation_max_lookups").value == 500
+    assert at.selectbox(key="new_similar_work_mode").value == "auto"
+    assert at.multiselect(key="new_similar_methods").value == [
+        "bibliographic_coupling",
+        "co_citation",
+    ]
+    assert at.number_input(key="new_similar_max_anchors").value == 10
+    assert at.number_input(key="new_similar_max_neighbors").value == 50
+    assert at.number_input(key="new_similar_max_lookups").value == 100
+    assert at.number_input(key="new_similar_max_candidates").value == 100
+    assert at.number_input(key="new_similar_max_candidates_total").value == 200
+    assert at.number_input(key="new_similar_min_shared").value == 1
+    assert at.number_input(key="new_similar_min_score").value == 0.0
+    assert at.checkbox(key="new_similar_include_query_anchors").value is True
 
 
 def test_dashboard_provenance_shows_citation_graph_and_paths(
@@ -662,10 +676,24 @@ def test_dashboard_provenance_shows_citation_graph_and_paths(
         first_hop=1,
         first_root_pmid="101",
     )
+    similar_candidate = SimilarWorkCandidate(
+        side="A",
+        anchor_pmid="101",
+        anchor_pmids=["101"],
+        candidate_pmid="303",
+        method="bibliographic_coupling",
+        score=0.9,
+        rank=1,
+        shared_neighbor_count=2,
+        shared_neighbors=["201", "202"],
+        component_scores={"overlap": 0.9},
+        status="included",
+    )
     engine = create_db_engine(settings.db.url)
     try:
         with session_scope(engine) as session:
             CitationRepository(session).replace_run_graph(run_id, [edge], [path])
+            SimilarWorkRepository(session).replace_run_candidates(run_id, [similar_candidate])
     finally:
         engine.dispose()
 
@@ -674,13 +702,18 @@ def test_dashboard_provenance_shows_citation_graph_and_paths(
 
     assert not at.exception
     assert "Citation graph" in _markdown_text(at)
+    assert "Similar Work" in _markdown_text(at)
     captions = "\n".join(caption.value for caption in at.caption)
     assert "Version `citation-chase-v1`" in captions
     assert "edges 0" in captions
+    assert "Version `similar-work-v1`" in captions
     frames = _dataframe_text(at)
     assert "expansion" in frames
     assert "101 -> 103" in frames
     assert "references" in frames
+    assert "303" in frames
+    assert "bibliographic_coupling" in frames
+    assert "included" in frames
 
 
 def test_dashboard_app_imports_only_service_layer() -> None:
