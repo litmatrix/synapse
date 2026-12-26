@@ -19,6 +19,13 @@ from synapse.core.claims import (
 from synapse.core.claims import (
     build_knowledge_batches as build_knowledge_batches,
 )
+from synapse.core.embeddings import (
+    CachedEmbeddingService,
+    EmbeddingTarget,
+    SemanticEdge,
+    cosine_similarity,
+    embedding_content_hash,
+)
 from synapse.core.evidence import locate_evidence_span
 from synapse.domains.base import (
     DocumentChunk,
@@ -139,6 +146,9 @@ class LocalChunkEvidence(_StrictModel):
     page: int | None = None
     score: float
     text: str
+    lexical_score: float = 0.0
+    semantic_score: float | None = None
+    embedding_model: str | None = None
 
 
 class LocalGraphSummary(_StrictModel):
@@ -147,6 +157,7 @@ class LocalGraphSummary(_StrictModel):
     claim_count: int
     graph_nodes: int
     graph_edges: int
+    semantic_edge_count: int = 0
 
 
 class LocalDiscoveryReport(_StrictModel):
@@ -161,6 +172,7 @@ class LocalDiscoveryReport(_StrictModel):
     relevant_concepts: list[str] = Field(default_factory=list)
     bridges: list[LocalBridge] = Field(default_factory=list)
     evidence_chunks: list[LocalChunkEvidence] = Field(default_factory=list)
+    semantic_edges: list[SemanticEdge] = Field(default_factory=list)
     graph: LocalGraphSummary
     warnings: list[str] = Field(default_factory=list)
     graph_version: str = LOCAL_GRAPH_VERSION
@@ -325,6 +337,8 @@ def build_local_graph(
     documents: Sequence[LocalSourceDocument],
     concepts: Sequence[StoredConcept],
     claims: Sequence[StoredClaim],
+    *,
+    semantic_edges: Sequence[SemanticEdge] = (),
 ) -> LocalGraphBundle:
     """Build a document-concept-claim graph and compute concept centrality."""
     graph: nx.Graph[Any] = nx.Graph()
@@ -393,6 +407,39 @@ def build_local_graph(
                 claim_count=1,
             )
 
+    semantic_edge_count = 0
+    for semantic in semantic_edges:
+        if semantic.source_kind != "document" or semantic.target_kind != "document":
+            continue
+        source = _document_node(int(semantic.source_id))
+        target = _document_node(int(semantic.target_id))
+        if source == target or source not in graph or target not in graph:
+            continue
+        if graph.has_edge(source, target):
+            edge = graph[source][target]
+            if edge.get("kind") == "semantic_similarity":
+                edge["weight"] = max(float(edge.get("weight", 0.0)), semantic.score)
+                edge["score"] = max(float(edge.get("score", 0.0)), semantic.score)
+            else:
+                graph.add_edge(
+                    source,
+                    target,
+                    kind="semantic_similarity",
+                    weight=semantic.score,
+                    score=semantic.score,
+                    model=semantic.model,
+                )
+        else:
+            graph.add_edge(
+                source,
+                target,
+                kind="semantic_similarity",
+                weight=semantic.score,
+                score=semantic.score,
+                model=semantic.model,
+            )
+        semantic_edge_count += 1
+
     betweenness = nx.betweenness_centrality(graph, weight="weight", normalized=True)
     centrality = {
         node.removeprefix("concept:"): float(score)
@@ -405,17 +452,15 @@ def build_local_graph(
         claim_count=len(claims),
         graph_nodes=graph.number_of_nodes(),
         graph_edges=graph.number_of_edges(),
+        semantic_edge_count=semantic_edge_count,
     )
     return LocalGraphBundle(graph=graph, summary=summary, centrality=centrality)
 
 
-def retrieve_chunks(
+def _bm25_scored_chunks(
     query: str,
     documents: Sequence[LocalSourceDocument],
-    *,
-    limit: int,
-) -> list[LocalChunkEvidence]:
-    """Retrieve top query-relevant chunks using deterministic BM25 scoring."""
+) -> list[tuple[float, int, int, LocalSourceDocument, DocumentChunk]]:
     entries: list[tuple[LocalSourceDocument, DocumentChunk, list[str]]] = []
     for document in documents:
         for chunk in document.chunks:
@@ -449,6 +494,17 @@ def retrieve_chunks(
     if scored and scored[0][0] == 0.0:
         # No lexical matches: preserve deterministic leading chunks as evidence context.
         scored.sort(key=lambda item: (item[1], item[2]))
+    return scored
+
+
+def retrieve_chunks(
+    query: str,
+    documents: Sequence[LocalSourceDocument],
+    *,
+    limit: int,
+) -> list[LocalChunkEvidence]:
+    """Retrieve top query-relevant chunks using deterministic BM25 scoring."""
+    scored = _bm25_scored_chunks(query, documents)
     return [
         LocalChunkEvidence(
             document_id=document.document_id,
@@ -456,10 +512,148 @@ def retrieve_chunks(
             chunk_index=chunk.chunk_index,
             page=chunk.page,
             score=score,
+            lexical_score=score,
             text=chunk.text,
         )
         for score, _, _, document, chunk in scored[:limit]
     ]
+
+
+def retrieve_chunks_hybrid(
+    query: str,
+    documents: Sequence[LocalSourceDocument],
+    *,
+    limit: int,
+    embedding_service: CachedEmbeddingService | None = None,
+    semantic_weight: float = 0.35,
+    min_semantic_score: float = 0.0,
+) -> tuple[list[LocalChunkEvidence], list[str]]:
+    """Retrieve chunks with BM25 plus optional cached vector similarity."""
+    scored = _bm25_scored_chunks(query, documents)
+    if not scored:
+        return [], []
+    if embedding_service is None or not embedding_service.available:
+        return retrieve_lexical_evidence(scored, limit), []
+    weight = min(1.0, max(0.0, semantic_weight))
+    query_target_id = embedding_content_hash(query)
+    targets = [
+        EmbeddingTarget(target_kind="query", target_id=query_target_id, text=query),
+        *[
+            EmbeddingTarget(
+                target_kind="chunk",
+                target_id=f"{document.document_id}:{chunk.chunk_index}",
+                text=chunk.text,
+            )
+            for _, _, _, document, chunk in scored
+        ],
+    ]
+    lookup = embedding_service.embed_targets(targets)
+    warnings = sorted({f"semantic_retrieval:{error}" for error in lookup.errors})
+    if lookup.missing_keys and "embedding:unavailable" not in lookup.errors:
+        warnings.append(f"semantic_retrieval:missing_embeddings:{len(lookup.missing_keys)}")
+    query_vector = lookup.vectors.get(("query", query_target_id))
+    if query_vector is None:
+        return retrieve_lexical_evidence(scored, limit), sorted(set(warnings))
+    max_lexical = max((item[0] for item in scored), default=0.0)
+    fused_rows: list[tuple[float, float, float, int, int, LocalSourceDocument, DocumentChunk]] = []
+    embedding_model = lookup.model or embedding_service.model
+    for raw_score, document_id, chunk_index, document, chunk in scored:
+        semantic_raw = lookup.vectors.get(("chunk", f"{document_id}:{chunk_index}"))
+        semantic_score: float | None = None
+        if semantic_raw is not None:
+            semantic_score = max(0.0, min(1.0, cosine_similarity(query_vector, semantic_raw)))
+            if semantic_score < min_semantic_score:
+                semantic_score = 0.0
+        lexical_normalized = raw_score / max_lexical if max_lexical > 0.0 else 0.0
+        semantic_component = semantic_score or 0.0
+        if semantic_score is None:
+            fused = lexical_normalized
+        else:
+            fused = (1.0 - weight) * lexical_normalized + weight * semantic_component
+        fused_rows.append(
+            (
+                round(fused, 6),
+                round(raw_score, 6),
+                round(semantic_component, 6),
+                document_id,
+                chunk_index,
+                document,
+                chunk,
+            )
+        )
+    semantic_any = any(row[2] > 0.0 for row in fused_rows)
+    if not semantic_any:
+        return retrieve_lexical_evidence(scored, limit), sorted(set(warnings))
+    fused_rows.sort(key=lambda item: (-item[0], -item[2], -item[1], item[3], item[4]))
+    evidence = [
+        LocalChunkEvidence(
+            document_id=document.document_id,
+            document_title=document.title,
+            chunk_index=chunk.chunk_index,
+            page=chunk.page,
+            score=fused,
+            text=chunk.text,
+            lexical_score=lexical,
+            semantic_score=semantic,
+            embedding_model=embedding_model,
+        )
+        for fused, lexical, semantic, _, _, document, chunk in fused_rows[:limit]
+    ]
+    return evidence, sorted(set(warnings))
+
+
+def retrieve_lexical_evidence(
+    scored: Sequence[tuple[float, int, int, LocalSourceDocument, DocumentChunk]],
+    limit: int,
+) -> list[LocalChunkEvidence]:
+    return [
+        LocalChunkEvidence(
+            document_id=document.document_id,
+            document_title=document.title,
+            chunk_index=chunk.chunk_index,
+            page=chunk.page,
+            score=score,
+            lexical_score=score,
+            text=chunk.text,
+        )
+        for score, _, _, document, chunk in scored[:limit]
+    ]
+
+
+def build_document_semantic_edges(
+    documents: Sequence[LocalSourceDocument],
+    *,
+    embedding_service: CachedEmbeddingService | None,
+    threshold: float = 0.5,
+    max_neighbors: int = 5,
+    max_chars: int = 6000,
+) -> tuple[list[SemanticEdge], list[str]]:
+    """Build semantic edges between documents using cached embeddings."""
+    if embedding_service is None or not embedding_service.available or len(documents) < 2:
+        return [], []
+    targets: list[EmbeddingTarget] = []
+    for document in documents:
+        text = "\n".join([document.title, *(chunk.text for chunk in document.chunks)]).strip()
+        if not text:
+            continue
+        targets.append(
+            EmbeddingTarget(
+                target_kind="document",
+                target_id=str(document.document_id),
+                text=text[:max_chars],
+            )
+        )
+    if len(targets) < 2:
+        return [], []
+    edges, result = embedding_service.semantic_edges(
+        targets,
+        threshold=threshold,
+        max_neighbors=max_neighbors,
+    )
+    warnings = sorted({f"semantic_graph:{error}" for error in result.errors})
+    if result.missing_keys and "embedding:unavailable" not in result.errors:
+        warnings.append(f"semantic_graph:missing_embeddings:{len(result.missing_keys)}")
+    return edges, sorted(set(warnings))
 
 
 def relevant_concepts_and_bridges(
@@ -758,8 +952,17 @@ def render_local_report_markdown(report: LocalDiscoveryReport) -> str:
             f"- Claims: {graph.claim_count}",
             f"- Graph nodes: {graph.graph_nodes}",
             f"- Graph edges: {graph.graph_edges}",
+            f"- Semantic similarity edges: {graph.semantic_edge_count}",
         ]
     )
+    if report.semantic_edges:
+        lines.extend(["", "## Semantic Edges", ""])
+        lines.append("| Source Document | Target Document | Score | Model |")
+        lines.append("|---:|---:|---:|---|")
+        for edge in report.semantic_edges:
+            lines.append(
+                f"| {edge.source_id} | {edge.target_id} | {edge.score:.4f} | {edge.model} |"
+            )
     lines.extend(["", "## Evidence Chunks", ""])
     if report.evidence_chunks:
         lines.extend(

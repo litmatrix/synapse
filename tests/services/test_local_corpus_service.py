@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 
 from synapse.clients.llm import LLMClient
 from synapse.config import IngestionSettings, LLMSettings, Settings
+from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.local_corpus import (
     LocalDiscoveryDraft,
     LocalDiscoveryReport,
@@ -107,6 +108,7 @@ def _service(
     completion: _FakeCompletion | None = None,
     ingestion: IngestionSettings | None = None,
     ocr_fn: Callable[[bytes, int], str] | None = None,
+    embedding_service: CachedEmbeddingService | None = None,
 ) -> tuple[LocalCorpusService, _FakeCompletion]:
     fake = completion or _FakeCompletion()
     service = LocalCorpusService(
@@ -114,6 +116,7 @@ def _service(
         settings=_settings(tmp_path, ingestion=ingestion),
         llm=_llm(engine, fake),
         ocr_fn=ocr_fn,
+        embedding_service=embedding_service,
     )
     return service, fake
 
@@ -781,6 +784,115 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert "# Synapse Local Corpus Discovery Report" in service.get_local_run_report_markdown(
         detail.run_id
     )
+
+
+def test_run_discovery_uses_cached_hybrid_retrieval_and_semantic_edges(
+    tmp_path: Path, engine: Engine
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        calls.append(list(texts))
+        vectors: list[list[float]] = []
+        for text in texts:
+            if "prevents thermal runaway" in text:
+                vectors.append([0.9, 0.1])
+            elif "coolant" in text.lower() and "pump" in text.lower():
+                vectors.append([1.0, 0.0])
+            elif "coolant" in text.lower():
+                vectors.append([0.95, 0.05])
+            else:
+                vectors.append([0.0, 1.0])
+        return vectors
+
+    completion = _FakeCompletion(
+        knowledge_fn=_discovery_knowledge,
+        draft_fn=_grounded_draft,
+    )
+    service, _ = _service(
+        tmp_path,
+        engine,
+        completion=completion,
+        embedding_service=CachedEmbeddingService(
+            embedder=fake_embed,
+            engine=engine,
+            model="embed-local",
+        ),
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. "
+            b"Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow prevents thermal runaway in lithium-ion packs. "
+            b"Thermal runaway degrades pack safety.",
+        ).job_id
+    )
+
+    detail = service.run_discovery("Can coolant flow prevent thermal runaway?")
+    report = detail.report
+    assert report is not None
+    assert report.graph.semantic_edge_count == 1
+    assert len(report.semantic_edges) == 1
+    assert report.semantic_edges[0].model == "embed-local"
+    assert all(chunk.semantic_score is not None for chunk in report.evidence_chunks)
+    assert any(
+        chunk.embedding_model == "embed-local" and chunk.semantic_score is not None
+        for chunk in report.evidence_chunks
+    )
+    assert "Semantic Edges" in service.get_local_run_report_markdown(detail.run_id)
+    provider_calls_after_first = len(calls)
+    assert provider_calls_after_first == 2
+
+    second = service.run_discovery("Can coolant flow prevent thermal runaway?")
+    assert second.report is not None
+    assert second.report.semantic_edges == report.semantic_edges
+    assert len(calls) == provider_calls_after_first
+
+
+def test_run_discovery_gracefully_falls_back_when_embeddings_fail(
+    tmp_path: Path, engine: Engine
+) -> None:
+    completion = _FakeCompletion(
+        knowledge_fn=_discovery_knowledge,
+        draft_fn=_grounded_draft,
+    )
+    failing = CachedEmbeddingService(
+        embedder=lambda texts: (_ for _ in ()).throw(RuntimeError("embedding down")),
+        engine=engine,
+        model="embed-failing",
+    )
+    service, _ = _service(tmp_path, engine, completion=completion, embedding_service=failing)
+    service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. "
+            b"Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow prevents thermal runaway in lithium-ion packs. "
+            b"Thermal runaway degrades pack safety.",
+        ).job_id
+    )
+
+    detail = service.run_discovery("Can coolant flow prevent thermal runaway?")
+
+    report = detail.report
+    assert report is not None
+    assert report.evidence_chunks
+    assert all(chunk.semantic_score is None for chunk in report.evidence_chunks)
+    assert report.semantic_edges == []
+    assert report.graph.semantic_edge_count == 0
+    assert any("semantic_retrieval:embedding:embedding down" in w for w in report.warnings)
+    assert any("semantic_graph:embedding:embedding down" in w for w in report.warnings)
 
 
 def test_run_discovery_validation_and_failed_grounding_marks_run_failed(

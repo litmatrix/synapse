@@ -1674,12 +1674,28 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         st.markdown("**Relevant concepts:** " + ", ".join(report.relevant_concepts))
 
     graph = report.graph
-    metric_cols = st.columns(5)
+    metric_cols = st.columns(6)
     metric_cols[0].metric("Documents", graph.document_count)
     metric_cols[1].metric("Concepts", graph.concept_count)
     metric_cols[2].metric("Claims", graph.claim_count)
     metric_cols[3].metric("Graph nodes", graph.graph_nodes)
     metric_cols[4].metric("Graph edges", graph.graph_edges)
+    metric_cols[5].metric("Semantic edges", graph.semantic_edge_count)
+
+    if report.semantic_edges:
+        st.markdown("#### Semantic edges")
+        st.dataframe(
+            [
+                {
+                    "Source document": edge.source_id,
+                    "Target document": edge.target_id,
+                    "Score": round(edge.score, 4),
+                    "Model": edge.model,
+                }
+                for edge in report.semantic_edges
+            ],
+            hide_index=True,
+        )
 
     st.markdown("#### Evidence chunks")
     if report.evidence_chunks:
@@ -1691,6 +1707,11 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
                     "Chunk": chunk.chunk_index,
                     "Page": chunk.page,
                     "Score": round(chunk.score, 3),
+                    "Lexical": round(chunk.lexical_score, 3),
+                    "Semantic": round(chunk.semantic_score, 3)
+                    if chunk.semantic_score is not None
+                    else "-",
+                    "Embedding model": chunk.embedding_model or "-",
                     "Excerpt": " ".join(chunk.text.split())[:220],
                 }
                 for chunk in report.evidence_chunks
