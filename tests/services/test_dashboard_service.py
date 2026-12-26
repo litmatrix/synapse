@@ -11,6 +11,11 @@ from pydantic import ValidationError
 from sqlalchemy.engine import Engine
 
 from synapse.config import Settings
+from synapse.core.bridge_paths import (
+    BridgePath,
+    BridgePathStep,
+    compute_bridge_path_hash,
+)
 from synapse.core.citation_chase import (
     CitationEdge,
     CitationStep,
@@ -21,6 +26,7 @@ from synapse.core.dossier import Dossier
 from synapse.core.similar_work import SimilarWorkCandidate
 from synapse.db.engine import session_scope
 from synapse.db.repositories import (
+    BridgePathRepository,
     CitationRepository,
     HypothesisRepository,
     RunRepository,
@@ -213,6 +219,43 @@ def test_citation_chase_run_request_options_and_detail(
     assert stored_path.nodes == ["101", "103"]
     assert stored_path.directions == ["references"]
     assert stored_path.steps[0]["citing_pmid"] == "101"
+
+
+def test_run_detail_includes_persisted_bridge_paths(
+    tmp_path: Path, engine: Engine, pipeline_fakes: Any
+) -> None:
+    fakes = pipeline_fakes()
+    service = _service(tmp_path, engine, fakes)
+    outcome = service.run_pipeline(RunRequest(entity_a="fish oil", entity_c="raynaud"))
+    assert outcome.success is True
+    assert outcome.run_id is not None
+    nodes = ["MESH:A0", "MESH:B1", "MESH:C0"]
+    path = BridgePath(
+        path_hash=compute_bridge_path_hash(nodes),
+        path_kind="multi_hop",
+        rank=1,
+        nodes=nodes,
+        labels=["A", "Bridge", "C"],
+        community_ids=["C01", "C02", "C02"],
+        crosses_communities=True,
+        hops=2,
+        score=0.77,
+        score_components={"edge_support": 0.9},
+        source_anchors=["MESH:A0"],
+        target_anchors=["MESH:C0"],
+        steps=[
+            BridgePathStep(source="MESH:A0", target="MESH:B1", kind="claim", weight=1.5),
+            BridgePathStep(source="MESH:B1", target="MESH:C0", kind="claim", weight=1.2),
+        ],
+        supporting_pmids=["101", "201"],
+        supporting_claims=["claim-a"],
+        supporting_evidence=["A affects bridge."],
+    )
+    with session_scope(engine) as session:
+        BridgePathRepository(session).replace_paths(outcome.run_id, [path])
+
+    detail = service.get_run(outcome.run_id)
+    assert [stored.model_dump() for stored in detail.bridge_paths] == [path.model_dump()]
 
 
 def test_similar_work_request_options_and_detail(

@@ -562,6 +562,8 @@ def test_dashboard_corpus_tab_uploads_runs_and_downloads(
     assert "Mechanism chain: Coolant Flow → Thermal Runaway" in captions
     assert "Grounded in the uploaded cooling note." in marks
     assert "Bridge candidates" in marks
+    assert "Communities" in marks
+    assert "Bridge paths" in marks
     assert "Relevant concepts:" in marks
     assert any(
         label == "Download JSON report" for label in [button.label for button in at.download_button]

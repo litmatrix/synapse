@@ -681,6 +681,27 @@ def _render_bridges(detail: RunDetail) -> None:
         ],
         hide_index=True,
     )
+    if detail.bridge_paths:
+        st.markdown("#### Bridge paths")
+        st.dataframe(
+            [
+                {
+                    "Rank": path.rank,
+                    "Kind": path.path_kind,
+                    "Hops": path.hops,
+                    "Score": round(path.score, 4),
+                    "Path": " → ".join(path.labels or path.nodes),
+                    "Communities": ", ".join(
+                        community_id for community_id in path.community_ids if community_id
+                    ),
+                    "Crosses communities": path.crosses_communities,
+                    "PMIDs": ", ".join(path.supporting_pmids),
+                    "Evidence": " | ".join(path.supporting_evidence[:3]),
+                }
+                for path in detail.bridge_paths
+            ],
+            hide_index=True,
+        )
 
 
 def _render_verification_reports(detail: RunDetail) -> None:
@@ -1674,13 +1695,52 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         st.markdown("**Relevant concepts:** " + ", ".join(report.relevant_concepts))
 
     graph = report.graph
-    metric_cols = st.columns(6)
+    metric_cols = st.columns(7)
     metric_cols[0].metric("Documents", graph.document_count)
     metric_cols[1].metric("Concepts", graph.concept_count)
     metric_cols[2].metric("Claims", graph.claim_count)
     metric_cols[3].metric("Graph nodes", graph.graph_nodes)
     metric_cols[4].metric("Graph edges", graph.graph_edges)
     metric_cols[5].metric("Semantic edges", graph.semantic_edge_count)
+    metric_cols[6].metric("Communities", graph.community_count)
+
+    st.markdown("#### Communities")
+    if report.communities:
+        st.dataframe(
+            [
+                {
+                    "Community": community.label,
+                    "Size": community.size,
+                    "Members": ", ".join(community.members),
+                }
+                for community in report.communities
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("No graph communities were detected.")
+
+    st.markdown("#### Bridge paths")
+    if report.bridge_paths:
+        st.dataframe(
+            [
+                {
+                    "Rank": path.rank,
+                    "Kind": path.path_kind,
+                    "Hops": path.hops,
+                    "Score": round(path.score, 4),
+                    "Path": " → ".join(path.labels or path.nodes),
+                    "Crosses communities": path.crosses_communities,
+                    "Documents": ", ".join(path.supporting_documents),
+                    "Claims": ", ".join(path.supporting_claims),
+                    "Evidence": " | ".join(path.supporting_evidence[:3]),
+                }
+                for path in report.bridge_paths
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("No bridge paths were identified.")
 
     if report.semantic_edges:
         st.markdown("#### Semantic edges")
