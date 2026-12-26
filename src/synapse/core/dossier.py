@@ -46,7 +46,7 @@ from synapse.db.repositories import (
     PaperRepository,
     RunRepository,
 )
-from synapse.domains.base import DomainProfile, ValidationTemplate
+from synapse.domains.base import DomainProfile, ValidationTemplate, scoring_profile_hash
 from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 
 PROTOCOL_PROMPT_VERSION = BIOMEDICAL_PROFILE.validation.version
@@ -202,6 +202,9 @@ class Provenance(_StrictModel):
     domain_profile_version: str = "1"
     concept_schema: str = "biomedical-concepts:1"
     claim_schema: str = "biomedical-claims:1"
+    validation_template: str = "biomedical-experimental-protocol:protocol-v1"
+    scoring_profile_hash: str = ""
+    scoring_thresholds: dict[str, float] = Field(default_factory=dict)
 
 
 class Dossier(_StrictModel):
@@ -232,6 +235,26 @@ class DossierConstraints(BaseModel):
         if self.semi_novel_threshold > self.novel_threshold:
             raise ValueError("semi_novel_threshold must not exceed novel_threshold")
         return self
+
+
+def resolve_dossier_thresholds(
+    constraints: DossierConstraints,
+    profile: DomainProfile,
+) -> tuple[float, float]:
+    """Resolve novelty thresholds with profile defaults and explicit overrides."""
+    defaults = DossierConstraints()
+    novel = constraints.novel_threshold
+    semi = constraints.semi_novel_threshold
+    if "novel_threshold" not in constraints.model_fields_set or novel == defaults.novel_threshold:
+        novel = profile.scoring.thresholds.novel_threshold
+    if (
+        "semi_novel_threshold" not in constraints.model_fields_set
+        or semi == defaults.semi_novel_threshold
+    ):
+        semi = profile.scoring.thresholds.semi_novel_threshold
+    if semi > novel:
+        raise ValueError("semi_novel_threshold must not exceed novel_threshold")
+    return novel, semi
 
 
 @dataclass(frozen=True)
@@ -812,6 +835,12 @@ def render_dossier_markdown(dossier: Dossier) -> str:
             f"- Rubrics: confidence=`{dossier.provenance.rubrics.confidence}`, "
             f"novelty=`{dossier.provenance.rubrics.novelty}`, "
             f"bridge=`{dossier.provenance.rubrics.bridge_scoring}`",
+            f"- Validation template: `{dossier.provenance.validation_template}`",
+            f"- Scoring profile hash: `{dossier.provenance.scoring_profile_hash}`",
+            "- Novelty thresholds: "
+            + ", ".join(
+                f"{key}={value:.1f}" for key, value in dossier.provenance.scoring_thresholds.items()
+            ),
             f"- Verification: synthesis passed={dossier.provenance.verification.synthesis.passed}, "
             f"critic passed={dossier.provenance.verification.critic.passed}, "
             f"protocol passed={dossier.provenance.verification.protocol.passed}",
@@ -1173,6 +1202,10 @@ class DossierStage:
             verified_pmids=allowed_pmids,
             scoring_profile=scoring_profile,
         )
+        novel_threshold, semi_novel_threshold = resolve_dossier_thresholds(
+            constraints,
+            profile,
+        )
         novelty = compute_novelty_score(
             direct_cooccurrence_count=int(
                 context.disjointness_summary["direct_cooccurrence_count"]
@@ -1192,8 +1225,8 @@ class DossierStage:
                 else None
             ),
             specificity_penalty=float(context.bridge_details.get("specificity_penalty", 0.0)),
-            novel_threshold=constraints.novel_threshold,
-            semi_novel_threshold=constraints.semi_novel_threshold,
+            novel_threshold=novel_threshold,
+            semi_novel_threshold=semi_novel_threshold,
             direct_cooccurrence_checked=bool(
                 context.disjointness_summary.get("direct_cooccurrence_checked", True)
             ),
@@ -1330,6 +1363,12 @@ class DossierStage:
             domain_profile_version=profile.version,
             concept_schema=f"{profile.concepts.id}:{profile.concepts.version}",
             claim_schema=f"{profile.claims.id}:{profile.claims.version}",
+            validation_template=f"{profile.validation.id}:{profile.validation.version}",
+            scoring_profile_hash=scoring_profile_hash(scoring_profile),
+            scoring_thresholds={
+                "novel": novel_threshold,
+                "semi_novel": semi_novel_threshold,
+            },
         )
         dossier = Dossier(
             generated_at=utcnow().isoformat(),
@@ -1383,6 +1422,12 @@ class DossierStage:
             "scoring_versions": {
                 "confidence": confidence.rubric_version,
                 "novelty": novelty.rubric_version,
+            },
+            "validation_template": f"{profile.validation.id}:{profile.validation.version}",
+            "scoring_profile_hash": scoring_profile_hash(scoring_profile),
+            "scoring_thresholds": {
+                "novel": novel_threshold,
+                "semi_novel": semi_novel_threshold,
             },
             "attempts": {
                 "protocol": protocol_attempts,

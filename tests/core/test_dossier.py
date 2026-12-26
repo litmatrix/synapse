@@ -29,6 +29,7 @@ from synapse.core.dossier import (
     build_protocol_repair_messages,
     build_warnings,
     render_dossier_markdown,
+    resolve_dossier_thresholds,
     verify_protocol,
 )
 from synapse.core.scoring import (
@@ -65,6 +66,7 @@ from synapse.db.repositories import (
     PaperRepository,
     RunRepository,
 )
+from synapse.domains.base import ScoringThresholds, scoring_profile_hash
 from synapse.domains.biomedical import BIOMEDICAL_PROFILE
 
 BRIDGE = "MESH:B1"
@@ -993,3 +995,62 @@ def test_dossier_stage_validates_run_and_hypothesis(engine: Engine, tmp_path: An
         RunRepository(session).set_manifest(run_id, manifest)
     with pytest.raises(ValueError):
         stage.run(run_id)
+
+
+def test_dossier_stage_uses_profile_thresholds_and_records_provenance(
+    engine: Engine, tmp_path: Any
+) -> None:
+    run_id, _ = _seed_dossier_run(engine)
+    scoring = BIOMEDICAL_PROFILE.scoring.model_copy(
+        update={
+            "thresholds": ScoringThresholds(
+                novel_threshold=99.0,
+                semi_novel_threshold=60.0,
+            )
+        }
+    )
+    profile = BIOMEDICAL_PROFILE.model_copy(
+        update={
+            "name": "threshold-domain",
+            "version": "3",
+            "scoring": scoring,
+        }
+    )
+    completion = _FakeCompletion([_fake_response(_valid_protocol())])
+    stage = DossierStage(
+        engine=engine,
+        llm=_llm(engine, completion),
+        output_dir=tmp_path / "reports",
+        domain_profile=profile,
+    )
+
+    result = stage.run(run_id)
+
+    assert result.dossier.scores.novelty.thresholds == {
+        "novel": 99.0,
+        "semi_novel": 60.0,
+    }
+    assert result.novelty_status is NoveltyStatus.SEMI_NOVEL
+    assert result.dossier.provenance.validation_template == (
+        "biomedical-experimental-protocol:protocol-v1"
+    )
+    assert result.dossier.provenance.scoring_profile_hash == scoring_profile_hash(scoring)
+    assert result.dossier.provenance.scoring_thresholds == {
+        "novel": 99.0,
+        "semi_novel": 60.0,
+    }
+    markdown = result.markdown
+    assert "- Validation template: `biomedical-experimental-protocol:protocol-v1`" in markdown
+    assert f"- Scoring profile hash: `{scoring_profile_hash(scoring)}`" in markdown
+    assert "- Novelty thresholds: novel=99.0, semi_novel=60.0" in markdown
+    with session_scope(engine) as session:
+        run = session.get(Run, run_id)
+        assert run is not None
+        manifest = run.manifest["dossier"]
+        assert manifest["validation_template"] == ("biomedical-experimental-protocol:protocol-v1")
+        assert manifest["scoring_profile_hash"] == scoring_profile_hash(scoring)
+        assert manifest["scoring_thresholds"] == {"novel": 99.0, "semi_novel": 60.0}
+
+    explicit = DossierConstraints(novel_threshold=50.0, semi_novel_threshold=30.0)
+    assert resolve_dossier_thresholds(explicit, profile) == (50.0, 30.0)
+    assert resolve_dossier_thresholds(DossierConstraints(), profile) == (99.0, 60.0)
