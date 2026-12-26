@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +88,33 @@ def _optional_updates(**values: Any) -> dict[str, Any]:
     return {key: value for key, value in values.items() if value is not None}
 
 
+def _merge_mapping(
+    base: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in overrides.items():
+        existing = merged.get(key)
+        if isinstance(existing, Mapping) and isinstance(value, Mapping):
+            merged[key] = _merge_mapping(existing, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _parse_profile_overrides(values: Sequence[str] | None) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for raw in values or ():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid --domain-profile-override JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("--domain-profile-override must be a JSON object")
+        merged = _merge_mapping(merged, parsed)
+    return merged
+
+
 def _resolve_retrieval_mode(
     value: str | None,
     *,
@@ -108,6 +137,8 @@ def _build_run_config(
     entity_a: str | None,
     entity_c: str | None,
     domain_profile: str | None,
+    domain_profile_file: Path | None,
+    domain_profile_overrides: dict[str, Any],
     retrieval_mode: str | None,
     seed_a: list[str] | None,
     seed_c: list[str] | None,
@@ -277,6 +308,8 @@ def _build_run_config(
         entity_a_text=entity_a or "",
         entity_c_text=entity_c or "",
         domain_profile=domain_profile or "biomedical",
+        domain_profile_file=domain_profile_file,
+        domain_profile_overrides=domain_profile_overrides,
         retrieval_mode=resolved_mode,
         seed_papers_a=tuple(SeedPaper.from_text(item) for item in (seed_a or ())),
         seed_papers_c=tuple(SeedPaper.from_text(item) for item in (seed_c or ())),
@@ -380,6 +413,16 @@ def run(
     c: str | None = typer.Option(None, "--c", help="Target entity C (endpoint/disease)."),
     domain_profile: str | None = typer.Option(
         None, "--domain-profile", help="Domain profile id (default: biomedical)."
+    ),
+    domain_profile_file: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--domain-profile-file",
+        help="Load a domain profile JSON/TOML file instead of the registry profile.",
+    ),
+    domain_profile_override: list[str] | None = typer.Option(  # noqa: B008
+        None,
+        "--domain-profile-override",
+        help="JSON object deep-merged into the domain profile (repeatable).",
     ),
     retrieval_mode: str | None = typer.Option(
         None,
@@ -547,6 +590,7 @@ def run(
         resolved_claim_extraction = (
             True if claim_extraction else (False if no_claim_extraction else None)
         )
+        profile_overrides = _parse_profile_overrides(domain_profile_override)
         if resume is not None:
             has_new_config = (
                 any(
@@ -555,6 +599,8 @@ def run(
                         a,
                         c,
                         domain_profile,
+                        domain_profile_file,
+                        domain_profile_override,
                         retrieval_mode,
                         seed_a,
                         seed_c,
@@ -605,6 +651,8 @@ def run(
                     entity_a=a,
                     entity_c=c,
                     domain_profile=domain_profile,
+                    domain_profile_file=domain_profile_file,
+                    domain_profile_overrides=profile_overrides,
                     retrieval_mode=retrieval_mode,
                     seed_a=seed_a,
                     seed_c=seed_c,
@@ -682,6 +730,8 @@ def run(
                 entity_a=a,
                 entity_c=c,
                 domain_profile=domain_profile,
+                domain_profile_file=domain_profile_file,
+                domain_profile_overrides=profile_overrides,
                 retrieval_mode=retrieval_mode,
                 seed_a=seed_a,
                 seed_c=seed_c,
@@ -1007,6 +1057,16 @@ def corpus_run(
     domain_profile: str = typer.Option(
         "engineering", "--domain-profile", help="Domain profile id for local corpus discovery."
     ),
+    domain_profile_file: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--domain-profile-file",
+        help="Load a domain profile JSON/TOML file for local discovery.",
+    ),
+    domain_profile_override: list[str] | None = typer.Option(  # noqa: B008
+        None,
+        "--domain-profile-override",
+        help="JSON object deep-merged into the domain profile (repeatable).",
+    ),
     force_extract: bool = typer.Option(
         False, "--force-extract", help="Re-extract concepts and claims before discovery."
     ),
@@ -1024,6 +1084,8 @@ def corpus_run(
             query,
             document_ids=list(document_id) if document_id else None,
             domain_profile=domain_profile,
+            domain_profile_file=domain_profile_file,
+            domain_profile_overrides=_parse_profile_overrides(domain_profile_override),
             force_extract=force_extract,
         )
         _print_corpus_run(detail)

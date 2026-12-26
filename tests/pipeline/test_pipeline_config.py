@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -17,6 +20,7 @@ from synapse.core.seeds import RetrievalMode, SeedExpansionConstraints, SeedPape
 from synapse.core.similar_work import SimilarWorkConstraints
 from synapse.domains import registry as domain_registry
 from synapse.domains.biomedical import BIOMEDICAL_PROFILE
+from synapse.domains.engineering import ENGINEERING_PROFILE
 from synapse.pipeline.config import RunConfig, code_versions
 
 
@@ -463,3 +467,84 @@ def test_seed_mode_fingerprints_and_snapshot_roundtrip() -> None:
     assert reordered.fingerprint() == hybrid.fingerprint()
     assert snapshot["config"]["retrieval_mode"] == "hybrid"
     assert snapshot["config"]["seed_papers_a"] == [{"kind": "pmid", "value": "101"}]
+
+
+def test_domain_profile_overrides_and_file_affect_fingerprint_and_snapshot(
+    tmp_path: Path,
+) -> None:
+    base = RunConfig(entity_a_text="fish oil", entity_c_text="raynaud")
+    assert base.domain_profile_file is None
+    assert base.domain_profile_overrides == {}
+    assert "domain_profile" not in base._fingerprint_payload()
+
+    overridden = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        domain_profile_overrides={
+            "scoring": {
+                "thresholds": {
+                    "novel_threshold": 85.0,
+                    "semi_novel_threshold": 45.0,
+                }
+            },
+            "validation": {"version": "custom-validation-v2"},
+        },
+    )
+    assert overridden.fingerprint() != base.fingerprint()
+    payload = overridden._fingerprint_payload()
+    assert payload["domain_profile"]["name"] == "biomedical"
+    assert payload["domain_profile"]["version"] == "1"
+    assert payload["domain_profile"]["overrides"]["validation"]["version"] == (
+        "custom-validation-v2"
+    )
+    assert len(payload["domain_profile"]["profile_hash"]) == 64
+    resolved = overridden.resolve_domain_profile()
+    assert resolved.scoring.thresholds.novel_threshold == 85.0
+    assert resolved.validation.version == "custom-validation-v2"
+    snapshot = overridden.to_snapshot()
+    assert snapshot["config_hash"] == overridden.fingerprint()
+    reloaded = RunConfig.model_validate(snapshot["config"])
+    assert reloaded == overridden
+    assert reloaded.fingerprint() == overridden.fingerprint()
+    assert reloaded.resolve_domain_profile().scoring.thresholds.novel_threshold == 85.0
+
+    profile_path = tmp_path / "engineering.json"
+    profile_path.write_text(
+        json.dumps(ENGINEERING_PROFILE.model_dump(mode="json")),
+        encoding="utf-8",
+    )
+    from_file = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        domain_profile="engineering",
+        domain_profile_file=profile_path,
+    )
+    assert from_file.fingerprint() != base.fingerprint()
+    assert from_file.resolve_domain_profile().name == "engineering"
+    file_payload = from_file._fingerprint_payload()
+    assert file_payload["domain_profile"]["name"] == "engineering"
+    assert len(file_payload["domain_profile"]["profile_hash"]) == 64
+    file_snapshot = from_file.to_snapshot()
+    file_reloaded = RunConfig.model_validate(file_snapshot["config"])
+    assert file_reloaded.fingerprint() == from_file.fingerprint()
+    assert file_reloaded.resolve_domain_profile().name == "engineering"
+
+    with pytest.raises(ValidationError, match="domain profile file not found"):
+        RunConfig(
+            entity_a_text="fish oil",
+            entity_c_text="raynaud",
+            domain_profile_file=tmp_path / "missing.json",
+        )
+    with pytest.raises(ValidationError, match="invalid domain profile overrides"):
+        RunConfig(
+            entity_a_text="fish oil",
+            entity_c_text="raynaud",
+            domain_profile_overrides={
+                "scoring": {
+                    "thresholds": {
+                        "novel_threshold": 30.0,
+                        "semi_novel_threshold": 60.0,
+                    }
+                }
+            },
+        )
