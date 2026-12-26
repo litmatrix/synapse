@@ -79,6 +79,27 @@ flowchart LR
    with `communities`, `bridge_paths`, `patterns`, `pattern_version`,
    `graph.community_count`, and profile/validation/scoring provenance fields.
 
+## Library, collections, notes, and reading lists
+
+The local **Library** is a single-workspace organizational layer built with
+additive tables (`0013_add_library_collections`) and no changes to retrieval or
+run configuration:
+
+- `collections` stores projects, collections, and reading lists through a
+  `kind` field with optional soft archiving (`archived_at`); hard delete is
+  explicit.
+- `saved_papers` references any `papers.id` (PubMed or uploaded local
+  document), `collection_papers` stores ordered membership, and
+  `saved_paper_tags` / `collection_tags` join normalized `tags`.
+- `notes` attach to exactly one of collection, saved paper, pipeline run, or
+  local run using nullable FKs plus a CHECK constraint.
+- `collection_runs` and `collection_local_runs` link pipeline/local runs with
+  distinct foreign keys; links are idempotent and do not alter cached runs.
+- `LibraryService` owns all transactional CRUD and summary/detail projection;
+  CLI `synapse collections ...`, the dashboard **Library** tab, and contextual
+  dashboard run controls call this service. The dashboard app remains thin and
+  imports only Streamlit and `synapse.services`.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical

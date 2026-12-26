@@ -14,6 +14,13 @@ from synapse.db.repositories.documents import DocumentRepository
 from synapse.db.repositories.embeddings import EmbeddingRepository
 from synapse.db.repositories.entities import EntityRepository
 from synapse.db.repositories.hypotheses import HypothesisRepository
+from synapse.db.repositories.library import (
+    CollectionRepository,
+    NoteRepository,
+    SavedPaperRepository,
+    TagRepository,
+    normalize_tag_name,
+)
 from synapse.db.repositories.local_corpus import (
     ClaimExtractionCacheRepository,
     IngestionRepository,
@@ -34,6 +41,7 @@ __all__ = [
     "BridgeRepository",
     "CitationRepository",
     "ClaimExtractionCacheRepository",
+    "CollectionRepository",
     "CooccurrenceRepository",
     "DocumentRepository",
     "EmbeddingRepository",
@@ -45,10 +53,14 @@ __all__ = [
     "LocalKnowledgeRepository",
     "LocalRunRepository",
     "MentionRepository",
+    "NoteRepository",
     "PaperEmbeddingRepository",
     "PaperRepository",
     "RunRepository",
+    "SavedPaperRepository",
     "SimilarWorkRepository",
+    "TagRepository",
     "canonical_request_key",
     "compute_prompt_hash",
+    "normalize_tag_name",
 ]

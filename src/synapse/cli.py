@@ -27,6 +27,7 @@ from synapse.core.seeds import (
 )
 from synapse.core.similar_work import SimilarWorkConstraints, parse_similar_work_methods
 from synapse.core.synthesis import SynthesisConstraints
+from synapse.db.base import CollectionKind
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.repositories import RunRepository
@@ -41,10 +42,16 @@ from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
 from synapse.services import (
+    CollectionCreate,
+    CollectionUpdate,
     IngestionJobSummary,
     LocalCorpusError,
     LocalCorpusService,
     LocalRunDetail,
+    NoteCreate,
+    NoteUpdate,
+    TagCreate,
+    create_library_service,
     create_local_corpus_service,
 )
 
@@ -62,6 +69,12 @@ corpus_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(corpus_app, name="corpus")
+library_app = typer.Typer(
+    name="collections",
+    help="Manage collections, saved papers, tags, notes, and run links.",
+    no_args_is_help=True,
+)
+app.add_typer(library_app, name="collections")
 
 
 @app.callback(invoke_without_command=True)
@@ -1163,6 +1176,487 @@ def corpus_run(
     finally:
         if service is not None:
             service.close()
+
+
+def _collection_kind(value: str) -> CollectionKind:
+    try:
+        return CollectionKind(value.strip().casefold())
+    except ValueError as exc:
+        allowed = ", ".join(kind.value for kind in CollectionKind)
+        raise ValueError(f"invalid collection kind {value!r}; choose from: {allowed}") from exc
+
+
+def _with_library_service(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = create_library_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+@library_app.command("create")
+def library_create(
+    name: str = typer.Argument(..., help="Collection, project, or reading-list name."),
+    kind: str = typer.Option("collection", "--kind", help="project, collection, or reading_list."),
+    description: str = typer.Option("", "--description"),
+) -> None:
+    """Create a collection, project, or reading list."""
+    try:
+        payload = CollectionCreate(
+            name=name,
+            kind=_collection_kind(kind),
+            description=description,
+        )
+        summary = _with_library_service(lambda service: service.create_collection(payload))
+        summary_console.print(f"Created {summary.kind.value} {summary.id}: {summary.name}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("list")
+def library_list(
+    include_archived: bool = typer.Option(False, "--include-archived"),
+    kind: str | None = typer.Option(None, "--kind"),
+) -> None:
+    """List collections."""
+    try:
+        resolved_kind = _collection_kind(kind) if kind is not None else None
+        collections = _with_library_service(
+            lambda service: service.list_collections(
+                include_archived=include_archived,
+                kind=resolved_kind,
+            )
+        )
+        if not collections:
+            summary_console.print("No collections.")
+            return
+        for item in collections:
+            state = "archived" if item.archived else "active"
+            summary_console.print(
+                f"{item.id} | {item.kind.value} | {state} | "
+                f"{item.paper_count} papers | {item.tag_count} tags | "
+                f"{item.note_count} notes | {item.pipeline_run_count + item.local_run_count} runs | "
+                f"{item.name}"
+            )
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("show")
+def library_show(collection_id: str = typer.Argument(...)) -> None:
+    """Show a collection with its saved papers, tags, notes, and linked runs."""
+    try:
+        detail = _with_library_service(lambda service: service.get_collection(collection_id))
+        collection = detail.collection
+        summary_console.print(f"{collection.id}: {collection.name} ({collection.kind.value})")
+        shortcut = "archived" if collection.archived else "active"
+        summary_console.print(
+            f"State: {shortcut} | Papers: {collection.paper_count} | "
+            f"Tags: {collection.tag_count} | Notes: {collection.note_count} | "
+            f"Runs: {collection.pipeline_run_count + collection.local_run_count}"
+        )
+        if collection.description:
+            summary_console.print(f"Description: {collection.description}")
+        for paper in detail.papers:
+            paper_tags = ", ".join(tag.name for tag in paper.tags) or "-"
+            summary_console.print(
+                f"  Paper {paper.paper_id} (saved {paper.saved_paper_id}) pos={paper.position}: "
+                f"{paper.title} | tags={paper_tags} | notes={paper.note_count}"
+            )
+        for tag in detail.tags:
+            summary_console.print(f"  Tag {tag.id}: {tag.name}")
+        for note in detail.notes:
+            summary_console.print(f"  Note {note.id}: {note.title or '-'} | {note.body[:120]}")
+        for run in detail.runs:
+            summary_console.print(f"  {run.run_kind} run {run.run_id} ({run.status}): {run.label}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("update")
+def library_update(
+    collection_id: str = typer.Argument(...),
+    name: str | None = typer.Option(None, "--name"),
+    kind: str | None = typer.Option(None, "--kind"),
+    description: str | None = typer.Option(None, "--description"),
+) -> None:
+    """Update collection metadata."""
+    try:
+        payload = CollectionUpdate(
+            name=name,
+            kind=_collection_kind(kind) if kind is not None else None,
+            description=description,
+        )
+        summary = _with_library_service(
+            lambda service: service.update_collection(collection_id, payload)
+        )
+        summary_console.print(f"Updated {summary.id}: {summary.name}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("archive")
+def library_archive(collection_id: str = typer.Argument(...)) -> None:
+    """Archive a collection (default non-destructive action)."""
+    try:
+        summary = _with_library_service(lambda service: service.archive_collection(collection_id))
+        summary_console.print(f"Archived {summary.id}: {summary.name}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("unarchive")
+def library_unarchive(collection_id: str = typer.Argument(...)) -> None:
+    """Restore an archived collection."""
+    try:
+        summary = _with_library_service(lambda service: service.unarchive_collection(collection_id))
+        summary_console.print(f"Unarchived {summary.id}: {summary.name}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("delete")
+def library_delete(
+    collection_id: str = typer.Argument(...),
+    hard: bool = typer.Option(False, "--hard", help="Permanently delete instead of archiving."),
+) -> None:
+    """Archive a collection by default, or permanently delete it with --hard."""
+    try:
+        _with_library_service(lambda service: service.delete_collection(collection_id, hard=hard))
+        if hard:
+            summary_console.print(f"Deleted {collection_id} permanently.")
+        else:
+            summary_console.print(f"Archived {collection_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("save-paper")
+def library_save_paper(paper_id: int = typer.Argument(..., min=1)) -> None:
+    """Save a paper (PubMed paper or uploaded document) to the library."""
+    try:
+        saved = _with_library_service(lambda service: service.save_paper(paper_id))
+        summary_console.print(f"Saved paper {saved.paper_id} as {saved.id}: {saved.title}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("saved")
+def library_saved(limit: int = typer.Option(100, "--limit", min=1)) -> None:
+    """List globally saved papers."""
+    try:
+        saved_papers = _with_library_service(lambda service: service.list_saved_papers(limit=limit))
+        if not saved_papers:
+            summary_console.print("No saved papers.")
+            return
+        for saved in saved_papers:
+            tags = ", ".join(tag.name for tag in saved.tags)
+            summary_console.print(
+                f"{saved.id} | paper={saved.paper_id} | {saved.title} | tags={tags or '-'}"
+            )
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("unsave-paper")
+def library_unsave_paper(saved_paper_id: str = typer.Argument(...)) -> None:
+    """Remove a saved paper and its memberships, tags, and notes."""
+    try:
+        _with_library_service(lambda service: service.unsave_paper(saved_paper_id))
+        summary_console.print(f"Unsaved {saved_paper_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("add-paper")
+def library_add_paper(
+    collection_id: str = typer.Argument(...),
+    paper_id: int = typer.Argument(..., min=1),
+    position: int | None = typer.Option(None, "--position", min=0),
+) -> None:
+    """Add a paper to a collection, auto-saving it if needed."""
+    try:
+        paper = _with_library_service(
+            lambda service: service.add_paper_to_collection(
+                collection_id,
+                paper_id,
+                position=position,
+            )
+        )
+        summary_console.print(
+            f"Added paper {paper.paper_id} to {collection_id} as {paper.saved_paper_id} "
+            f"at position {paper.position}: {paper.title}"
+        )
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("remove-paper")
+def library_remove_paper(
+    collection_id: str = typer.Argument(...),
+    paper_id: int = typer.Argument(..., min=1),
+) -> None:
+    """Remove a paper from a collection without unsaving it globally."""
+    try:
+        _with_library_service(
+            lambda service: service.remove_paper_from_collection(collection_id, paper_id)
+        )
+        summary_console.print(f"Removed paper {paper_id} from {collection_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("tags")
+def library_tags() -> None:
+    """List all tags."""
+    try:
+        tags = _with_library_service(lambda service: service.list_tags())
+        if not tags:
+            summary_console.print("No tags.")
+            return
+        for tag in tags:
+            summary_console.print(f"{tag.id} | {tag.name} | color={tag.color or '-'}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("create-tag")
+def library_create_tag(
+    name: str = typer.Argument(...),
+    color: str | None = typer.Option(None, "--color"),
+) -> None:
+    """Create or reuse a tag."""
+    try:
+        payload = TagCreate(name=name, color=color)
+        tag = _with_library_service(lambda service: service.create_tag(payload))
+        summary_console.print(f"Tag {tag.id}: {tag.name}")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("tag-paper")
+def library_tag_paper(
+    saved_paper_id: str = typer.Argument(...),
+    tag_name: str = typer.Argument(...),
+    color: str | None = typer.Option(None, "--color"),
+) -> None:
+    """Attach a tag to a saved paper."""
+    try:
+        tag = _with_library_service(
+            lambda service: service.add_tag_to_saved_paper(saved_paper_id, tag_name, color=color)
+        )
+        summary_console.print(f"Tagged saved paper {saved_paper_id} with {tag.name}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("untag-paper")
+def library_untag_paper(
+    saved_paper_id: str = typer.Argument(...),
+    tag: str = typer.Argument(...),
+) -> None:
+    """Detach a tag from a saved paper by id or name."""
+    try:
+        _with_library_service(
+            lambda service: service.remove_tag_from_saved_paper(saved_paper_id, tag)
+        )
+        summary_console.print(f"Removed tag {tag} from saved paper {saved_paper_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("tag-collection")
+def library_tag_collection(
+    collection_id: str = typer.Argument(...),
+    tag_name: str = typer.Argument(...),
+    color: str | None = typer.Option(None, "--color"),
+) -> None:
+    """Attach a tag to a collection."""
+    try:
+        tag = _with_library_service(
+            lambda service: service.add_tag_to_collection(collection_id, tag_name, color=color)
+        )
+        summary_console.print(f"Tagged collection {collection_id} with {tag.name}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("untag-collection")
+def library_untag_collection(
+    collection_id: str = typer.Argument(...),
+    tag: str = typer.Argument(...),
+) -> None:
+    """Detach a tag from a collection by id or name."""
+    try:
+        _with_library_service(
+            lambda service: service.remove_tag_from_collection(collection_id, tag)
+        )
+        summary_console.print(f"Removed tag {tag} from collection {collection_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("delete-tag")
+def library_delete_tag(tag_id: str = typer.Argument(...)) -> None:
+    """Delete a tag and detach it from all targets."""
+    try:
+        _with_library_service(lambda service: service.delete_tag(tag_id))
+        summary_console.print(f"Deleted tag {tag_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("note")
+def library_note(
+    body: str = typer.Option(..., "--body"),
+    title: str | None = typer.Option(None, "--title"),
+    collection_id: str | None = typer.Option(None, "--collection-id"),
+    saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+) -> None:
+    """Create a note attached to exactly one collection, saved paper, or run."""
+    try:
+        payload = NoteCreate(
+            body=body,
+            title=title,
+            collection_id=collection_id,
+            saved_paper_id=saved_paper_id,
+            run_id=run_id,
+            local_run_id=local_run_id,
+        )
+        note = _with_library_service(lambda service: service.create_note(payload))
+        summary_console.print(
+            f"Created note {note.id} on {note.target_kind} {note.target_id}: {note.body[:120]}"
+        )
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("notes")
+def library_notes(
+    collection_id: str | None = typer.Option(None, "--collection-id"),
+    saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+) -> None:
+    """List notes for one target."""
+    try:
+        notes = _with_library_service(
+            lambda service: service.list_notes(
+                collection_id=collection_id,
+                saved_paper_id=saved_paper_id,
+                run_id=run_id,
+                local_run_id=local_run_id,
+            )
+        )
+        if not notes:
+            summary_console.print("No notes.")
+            return
+        for note in notes:
+            summary_console.print(
+                f"{note.id} | {note.target_kind}={note.target_id} | "
+                f"{note.title or '-'} | {note.body[:120]}"
+            )
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("update-note")
+def library_update_note(
+    note_id: str = typer.Argument(...),
+    title: str | None = typer.Option(None, "--title"),
+    body: str | None = typer.Option(None, "--body"),
+) -> None:
+    """Update a note's title and/or body."""
+    try:
+        payload = NoteUpdate(
+            title=title,
+            body=body,
+        )
+        if title is None and body is None:
+            raise ValueError("provide --title and/or --body")
+        note = _with_library_service(lambda service: service.update_note(note_id, payload))
+        summary_console.print(f"Updated note {note.id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("delete-note")
+def library_delete_note(note_id: str = typer.Argument(...)) -> None:
+    """Delete a note."""
+    try:
+        _with_library_service(lambda service: service.delete_note(note_id))
+        summary_console.print(f"Deleted note {note_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("link-run")
+def library_link_run(
+    collection_id: str = typer.Argument(...),
+    run_id: str = typer.Argument(...),
+    local: bool = typer.Option(False, "--local", help="Link a local corpus run instead."),
+) -> None:
+    """Link a pipeline or local run to a collection."""
+    try:
+        linked = _with_library_service(
+            lambda service: (
+                service.link_local_run(collection_id, run_id)
+                if local
+                else service.link_run(collection_id, run_id)
+            )
+        )
+        summary_console.print(f"Linked {linked.run_kind} run {linked.run_id} to {collection_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@library_app.command("unlink-run")
+def library_unlink_run(
+    collection_id: str = typer.Argument(...),
+    run_id: str = typer.Argument(...),
+    local: bool = typer.Option(False, "--local", help="Unlink a local corpus run instead."),
+) -> None:
+    """Unlink a pipeline or local run from a collection."""
+    try:
+        _with_library_service(
+            lambda service: (
+                service.unlink_local_run(collection_id, run_id)
+                if local
+                else service.unlink_run(collection_id, run_id)
+            )
+        )
+        summary_console.print(f"Unlinked run {run_id} from {collection_id}.")
+    except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
 
 
 def main() -> None:

@@ -28,9 +28,15 @@ from synapse.core.local_corpus import (
     LocalHypothesis,
 )
 from synapse.core.similar_work import SimilarWorkCandidate
+from synapse.db.base import PaperSource
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
-from synapse.db.repositories import CitationRepository, SimilarWorkRepository
+from synapse.db.repositories import (
+    CitationRepository,
+    PaperRepository,
+    RunRepository,
+    SimilarWorkRepository,
+)
 from synapse.domains.base import DocumentKnowledge, ExtractedClaim, ExtractedConcept
 from synapse.pipeline import runner as runner_module
 from synapse.services import DashboardService, LocalCorpusService, RunRequest
@@ -808,3 +814,71 @@ def test_dashboard_app_imports_only_service_layer() -> None:
             assert root in allowed_roots, f"unexpected dashboard import: {module}"
     forbidden = ("synapse.db", "synapse.pipeline", "synapse.core", "sqlalchemy", "litellm")
     assert not any(module.startswith(forbidden) for module in imported)
+
+
+def test_dashboard_library_tab_manages_collections_papers_notes_and_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _configure_env(tmp_path, monkeypatch)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            paper = PaperRepository(session).upsert(
+                source=PaperSource.PUBMED,
+                source_id="101",
+                pmid="101",
+                title="Coolant Flow Study",
+                abstract="Coolant flow improves thermal stability.",
+            )
+            run = RunRepository(session).create_run("fish oil", "raynaud")
+            paper_id = paper.id
+            run_id = run.id
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert "Library" in [getattr(tab, "label", str(tab)) for tab in at.tabs]
+    assert "No collections yet" in _info_text(at)
+
+    at.text_input(key="library_new_name").input("Battery Safety")
+    create = next(button for button in at.button if button.key == "library_create_button")
+    create.click().run()
+    _run_until(at, lambda: any("Created" in s.value for s in at.success))
+    assert not at.exception
+    assert at.selectbox(key="library_collection_selector").value
+
+    at.text_input(key="library_add_paper_id").input(str(paper_id))
+    add_paper = next(button for button in at.button if button.key == "library_add_paper_button")
+    add_paper.click().run()
+    _run_until(at, lambda: any("Added paper" in s.value for s in at.success))
+
+    at.text_input(key="library_collection_tag_name").input("Thermal Safety")
+    add_tag = next(
+        button for button in at.button if button.key == "library_add_collection_tag_button"
+    )
+    add_tag.click().run()
+    _run_until(at, lambda: any("Tagged" in s.value for s in at.success))
+
+    at.text_input(key="library_note_title").input("Plan")
+    at.text_input(key="library_note_body").input("Run validation tests.")
+    add_note = next(button for button in at.button if button.key == "library_add_note_button")
+    add_note.click().run()
+    _run_until(at, lambda: any("Created note" in s.value for s in at.success))
+
+    at.text_input(key="library_link_run_id").input(str(run_id))
+    link_run = next(button for button in at.button if button.key == "library_link_run_button")
+    link_run.click().run()
+    _run_until(at, lambda: any("Linked pipeline run" in s.value for s in at.success))
+
+    assert not at.exception
+    frames = _dataframe_text(at)
+    for expected in (
+        "Coolant Flow Study",
+        "Thermal Safety",
+        "Run validation tests.",
+        "fish oil → raynaud",
+    ):
+        assert expected in frames

@@ -12,14 +12,19 @@ from synapse.services import (
     CitationMapEdge,
     CitationMapNode,
     CitationMapView,
+    CollectionCreate,
+    CollectionKind,
     DashboardService,
+    LibraryService,
     LocalCorpusService,
     LocalDocumentSummary,
+    NoteCreate,
     RunDetail,
     RunListItem,
     RunProgress,
     RunRequest,
     create_dashboard_service,
+    create_library_service,
     create_local_corpus_service,
     parse_profile_overrides,
 )
@@ -853,7 +858,45 @@ def _render_retrieval_provenance(detail: RunDetail) -> None:
         st.warning(warning)
 
 
-def _render_provenance(detail: RunDetail, service: DashboardService) -> None:
+def _render_link_run_to_collection(
+    library_service: LibraryService | None,
+    *,
+    run_kind: str,
+    run_id: str,
+) -> None:
+    if library_service is None:
+        return
+    try:
+        collections = library_service.list_collections()
+    except Exception:
+        return
+    if not collections:
+        return
+    labels = {item.id: f"{item.kind.value} · {item.name}" for item in collections}
+    with st.expander("Add to collection"):
+        selected = st.selectbox(
+            "Collection",
+            options=[item.id for item in collections],
+            format_func=lambda cid: labels.get(cid, cid),
+            key=f"link_{run_kind}_run_collection_{run_id}",
+        )
+        if st.button("Link run to collection", key=f"link_{run_kind}_run_button_{run_id}"):
+            try:
+                if run_kind == "local":
+                    linked = library_service.link_local_run(selected, run_id)
+                else:
+                    linked = library_service.link_run(selected, run_id)
+            except Exception as exc:
+                st.error(str(exc))
+            else:
+                st.success(f"Linked {linked.run_kind} run {linked.run_id} to {selected}.")
+
+
+def _render_provenance(
+    detail: RunDetail,
+    service: DashboardService,
+    library_service: LibraryService | None = None,
+) -> None:
     summary = detail.summary
     _render_run_header(detail)
     st.markdown("#### Stage statuses")
@@ -1026,6 +1069,12 @@ def _render_provenance(detail: RunDetail, service: DashboardService) -> None:
             for citation in dossier.citations
         ],
         hide_index=True,
+    )
+
+    _render_link_run_to_collection(
+        library_service,
+        run_kind="pipeline",
+        run_id=detail.summary.run_id,
     )
 
     st.markdown("#### Artifacts")
@@ -1666,7 +1715,11 @@ def _render_corpus_documents(service: LocalCorpusService) -> list[LocalDocumentS
     return documents
 
 
-def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
+def _render_local_run_detail(
+    service: LocalCorpusService,
+    run_id: str,
+    library_service: LibraryService | None = None,
+) -> None:
     try:
         detail = service.get_local_run(run_id)
     except Exception as exc:
@@ -1687,6 +1740,12 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         return
 
     st.markdown(f"**Summary:** {report.summary}")
+    _render_link_run_to_collection(
+        library_service,
+        run_kind="local",
+        run_id=detail.run_id,
+    )
+
     st.markdown("#### Local report provenance")
     st.markdown(
         f"- Domain profile: `{report.domain_profile}` v`{report.domain_profile_version}`\n"
@@ -1935,7 +1994,10 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         st.warning(warning)
 
 
-def _render_corpus_tab(service: LocalCorpusService) -> None:
+def _render_corpus_tab(
+    service: LocalCorpusService,
+    library_service: LibraryService | None = None,
+) -> None:
     st.header("Local Corpus")
     st.caption(
         "Upload PDF, DOCX, Markdown, or text documents, extract grounded concepts "
@@ -2081,7 +2143,383 @@ def _render_corpus_tab(service: LocalCorpusService) -> None:
         key="corpus_run_selector",
     )
     st.session_state["corpus_selected_run_id"] = selected_run_id
-    _render_local_run_detail(service, selected_run_id)
+    _render_local_run_detail(service, selected_run_id, library_service)
+
+
+def _library_flash(message: str) -> None:
+    st.session_state["flash_message"] = message
+    st.rerun()
+
+
+def _render_library_tab(service: LibraryService) -> None:
+    st.header("Library")
+    st.caption(
+        "Organize saved papers into collections, projects, and reading lists with "
+        "tags, notes, and linked pipeline/local runs."
+    )
+    try:
+        include_archived = st.checkbox(
+            "Include archived collections",
+            value=False,
+            key="library_include_archived",
+        )
+        with st.expander("Create collection", expanded=False):
+            new_name = st.text_input("Name", key="library_new_name")
+            new_kind = st.selectbox(
+                "Kind",
+                options=[kind.value for kind in CollectionKind],
+                index=0,
+                key="library_new_kind",
+            )
+            new_description = st.text_input("Description", key="library_new_description")
+            if st.button("Create collection", key="library_create_button"):
+                try:
+                    summary = service.create_collection(
+                        CollectionCreate(
+                            name=new_name,
+                            kind=CollectionKind(new_kind),
+                            description=new_description,
+                        )
+                    )
+                except Exception as exc:
+                    st.error(f"Could not create collection: {exc}")
+                else:
+                    _library_flash(f"Created {summary.kind.value} {summary.id}: {summary.name}")
+
+        collections = service.list_collections(include_archived=bool(include_archived))
+        if not collections:
+            st.info("No collections yet. Create one to organize saved papers and runs.")
+            selected_collection_id = None
+        else:
+            labels = {
+                item.id: (
+                    f"{item.kind.value} · {item.name}{' (archived)' if item.archived else ''}"
+                )
+                for item in collections
+            }
+            collection_ids = [item.id for item in collections]
+            if st.session_state.get("library_collection_selector") not in collection_ids:
+                st.session_state["library_collection_selector"] = collection_ids[0]
+            selected_collection_id = st.selectbox(
+                "Select collection",
+                options=collection_ids,
+                format_func=lambda cid: labels.get(cid, cid),
+                key="library_collection_selector",
+            )
+
+        if selected_collection_id is not None:
+            detail = service.get_collection(selected_collection_id)
+            collection = detail.collection
+            st.markdown(f"### {collection.name}")
+            state = "archived" if collection.archived else "active"
+            st.caption(
+                f"`{collection.kind.value}` · {state} · {collection.id} · "
+                f"papers {collection.paper_count} · tags {collection.tag_count} · "
+                f"notes {collection.note_count} · runs "
+                f"{collection.pipeline_run_count + collection.local_run_count}"
+            )
+            if collection.description:
+                st.markdown(collection.description)
+            action_col1, action_col2 = st.columns(2)
+            with action_col1:
+                if collection.archived:
+                    if st.button("Restore collection", key="library_unarchive_button"):
+                        try:
+                            service.unarchive_collection(collection.id)
+                        except Exception as exc:
+                            st.error(str(exc))
+                        else:
+                            _library_flash(f"Restored {collection.id}.")
+                else:
+                    if st.button("Archive collection", key="library_archive_button"):
+                        try:
+                            service.archive_collection(collection.id)
+                        except Exception as exc:
+                            st.error(str(exc))
+                        else:
+                            _library_flash(f"Archived {collection.id}.")
+            with action_col2, st.expander("Danger zone"):
+                confirm_delete = st.checkbox(
+                    "Confirm permanent delete",
+                    key="library_hard_delete_confirm",
+                )
+                if st.button(
+                    "Delete permanently",
+                    key="library_hard_delete_button",
+                    disabled=not confirm_delete,
+                ):
+                    try:
+                        service.delete_collection(collection.id, hard=True)
+                    except Exception as exc:
+                        st.error(str(exc))
+                    else:
+                        _library_flash(f"Deleted {collection.id} permanently.")
+
+            st.markdown("#### Saved papers in collection")
+            if detail.papers:
+                st.dataframe(
+                    [
+                        {
+                            "Position": paper.position,
+                            "Paper ID": paper.paper_id,
+                            "Saved paper ID": paper.saved_paper_id,
+                            "Title": paper.title,
+                            "PMID": paper.pmid or "-",
+                            "DOI": paper.doi or "-",
+                            "Year": paper.pub_year or "-",
+                            "Tags": ", ".join(tag.name for tag in paper.tags),
+                            "Notes": paper.note_count,
+                        }
+                        for paper in detail.papers
+                    ],
+                    hide_index=True,
+                )
+                remove_options = [paper.paper_id for paper in detail.papers]
+                remove_labels = {
+                    paper.paper_id: f"{paper.paper_id} · {paper.title[:60]}"
+                    for paper in detail.papers
+                }
+                paper_to_remove = st.selectbox(
+                    "Remove paper from collection",
+                    options=remove_options,
+                    format_func=lambda pid: remove_labels.get(pid, str(pid)),
+                    key="library_remove_paper_selector",
+                )
+                if st.button("Remove paper", key="library_remove_paper_button"):
+                    try:
+                        service.remove_paper_from_collection(collection.id, int(paper_to_remove))
+                    except Exception as exc:
+                        st.error(str(exc))
+                    else:
+                        _library_flash(f"Removed paper {paper_to_remove} from {collection.id}.")
+            else:
+                st.write("No saved papers in this collection.")
+            add_paper_col1, add_paper_col2 = st.columns([2, 1])
+            with add_paper_col1:
+                add_paper_id = st.text_input(
+                    "Add paper by ID (auto-saves to library)",
+                    key="library_add_paper_id",
+                )
+            with add_paper_col2:
+                st.write("")
+                if st.button("Add paper", key="library_add_paper_button"):
+                    try:
+                        paper_id = int(add_paper_id.strip())
+                        added = service.add_paper_to_collection(collection.id, paper_id)
+                    except Exception as exc:
+                        st.error(str(exc))
+                    else:
+                        _library_flash(f"Added paper {added.paper_id} to {collection.id}.")
+
+            st.markdown("#### Collection tags")
+            if detail.tags:
+                st.dataframe(
+                    [
+                        {
+                            "ID": tag.id,
+                            "Name": tag.name,
+                            "Normalized": tag.normalized_name,
+                            "Color": tag.color or "-",
+                        }
+                        for tag in detail.tags
+                    ],
+                    hide_index=True,
+                )
+                tag_remove = st.selectbox(
+                    "Remove tag from collection",
+                    options=[tag.id for tag in detail.tags],
+                    format_func=lambda tid: next(
+                        (tag.name for tag in detail.tags if tag.id == tid),
+                        tid,
+                    ),
+                    key="library_remove_collection_tag_selector",
+                )
+                if st.button("Remove tag", key="library_remove_collection_tag_button"):
+                    try:
+                        service.remove_tag_from_collection(collection.id, tag_remove)
+                    except Exception as exc:
+                        st.error(str(exc))
+                    else:
+                        _library_flash(f"Removed tag from {collection.id}.")
+            else:
+                st.write("No collection tags.")
+            tag_name = st.text_input("Add collection tag", key="library_collection_tag_name")
+            tag_color = st.text_input(
+                "Tag color (optional)",
+                key="library_collection_tag_color",
+            )
+            if st.button("Add tag", key="library_add_collection_tag_button"):
+                try:
+                    tag = service.add_tag_to_collection(
+                        collection.id,
+                        tag_name,
+                        color=tag_color or None,
+                    )
+                except Exception as exc:
+                    st.error(str(exc))
+                else:
+                    _library_flash(f"Tagged {collection.id} with {tag.name}.")
+
+            st.markdown("#### Collection notes")
+            if detail.notes:
+                st.dataframe(
+                    [
+                        {
+                            "ID": note.id,
+                            "Title": note.title or "-",
+                            "Body": note.body,
+                            "Updated": note.updated_at,
+                        }
+                        for note in detail.notes
+                    ],
+                    hide_index=True,
+                )
+                note_remove = st.selectbox(
+                    "Delete note",
+                    options=[note.id for note in detail.notes],
+                    format_func=lambda nid: next(
+                        (
+                            f"{note.title or 'Note'} · {note.body[:50]}"
+                            for note in detail.notes
+                            if note.id == nid
+                        ),
+                        nid,
+                    ),
+                    key="library_remove_collection_note_selector",
+                )
+                if st.button("Delete note", key="library_delete_collection_note_button"):
+                    try:
+                        service.delete_note(note_remove)
+                    except Exception as exc:
+                        st.error(str(exc))
+                    else:
+                        _library_flash("Deleted note.")
+            else:
+                st.write("No notes for this collection.")
+            note_title = st.text_input("Note title (optional)", key="library_note_title")
+            note_body = st.text_input("Note body", key="library_note_body")
+            if st.button("Add note", key="library_add_note_button"):
+                try:
+                    note = service.create_note(
+                        NoteCreate(
+                            title=note_title or None,
+                            body=note_body,
+                            collection_id=collection.id,
+                        )
+                    )
+                except Exception as exc:
+                    st.error(str(exc))
+                else:
+                    _library_flash(f"Created note {note.id}.")
+
+            st.markdown("#### Linked runs")
+            if detail.runs:
+                st.dataframe(
+                    [
+                        {
+                            "Kind": run.run_kind,
+                            "Run ID": run.run_id,
+                            "Label": run.label,
+                            "Status": run.status,
+                            "Linked at": run.linked_at,
+                        }
+                        for run in detail.runs
+                    ],
+                    hide_index=True,
+                )
+                run_remove_options = [f"{run.run_kind}:{run.run_id}" for run in detail.runs]
+                run_remove = st.selectbox(
+                    "Unlink run",
+                    options=run_remove_options,
+                    key="library_unlink_run_selector",
+                )
+                if st.button("Unlink run", key="library_unlink_run_button"):
+                    try:
+                        kind, run_id = run_remove.split(":", 1)
+                        if kind == "local":
+                            service.unlink_local_run(collection.id, run_id)
+                        else:
+                            service.unlink_run(collection.id, run_id)
+                    except Exception as exc:
+                        st.error(str(exc))
+                    else:
+                        _library_flash(f"Unlinked run {run_remove}.")
+            else:
+                st.write("No linked runs.")
+            link_run_id = st.text_input(
+                "Link pipeline or local run ID",
+                key="library_link_run_id",
+            )
+            link_local = st.checkbox("Local corpus run", key="library_link_run_local")
+            if st.button("Link run", key="library_link_run_button"):
+                try:
+                    if link_local:
+                        linked = service.link_local_run(collection.id, link_run_id.strip())
+                    else:
+                        linked = service.link_run(collection.id, link_run_id.strip())
+                except Exception as exc:
+                    st.error(str(exc))
+                else:
+                    _library_flash(
+                        f"Linked {linked.run_kind} run {linked.run_id} to {collection.id}."
+                    )
+
+        st.markdown("### Saved papers library")
+        saved_papers = service.list_saved_papers(limit=100)
+        if saved_papers:
+            st.dataframe(
+                [
+                    {
+                        "Saved paper ID": saved.id,
+                        "Paper ID": saved.paper_id,
+                        "Title": saved.title,
+                        "Source": saved.source,
+                        "PMID": saved.pmid or "-",
+                        "DOI": saved.doi or "-",
+                        "Year": saved.pub_year or "-",
+                        "Tags": ", ".join(tag.name for tag in saved.tags),
+                        "Notes": saved.note_count,
+                        "Saved at": saved.saved_at,
+                    }
+                    for saved in saved_papers
+                ],
+                hide_index=True,
+            )
+            unsave_selector = st.selectbox(
+                "Unsave paper",
+                options=[saved.id for saved in saved_papers],
+                format_func=lambda sid: next(
+                    (
+                        f"{saved.paper_id} · {saved.title[:70]}"
+                        for saved in saved_papers
+                        if saved.id == sid
+                    ),
+                    sid,
+                ),
+                key="library_unsave_paper_selector",
+            )
+            if st.button("Unsave paper", key="library_unsave_paper_button"):
+                try:
+                    service.unsave_paper(unsave_selector)
+                except Exception as exc:
+                    st.error(str(exc))
+                else:
+                    _library_flash(f"Unsaved {unsave_selector}.")
+        else:
+            st.write("No saved papers yet.")
+        save_paper_id = st.text_input(
+            "Save paper by ID",
+            key="library_save_paper_id",
+        )
+        if st.button("Save paper", key="library_save_paper_button"):
+            try:
+                saved = service.save_paper(int(save_paper_id.strip()))
+            except Exception as exc:
+                st.error(str(exc))
+            else:
+                _library_flash(f"Saved paper {saved.paper_id} as {saved.id}.")
+    except Exception as exc:
+        st.error(f"Library unavailable: {exc}")
 
 
 st.title("Synapse")
@@ -2144,9 +2582,22 @@ if selected_run_id is not None:
     except LookupError as exc:
         st.error(str(exc))
 
-run_tab, dossier_tab, citation_map_tab, bridges_tab, provenance_tab, corpus_tab = st.tabs(
-    ["Run New", "Dossier", "Citation Map", "Bridges", "Provenance", "Corpus"]
-)
+try:
+    library_service = create_library_service()
+    library_init_error: str | None = None
+except Exception as exc:
+    library_service = None
+    library_init_error = str(exc)
+
+(
+    run_tab,
+    dossier_tab,
+    citation_map_tab,
+    bridges_tab,
+    provenance_tab,
+    corpus_tab,
+    library_tab,
+) = st.tabs(["Run New", "Dossier", "Citation Map", "Bridges", "Provenance", "Corpus", "Library"])
 
 with run_tab:
     _render_run_form(service)
@@ -2180,7 +2631,7 @@ with provenance_tab:
     if detail is None:
         st.info("No run selected.")
     else:
-        _render_provenance(detail, service)
+        _render_provenance(detail, service, library_service)
 
 with corpus_tab:
     try:
@@ -2189,4 +2640,11 @@ with corpus_tab:
         st.error(f"Could not initialize local corpus: {exc}")
         local_service = None
     if local_service is not None:
-        _render_corpus_tab(local_service)
+        _render_corpus_tab(local_service, library_service)
+
+
+with library_tab:
+    if library_service is not None:
+        _render_library_tab(library_service)
+    else:
+        st.error(f"Could not initialize library: {library_init_error}")

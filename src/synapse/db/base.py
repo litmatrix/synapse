@@ -96,6 +96,12 @@ class NoveltyStatus(StrEnum):
     KNOWN = "known"
 
 
+class CollectionKind(StrEnum):
+    PROJECT = "project"
+    COLLECTION = "collection"
+    READING_LIST = "reading_list"
+
+
 def enum_type(enum_cls: type[StrEnum], name: str) -> SAEnum:
     """Build a portable VARCHAR-backed enum column type using member values."""
     return SAEnum(

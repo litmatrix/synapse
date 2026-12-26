@@ -24,6 +24,9 @@ cited, testable mechanistic hypothesis.
 > mechanism transfers in local discovery reports. Domain profiles declare
 > scoring specs/thresholds and validation templates, support JSON/TOML profile
 > loading and deep overrides, and drive generic structured-plan verification.
+> A local **Library** adds typed collections/projects/reading lists, saved
+> papers, tags, notes, and pipeline/local run links without changing discovery
+> behavior.
 
 ## Architecture
 
@@ -159,6 +162,19 @@ uv run synapse corpus list --jobs                 # documents + queue provenance
 uv run synapse corpus run "How can coolant flow prevent thermal runaway?" \
   --document-id 1 --document-id 2 \
   --json-out ./local-report.json --markdown-out ./local-report.md
+
+# Library collections, saved papers, tags, notes, and run links
+uv run synapse collections create "Battery Safety" --kind project
+uv run synapse collections list
+uv run synapse collections save-paper 1
+uv run synapse collections add-paper <collection-id> 1
+uv run synapse collections tag-paper <saved-paper-id> "thermal"
+uv run synapse collections note --collection-id <collection-id> --body "Follow up."
+uv run synapse collections link-run <collection-id> <run-id>
+uv run synapse collections link-run <collection-id> <local-run-id> --local
+uv run synapse collections show <collection-id>
+uv run synapse collections archive <collection-id>
+uv run synapse collections delete <collection-id> --hard
 ```
 
 `synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
@@ -225,6 +241,10 @@ server with Ctrl+C in the shell.
   inputs, and displays/downloads the grounded report JSON and Markdown
   including local report provenance, communities, bridge paths, detected
   contradictions/gaps/cross-domain transfers, and structured validation plans.
+- The **Library** tab creates/archives collections, projects, and reading
+  lists; adds/removes saved papers; attaches tags and notes; links pipeline and
+  local runs; and lists the global saved-paper library. Run views also expose
+  contextual "Add to collection" controls.
 
 ## Local Corpus Mode
 
@@ -304,6 +324,34 @@ metrics, parameters, constraints, failure modes, tools, and other; claims use
 the engineering relation vocabulary and chain roles (`cause`, `mechanism`,
 `effect`). Local corpus LLM calls are logged in `llm_calls` with `run_id=NULL`
 because they are separate from biomedical pipeline runs.
+
+## Library, Collections & Notes
+
+Synapse remains a single-local-workspace application (no user/auth model yet).
+Library data is organized with additive tables and does not change retrieval,
+discovery corpora, config hashes, or cached runs unless a user explicitly
+organizes items:
+
+- **Collections** (`collections`) are typed containers with `kind` =
+  `project`, `collection`, or `reading_list`. They start flat (no enforced
+  hierarchy), with `archived_at` for non-destructive archiving and hard delete
+  available only as an explicit action.
+- **Saved papers** (`saved_papers`) reference any canonical `papers.id` row,
+  including PubMed papers and uploaded local documents; one saved record exists
+  per paper. Collection membership is stored in `collection_papers` with a
+  `position` field for reading-list ordering.
+- **Tags** (`tags`) have case/whitespace-normalized unique names and explicit
+  join tables (`saved_paper_tags`, `collection_tags`).
+- **Notes** (`notes`) attach to exactly one target: a collection, saved paper,
+  pipeline run, or local run, enforced with nullable foreign keys plus a CHECK
+  constraint.
+- **Run links** use explicit foreign-key tables (`collection_runs`,
+  `collection_local_runs`) for pipeline and local runs; links are idempotent
+  and preserve cached run state/config fingerprints.
+- **Archive/delete semantics**: collections archive by default and can be
+  restored; `--hard`/`hard=True` permanently deletes. Removing a paper from a
+  collection keeps it globally saved. Unsaving removes its memberships, tags,
+  and paper notes. Deleting collections/runs/papers cascades link rows.
 
 ## Universal Graph & Discovery
 
@@ -649,6 +697,9 @@ Key tables:
   expansion/cross-corpus discovery paths, and step provenance)
 - `bridge_paths` (run-scoped community-aware universal-graph paths with
   scores, community crossings, support provenance, and steps)
+- `collections`, `saved_papers`, `collection_papers`, `tags`,
+  `saved_paper_tags`, `collection_tags`, `notes`, `collection_runs`, and
+  `collection_local_runs` (local library organization and run links)
 - `similar_work_candidates` and `paper_embeddings` (run-scoped Similar Work
   candidate evidence and legacy per-paper embedding cache)
 - `text_embeddings` (generic content-hash-aware embedding cache keyed by target
@@ -772,8 +823,11 @@ src/synapse/
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
 │   ├── bridge_paths.py   # bounded community-aware bridge path search/scoring
-│   ├── patterns.py       # contradiction, gap, and cross-domain transfer detectors
-│   ├── validation.py     # generic structured validation plans and verification
+- `bridge_paths` (run-scoped community-aware universal-graph paths with
+  scores, community crossings, support provenance, and steps)
+- `collections`, `saved_papers`, `collection_papers`, `tags`,
+  `saved_paper_tags`, `collection_tags`, `notes`, `collection_runs`, and
+  `collection_local_runs` (local library organization and run links)
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
@@ -798,13 +852,14 @@ src/synapse/
 ├── services/
 │   ├── __init__.py
 │   ├── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
+│   ├── library.py     # collections, saved papers, tags, notes, and run links service
 │   └── local_corpus.py # upload queue, extraction, and local discovery service
 └── db/
     ├── base.py        # declarative base, enums, UTC datetime type
     ├── engine.py      # engine factory, SQLite pragmas, session scope
     ├── models.py      # SQLAlchemy ORM models including document sections/chunks
     ├── migrations.py  # programmatic Alembic helpers
-    └── repositories/  # paper, document, local corpus, entity, mention, run, cache repos
+    └── repositories/  # paper, document, library, local corpus, entity, mention, run, cache repos
 tests/                 # offline unit, integration, and dashboard AppTest suites
 app/dashboard.py       # thin Streamlit dashboard over synapse.services
 ```

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from synapse.db.base import (
     Base,
+    CollectionKind,
     EntityType,
     MentionSource,
     NoveltyStatus,
@@ -604,3 +605,153 @@ class LocalRun(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class Collection(Base):
+    __tablename__ = "collections"
+    __table_args__ = (Index("ix_collections_kind_archived_at", "kind", "archived_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    kind: Mapped[CollectionKind] = mapped_column(
+        enum_type(CollectionKind, "collection_kind"),
+        nullable=False,
+        default=CollectionKind.COLLECTION,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=text("''")
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class SavedPaper(Base):
+    __tablename__ = "saved_papers"
+    __table_args__ = (
+        UniqueConstraint("paper_id"),
+        Index("ix_saved_papers_saved_at", "saved_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    saved_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class CollectionPaper(Base):
+    __tablename__ = "collection_papers"
+    __table_args__ = (
+        Index("ix_collection_papers_saved_paper_id", "saved_paper_id"),
+        Index(
+            "ix_collection_papers_collection_id_position",
+            "collection_id",
+            "position",
+        ),
+    )
+
+    collection_id: Mapped[str] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    saved_paper_id: Mapped[str] = mapped_column(
+        ForeignKey("saved_papers.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class Tag(Base):
+    __tablename__ = "tags"
+    __table_args__ = (UniqueConstraint("normalized_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_name: Mapped[str] = mapped_column(Text, nullable=False)
+    color: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class SavedPaperTag(Base):
+    __tablename__ = "saved_paper_tags"
+    __table_args__ = (Index("ix_saved_paper_tags_tag_id", "tag_id"),)
+
+    saved_paper_id: Mapped[str] = mapped_column(
+        ForeignKey("saved_papers.id", ondelete="CASCADE"), primary_key=True
+    )
+    tag_id: Mapped[str] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class CollectionTag(Base):
+    __tablename__ = "collection_tags"
+    __table_args__ = (Index("ix_collection_tags_tag_id", "tag_id"),)
+
+    collection_id: Mapped[str] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    tag_id: Mapped[str] = mapped_column(ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class Note(Base):
+    __tablename__ = "notes"
+    __table_args__ = (
+        CheckConstraint(
+            "(CASE WHEN collection_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN saved_paper_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN run_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN local_run_id IS NOT NULL THEN 1 ELSE 0 END) = 1",
+            name="exactly_one_target",
+        ),
+        Index("ix_notes_collection_id", "collection_id"),
+        Index("ix_notes_saved_paper_id", "saved_paper_id"),
+        Index("ix_notes_run_id", "run_id"),
+        Index("ix_notes_local_run_id", "local_run_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    collection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=True
+    )
+    saved_paper_id: Mapped[str | None] = mapped_column(
+        ForeignKey("saved_papers.id", ondelete="CASCADE"), nullable=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), nullable=True
+    )
+    local_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("local_runs.id", ondelete="CASCADE"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class CollectionRun(Base):
+    __tablename__ = "collection_runs"
+    __table_args__ = (Index("ix_collection_runs_run_id", "run_id"),)
+
+    collection_id: Mapped[str] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
+    linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class CollectionLocalRun(Base):
+    __tablename__ = "collection_local_runs"
+    __table_args__ = (Index("ix_collection_local_runs_local_run_id", "local_run_id"),)
+
+    collection_id: Mapped[str] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    local_run_id: Mapped[str] = mapped_column(
+        ForeignKey("local_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
