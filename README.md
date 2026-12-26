@@ -17,7 +17,9 @@ cited, testable mechanistic hypothesis.
 > **Phase 2 local corpus mode** adds PDF/DOCX/Markdown/text upload, ingestion
 > queueing, parsing with OCR fallback, grounded concept/claim extraction,
 > document-concept-claim graphs, and PubMed-free local discovery for engineering
-> and scientific documents.
+> and scientific documents. The shared universal graph layer detects
+> deterministic communities and searches bounded, evidence-scored bridge paths
+> across Stage 3 biomedical runs and local-corpus discovery.
 
 ## Architecture
 
@@ -125,6 +127,11 @@ uv run synapse run --retrieval-mode seed-papers \
 # Optional span-verified claim extraction from abstracts (disabled by default)
 uv run synapse run --a "fish oil" --c "raynaud" --claim-extraction \
   --max-claims-per-document 20 --claim-max-batches-per-document 4
+
+# Bound universal-graph bridge path search in Stage 3
+uv run synapse run --a "fish oil" --c "raynaud" \
+  --bridge-path-max-hops 3 --bridge-path-max-paths 50 \
+  --bridge-path-max-paths-per-source 5
 
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
@@ -241,7 +248,9 @@ local default).
   `document_concepts`/`document_claims`; successful extractions are cached per
   content hash/profile/prompt/schema version with rejected-item warning counts
   recorded in the extraction marker.
-- **Local discovery**: builds a document-concept-claim NetworkX graph, ranks
+- **Local discovery**: builds a document-concept-claim NetworkX graph wrapped
+  in the shared `UniversalGraph` abstraction, detects deterministic greedy-
+  modularity communities (with connected-component fallback), ranks
   query-relevant concepts and cross-document bridge candidates using
   betweenness centrality, claim support, document spread, and lexical
   relevance, retrieves top evidence chunks with deterministic BM25 plus optional
@@ -249,14 +258,19 @@ local default).
   similarity edges to the graph when embedding chunks/documents are available.
   Hybrid retrieval fuses normalized BM25 and cosine scores (`lexical_score`,
   `semantic_score`, `embedding_model` on evidence chunks); semantic edges are
-  reported under `semantic_edges` and `graph.semantic_edge_count`. If no
+  reported under `semantic_edges` and `graph.semantic_edge_count`. Bounded
+  path search (`core/bridge_paths.py`) connects query-relevant and bridge
+  concept nodes with evidence-scored direct/multi-hop paths, recording
+  community crossing, hops, support provenance, and truncation reasons under
+  `bridge_paths` (plus `communities` and `graph.community_count`). If no
   embedding model is configured, or the provider fails, retrieval falls back to
   BM25 and the run records explicit `semantic_retrieval:*`/`semantic_graph:*`
   warnings instead of failing. The LLM is asked for a typed
   `LocalDiscoveryDraft`; mechanism chains and evidence quotes are verified
   against the exact local chunks. Reports persist to `local_runs` and to
-  `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`; failures are
-  recorded on the run and surfaced with the error.
+  `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`, and Markdown /
+  dashboard views render communities and bridge paths; failures are recorded on
+  the run and surfaced with the error.
 
 Engineering concepts cover systems, components, materials, processes, methods,
 metrics, parameters, constraints, failure modes, tools, and other; claims use
@@ -479,10 +493,19 @@ an LLM call:
 - Applies support thresholds, deterministic candidate caps, and tie-breaking by
   support then entity ID; writes the top-K to `run_bridges` with counts,
   component details, and sorted supporting PMIDs.
+- Builds a bounded universal graph from run-corpus entity co-mentions and
+  stored claims (aliases resolve to entity nodes; unmatched claim terms become
+  `concept:` nodes), detects deterministic communities, and searches bounded
+  simple bridge paths from A-side to C-side anchors with weighted scoring
+  (edge support, evidence coverage, community crossing, specificity, brevity).
+- Persists ranked paths idempotently to `bridge_paths` and records graph,
+  community, anchor, truncation, and path provenance under
+  `runs.manifest["bridge_scoring"]["bridge_paths"]`.
 - Derives novelty flags from Stage 1 direct co-occurrence and citation links
   and records scoring constraints, counts, novelty, and corpus background stats
   in `runs.manifest["bridge_scoring"]`.
-- Scoring formula version: `bridge-score-v1`.
+- Scoring formula version: `bridge-score-v1`; bridge path version:
+  `bridge-path-v1`; universal graph version: `universal-graph-v1`.
 
 ## Grounded Synthesis (Stage 4)
 
@@ -553,6 +576,8 @@ Key tables:
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
 - `citation_edges` and `discovery_paths` (run-scoped citation graph edges,
   expansion/cross-corpus discovery paths, and step provenance)
+- `bridge_paths` (run-scoped community-aware universal-graph paths with
+  scores, community crossings, support provenance, and steps)
 - `similar_work_candidates` and `paper_embeddings` (run-scoped Similar Work
   candidate evidence and legacy per-paper embedding cache)
 - `text_embeddings` (generic content-hash-aware embedding cache keyed by target
@@ -672,6 +697,9 @@ src/synapse/
 │   ├── evidence.py       # exact/normalized evidence-span verification and claim keys
 │   ├── claims.py         # shared claim verification/aggregation and biomedical claim stage
 │   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
+│   ├── communities.py    # deterministic shared greedy-modularity communities
+│   ├── universal_graph.py # shared graph wrapper, community detection, summaries
+│   ├── bridge_paths.py   # bounded community-aware bridge path search/scoring
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
