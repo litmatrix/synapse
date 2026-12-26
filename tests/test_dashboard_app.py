@@ -564,6 +564,7 @@ def test_dashboard_corpus_tab_uploads_runs_and_downloads(
     assert "Bridge candidates" in marks
     assert "Communities" in marks
     assert "Bridge paths" in marks
+    assert "Detected patterns" in marks
     assert "Relevant concepts:" in marks
     assert any(
         label == "Download JSON report" for label in [button.label for button in at.download_button]
@@ -576,9 +577,11 @@ def test_dashboard_corpus_tab_uploads_runs_and_downloads(
     assert ("Documents", "1") in metrics
     assert ("Concepts", "3") in metrics
     assert ("Claims", "2") in metrics
+    assert ("Patterns", "1") in metrics
     frames = _dataframe_text(at)
     assert "Coolant Flow" in frames
     assert "Coolant flow prevents thermal runaway." in frames
+    assert "Gap: Pump ↔ Thermal Runaway" in frames
     assert completion.schema_calls == ["DocumentKnowledge", "LocalDiscoveryDraft"]
 
 

@@ -1695,7 +1695,7 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         st.markdown("**Relevant concepts:** " + ", ".join(report.relevant_concepts))
 
     graph = report.graph
-    metric_cols = st.columns(7)
+    metric_cols = st.columns(8)
     metric_cols[0].metric("Documents", graph.document_count)
     metric_cols[1].metric("Concepts", graph.concept_count)
     metric_cols[2].metric("Claims", graph.claim_count)
@@ -1703,6 +1703,7 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
     metric_cols[4].metric("Graph edges", graph.graph_edges)
     metric_cols[5].metric("Semantic edges", graph.semantic_edge_count)
     metric_cols[6].metric("Communities", graph.community_count)
+    metric_cols[7].metric("Patterns", len(report.patterns))
 
     st.markdown("#### Communities")
     if report.communities:
@@ -1741,6 +1742,41 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         )
     else:
         st.write("No bridge paths were identified.")
+
+    st.markdown("#### Detected patterns")
+    if report.patterns:
+        st.dataframe(
+            [
+                {
+                    "Kind": pattern.kind,
+                    "Score": round(pattern.score, 4),
+                    "Confidence": round(pattern.confidence, 4),
+                    "Title": pattern.title,
+                    "Documents": ", ".join(str(doc_id) for doc_id in pattern.document_ids),
+                    "Evidence": len(pattern.evidence),
+                }
+                for pattern in report.patterns
+            ],
+            hide_index=True,
+        )
+        for pattern in report.patterns:
+            with st.expander(f"{pattern.kind}: {pattern.title}"):
+                st.markdown(pattern.summary)
+                st.dataframe(
+                    [
+                        {
+                            "Document": evidence.document_id,
+                            "Chunk": evidence.chunk_index,
+                            "Role": evidence.role,
+                            "Polarity": evidence.effective_polarity,
+                            "Quote": evidence.quote,
+                        }
+                        for evidence in pattern.evidence
+                    ],
+                    hide_index=True,
+                )
+    else:
+        st.write("No discovery patterns were detected.")
 
     if report.semantic_edges:
         st.markdown("#### Semantic edges")
