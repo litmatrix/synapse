@@ -1,5 +1,6 @@
 """Repository classes for database access."""
 
+from synapse.db.repositories.bridge_paths import BridgePathRepository
 from synapse.db.repositories.bridges import BridgeRecord, BridgeRepository
 from synapse.db.repositories.cache import (
     HttpCacheRepository,
@@ -28,6 +29,7 @@ from synapse.db.repositories.similar_work import (
 )
 
 __all__ = [
+    "BridgePathRepository",
     "BridgeRecord",
     "BridgeRepository",
     "CitationRepository",
