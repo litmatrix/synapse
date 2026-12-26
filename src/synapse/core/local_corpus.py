@@ -6,12 +6,18 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import networkx as nx
 from pydantic import BaseModel, ConfigDict, Field
 
+from synapse.core.bridge_paths import (
+    BridgePath,
+    BridgePathConstraints,
+    BridgePathSearchResult,
+    find_bridge_paths,
+)
 from synapse.core.claims import (
     aggregate_claims,
     verify_claims,
@@ -19,6 +25,7 @@ from synapse.core.claims import (
 from synapse.core.claims import (
     build_knowledge_batches as build_knowledge_batches,
 )
+from synapse.core.communities import Community
 from synapse.core.embeddings import (
     CachedEmbeddingService,
     EmbeddingTarget,
@@ -27,6 +34,7 @@ from synapse.core.embeddings import (
     embedding_content_hash,
 )
 from synapse.core.evidence import locate_evidence_span
+from synapse.core.universal_graph import UniversalGraph
 from synapse.domains.base import (
     DocumentChunk,
     DocumentKnowledge,
@@ -158,6 +166,7 @@ class LocalGraphSummary(_StrictModel):
     graph_nodes: int
     graph_edges: int
     semantic_edge_count: int = 0
+    community_count: int = 0
 
 
 class LocalDiscoveryReport(_StrictModel):
@@ -173,6 +182,8 @@ class LocalDiscoveryReport(_StrictModel):
     bridges: list[LocalBridge] = Field(default_factory=list)
     evidence_chunks: list[LocalChunkEvidence] = Field(default_factory=list)
     semantic_edges: list[SemanticEdge] = Field(default_factory=list)
+    communities: list[Community] = Field(default_factory=list)
+    bridge_paths: list[BridgePath] = Field(default_factory=list)
     graph: LocalGraphSummary
     warnings: list[str] = Field(default_factory=list)
     graph_version: str = LOCAL_GRAPH_VERSION
@@ -331,6 +342,20 @@ class LocalGraphBundle:
     graph: nx.Graph[Any]
     summary: LocalGraphSummary
     centrality: dict[str, float]
+    communities: list[Community] = field(default_factory=list)
+    community_by_node: dict[str, str] = field(default_factory=dict)
+    universal: UniversalGraph | None = None
+
+
+def _merge_list_attribute(
+    attributes: Mapping[str, Any],
+    key: str,
+    values: Sequence[Any],
+) -> None:
+    current = {str(item) for item in attributes.get(key, []) if str(item)}
+    current.update(str(item) for item in values if item is not None and str(item))
+    if isinstance(attributes, dict):
+        attributes[key] = sorted(current)
 
 
 def build_local_graph(
@@ -348,6 +373,8 @@ def build_local_graph(
             kind="document",
             document_id=document.document_id,
             title=document.title,
+            label=document.title,
+            supporting_documents=[str(document.document_id)],
         )
     concept_type_by_name: dict[str, str] = {}
     display_name_by_name: dict[str, str] = {}
@@ -360,14 +387,31 @@ def build_local_graph(
             kind="concept",
             concept_type=concept.concept_type,
             name=concept.name,
+            label=concept.name,
+        )
+        _merge_list_attribute(
+            graph.nodes[node],
+            "supporting_documents",
+            [str(concept.document_id)],
         )
         doc_node = _document_node(concept.document_id)
         if doc_node not in graph:
-            graph.add_node(doc_node, kind="document", document_id=concept.document_id)
+            graph.add_node(
+                doc_node,
+                kind="document",
+                document_id=concept.document_id,
+                label=f"Document {concept.document_id}",
+                supporting_documents=[str(concept.document_id)],
+            )
         if graph.has_edge(doc_node, node):
             edge = graph[doc_node][node]
             edge["weight"] = float(edge.get("weight", 0.0)) + concept.mention_count
             edge["mention_count"] = int(edge.get("mention_count", 0)) + concept.mention_count
+            _merge_list_attribute(
+                edge,
+                "supporting_documents",
+                [str(concept.document_id)],
+            )
         else:
             graph.add_edge(
                 doc_node,
@@ -375,6 +419,7 @@ def build_local_graph(
                 kind="document_concept",
                 weight=float(concept.mention_count),
                 mention_count=concept.mention_count,
+                supporting_documents=[str(concept.document_id)],
             )
 
     for claim in claims:
@@ -382,6 +427,17 @@ def build_local_graph(
         object_norm = claim.object_normalized
         if not subject_norm or not object_norm or subject_norm == object_norm:
             continue
+        claim_id = claim.claim_key or f"{subject_norm}|{claim.predicate}|{object_norm}"
+        evidence_quotes = sorted(
+            {
+                quote
+                for quote in [
+                    claim.evidence_quote,
+                    *(span.quote for span in claim.evidence),
+                ]
+                if quote
+            }
+        )
         for normalized, display in (
             (subject_norm, claim.subject),
             (object_norm, claim.object),
@@ -390,7 +446,23 @@ def build_local_graph(
             concept_type_by_name.setdefault(normalized, "OTHER")
             display_name_by_name.setdefault(normalized, display)
             if node not in graph:
-                graph.add_node(node, kind="concept", concept_type="OTHER", name=display)
+                graph.add_node(
+                    node,
+                    kind="concept",
+                    concept_type="OTHER",
+                    name=display,
+                    label=display,
+                )
+            _merge_list_attribute(
+                graph.nodes[node],
+                "supporting_documents",
+                [str(claim.document_id)],
+            )
+            _merge_list_attribute(
+                graph.nodes[node],
+                "supporting_claims",
+                [claim_id],
+            )
         edge_weight = 1.0 + claim.confidence
         subject_node = _concept_node(subject_norm)
         object_node = _concept_node(object_norm)
@@ -406,6 +478,14 @@ def build_local_graph(
                 weight=edge_weight,
                 claim_count=1,
             )
+            edge = graph[subject_node][object_node]
+        _merge_list_attribute(
+            edge,
+            "supporting_documents",
+            [str(claim.document_id)],
+        )
+        _merge_list_attribute(edge, "supporting_claims", [claim_id])
+        _merge_list_attribute(edge, "evidence", evidence_quotes)
 
     semantic_edge_count = 0
     for semantic in semantic_edges:
@@ -438,6 +518,11 @@ def build_local_graph(
                 score=semantic.score,
                 model=semantic.model,
             )
+        _merge_list_attribute(
+            graph[source][target],
+            "supporting_documents",
+            [str(semantic.source_id), str(semantic.target_id)],
+        )
         semantic_edge_count += 1
 
     betweenness = nx.betweenness_centrality(graph, weight="weight", normalized=True)
@@ -446,6 +531,11 @@ def build_local_graph(
         for node, score in betweenness.items()
         if node.startswith("concept:")
     }
+    universal = UniversalGraph.from_networkx(graph)
+    communities, community_by_node = universal.detect_communities()
+    for node_id, community_id in community_by_node.items():
+        if graph.has_node(node_id):
+            graph.nodes[node_id]["community_id"] = community_id
     summary = LocalGraphSummary(
         document_count=len(documents),
         concept_count=len(concept_type_by_name),
@@ -453,8 +543,16 @@ def build_local_graph(
         graph_nodes=graph.number_of_nodes(),
         graph_edges=graph.number_of_edges(),
         semantic_edge_count=semantic_edge_count,
+        community_count=len(communities),
     )
-    return LocalGraphBundle(graph=graph, summary=summary, centrality=centrality)
+    return LocalGraphBundle(
+        graph=graph,
+        summary=summary,
+        centrality=centrality,
+        communities=communities,
+        community_by_node=community_by_node,
+        universal=universal,
+    )
 
 
 def _bm25_scored_chunks(
@@ -752,6 +850,68 @@ def relevant_concepts_and_bridges(
     return relevant_names, bridges[:max_bridges]
 
 
+def find_local_bridge_paths(
+    graph_bundle: LocalGraphBundle,
+    *,
+    relevant_concepts: Sequence[str] = (),
+    bridges: Sequence[LocalBridge] = (),
+    constraints: BridgePathConstraints | None = None,
+) -> BridgePathSearchResult:
+    """Find bounded paths between query-relevant and bridge concept nodes."""
+    universal = graph_bundle.universal or UniversalGraph.from_networkx(graph_bundle.graph)
+    if not universal.communities and graph_bundle.communities:
+        universal.communities = list(graph_bundle.communities)
+        universal.community_by_node = dict(graph_bundle.community_by_node)
+    if not universal.communities and universal.graph.number_of_nodes() > 0:
+        universal.detect_communities()
+
+    relevant_nodes: list[str] = []
+    for name in relevant_concepts:
+        node = _concept_node(normalize_entity_name(name))
+        if universal.has_node(node) and node not in relevant_nodes:
+            relevant_nodes.append(node)
+    bridge_nodes: list[str] = []
+    for bridge in bridges:
+        node = _concept_node(bridge.normalized_name)
+        if universal.has_node(node) and node not in bridge_nodes:
+            bridge_nodes.append(node)
+
+    def _concept_nodes() -> list[str]:
+        ordered = sorted(
+            (str(node) for node in universal.graph.nodes() if str(node).startswith("concept:")),
+            key=lambda node: (
+                -graph_bundle.centrality.get(node.removeprefix("concept:"), 0.0),
+                node,
+            ),
+        )
+        return ordered[:12]
+
+    if len(relevant_nodes) >= 2:
+        sources = relevant_nodes[:12]
+        targets = sources
+    elif len(relevant_nodes) == 1:
+        sources = relevant_nodes
+        targets = [node for node in bridge_nodes if node != sources[0]][:12] or [
+            node for node in _concept_nodes() if node != sources[0]
+        ][:12]
+    else:
+        sources = bridge_nodes[:12] or _concept_nodes()
+        targets = sources
+    if not sources or not targets:
+        return BridgePathSearchResult(
+            paths=[],
+            communities=list(universal.communities),
+            community_by_node=dict(universal.community_by_node),
+        )
+    return find_bridge_paths(
+        universal,
+        source_nodes=sources,
+        target_nodes=targets,
+        constraints=constraints or BridgePathConstraints(),
+        symmetric=True,
+    )
+
+
 def synthesis_messages(
     query: str,
     *,
@@ -953,8 +1113,30 @@ def render_local_report_markdown(report: LocalDiscoveryReport) -> str:
             f"- Graph nodes: {graph.graph_nodes}",
             f"- Graph edges: {graph.graph_edges}",
             f"- Semantic similarity edges: {graph.semantic_edge_count}",
+            f"- Communities: {graph.community_count}",
         ]
     )
+    lines.extend(["", "## Communities", ""])
+    if report.communities:
+        lines.append("| Community | Size | Members |")
+        lines.append("|---|---:|---|")
+        for community in report.communities:
+            members = ", ".join(community.members).replace("|", "\\|")
+            lines.append(f"| {community.label} | {community.size} | {members} |")
+    else:
+        lines.append("No graph communities were detected.")
+    lines.extend(["", "## Bridge Paths", ""])
+    if report.bridge_paths:
+        lines.append("| Rank | Kind | Hops | Score | Crosses communities | Path |")
+        lines.append("|---:|---|---:|---:|---|---|")
+        for path in report.bridge_paths:
+            path_text = " → ".join(path.labels or path.nodes).replace("|", "\\|")
+            lines.append(
+                f"| {path.rank} | {path.path_kind} | {path.hops} | {path.score:.4f} | "
+                f"{'yes' if path.crosses_communities else 'no'} | {path_text} |"
+            )
+    else:
+        lines.append("No bridge paths were identified.")
     if report.semantic_edges:
         lines.extend(["", "## Semantic Edges", ""])
         lines.append("| Source Document | Target Document | Score | Model |")

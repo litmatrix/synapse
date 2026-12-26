@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.engine import Engine
 
+from synapse.core.bridge_paths import BridgePath, BridgePathConstraints, BridgePathStep
+from synapse.core.communities import Community
 from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.local_corpus import (
     LocalBridge,
@@ -20,6 +22,7 @@ from synapse.core.local_corpus import (
     build_document_semantic_edges,
     build_knowledge_batches,
     build_local_graph,
+    find_local_bridge_paths,
     knowledge_extraction_messages,
     normalize_entity_name,
     quote_is_grounded,
@@ -344,6 +347,16 @@ def test_build_local_graph_tracks_documents_concepts_claims_and_centrality() -> 
     assert claim_edge["kind"] == "claim"
     assert claim_edge["weight"] == 1.8
     assert claim_edge["claim_count"] == 1
+    assert claim_edge["supporting_documents"] == ["1"]
+    assert claim_edge["evidence"] == ["Pump causes Coolant Flow."]
+    assert bundle.summary.community_count == len(bundle.communities) > 0
+    assert set(bundle.community_by_node) == set(bundle.graph.nodes)
+    assert all(
+        bundle.graph.nodes[node]["community_id"] == community_id
+        for node, community_id in bundle.community_by_node.items()
+    )
+    assert bundle.universal is not None
+    assert bundle.universal.summary().community_count == bundle.summary.community_count
 
 
 def test_retrieve_chunks_ranks_query_matches_and_falls_back_deterministically() -> None:
@@ -563,6 +576,65 @@ def test_relevant_concepts_and_bridges_rank_cross_document_evidence() -> None:
         max_bridges=1,
     )
     assert len(capped) == 1
+
+
+def test_find_local_bridge_paths_ranks_query_connections_with_provenance() -> None:
+    documents = [
+        LocalSourceDocument(
+            document_id=1,
+            title="First",
+            chunks=[_chunk(0, "Pump controls coolant flow.")],
+        ),
+        LocalSourceDocument(
+            document_id=2,
+            title="Second",
+            chunks=[_chunk(0, "Coolant flow prevents thermal runaway.")],
+        ),
+    ]
+    concepts = [
+        _concept(1, "Pump", mention_count=2),
+        _concept(1, "Coolant Flow", concept_type="PROCESS", mention_count=2),
+        _concept(2, "Coolant Flow", concept_type="PROCESS", mention_count=2),
+        _concept(2, "Thermal Runaway", concept_type="FAILURE_MODE"),
+    ]
+    claims = [
+        _claim(1, "Pump", "causes", "Coolant Flow"),
+        _claim(2, "Coolant Flow", "prevents", "Thermal Runaway"),
+    ]
+    bundle = build_local_graph(documents, concepts, claims)
+
+    result = find_local_bridge_paths(
+        bundle,
+        relevant_concepts=["Coolant Flow", "Thermal Runaway"],
+        constraints=BridgePathConstraints(max_hops=2, max_paths=5),
+    )
+
+    assert result.communities == bundle.communities
+    assert result.paths
+    direct = next(
+        path
+        for path in result.paths
+        if path.nodes == ["concept:coolant flow", "concept:thermal runaway"]
+    )
+    assert direct.path_kind == "direct"
+    assert direct.hops == 1
+    assert direct.labels == ["Thermal Runaway", "Coolant Flow"] or set(direct.labels) == {
+        "Coolant Flow",
+        "Thermal Runaway",
+    }
+    assert direct.supporting_documents == ["1", "2"]
+    assert direct.supporting_claims
+    assert direct.supporting_evidence == ["Coolant Flow prevents Thermal Runaway."]
+    assert len(direct.community_ids) == len(direct.nodes)
+    assert 0.0 < direct.score <= 1.0
+    repeated = find_local_bridge_paths(
+        bundle,
+        relevant_concepts=["Coolant Flow", "Thermal Runaway"],
+        constraints=BridgePathConstraints(max_hops=2, max_paths=5),
+    )
+    assert [path.model_dump() for path in repeated.paths] == [
+        path.model_dump() for path in result.paths
+    ]
 
 
 def test_synthesis_messages_include_grounded_context_and_bounds_chars() -> None:
@@ -792,12 +864,48 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
                 text="Coolant flow lowers peak temperature.",
             )
         ],
+        communities=[
+            Community(
+                id="C01",
+                label="Community C01",
+                members=["concept:coolant flow", "document:1"],
+            )
+        ],
+        bridge_paths=[
+            BridgePath(
+                path_hash="a" * 64,
+                path_kind="direct",
+                rank=1,
+                nodes=["concept:coolant flow", "concept:thermal runaway"],
+                labels=["Coolant Flow", "Thermal Runaway"],
+                community_ids=["C01", "C02"],
+                crosses_communities=True,
+                hops=1,
+                score=0.75,
+                score_components={"edge_support": 1.0},
+                source_anchors=["concept:coolant flow"],
+                target_anchors=["concept:thermal runaway"],
+                steps=[
+                    BridgePathStep(
+                        source="concept:coolant flow",
+                        target="concept:thermal runaway",
+                        kind="claim",
+                        weight=1.8,
+                        evidence=["Coolant flow prevents thermal runaway."],
+                    )
+                ],
+                supporting_documents=["2"],
+                supporting_claims=["claim-1"],
+                supporting_evidence=["Coolant flow prevents thermal runaway."],
+            )
+        ],
         graph=LocalGraphSummary(
             document_count=2,
             concept_count=3,
             claim_count=1,
             graph_nodes=5,
             graph_edges=4,
+            community_count=2,
         ),
         warnings=["ocr_unavailable:page:2"],
     )
@@ -822,6 +930,11 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
         "- Thermal Runaway",
         "## Graph Summary",
         "- Documents: 2",
+        "- Communities: 2",
+        "## Communities",
+        "| Community C01 | 2 | concept:coolant flow, document:1 |",
+        "## Bridge Paths",
+        "| 1 | direct | 1 | 0.7500 | yes | Coolant Flow → Thermal Runaway |",
         "## Evidence Chunks",
         "| 1 | 0 | 3 | 1.250 | Coolant flow lowers peak temperature. |",
         "## Warnings",
@@ -830,10 +943,19 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
         assert expected in markdown
 
     empty = report.model_copy(
-        update={"bridges": [], "relevant_concepts": [], "evidence_chunks": [], "warnings": []}
+        update={
+            "bridges": [],
+            "relevant_concepts": [],
+            "evidence_chunks": [],
+            "communities": [],
+            "bridge_paths": [],
+            "warnings": [],
+        }
     )
     empty_markdown = render_local_report_markdown(empty)
     assert "No bridge candidates were identified." in empty_markdown
     assert "- None." in empty_markdown
+    assert "No graph communities were detected." in empty_markdown
+    assert "No bridge paths were identified." in empty_markdown
     assert "No evidence chunks selected." in empty_markdown
     assert "## Warnings" not in empty_markdown

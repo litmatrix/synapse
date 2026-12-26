@@ -723,6 +723,13 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert report.graph.document_count == 2
     assert report.graph.concept_count == 4
     assert report.graph.claim_count == 3
+    assert report.graph.community_count == len(report.communities) > 0
+    assert report.bridge_paths
+    assert any(
+        "concept:coolant flow" in path.nodes and "concept:thermal runaway" in path.nodes
+        for path in report.bridge_paths
+    )
+    assert any(path.supporting_documents for path in report.bridge_paths)
     assert len(report.evidence_chunks) == 2
     assert {chunk.document_id for chunk in report.evidence_chunks} == {1, 2}
 
@@ -733,7 +740,10 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert json_path.is_file()
     assert markdown_path.is_file()
     assert LocalDiscoveryReport.model_validate_json(json_path.read_text(encoding="utf-8")) == report
-    assert "# Synapse Local Corpus Discovery Report" in markdown_path.read_text(encoding="utf-8")
+    markdown_text = markdown_path.read_text(encoding="utf-8")
+    assert "# Synapse Local Corpus Discovery Report" in markdown_text
+    assert "## Communities" in markdown_text
+    assert "## Bridge Paths" in markdown_text
     assert service.get_local_run_report_json(detail.run_id) == json_path.read_text(encoding="utf-8")
     assert service.get_local_run_report_markdown(detail.run_id) == markdown_path.read_text(
         encoding="utf-8"
