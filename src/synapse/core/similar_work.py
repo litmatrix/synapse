@@ -208,7 +208,8 @@ class SimilarWorkFinder:
             for method in constraints.methods
             if method in {"bibliographic_coupling", "co_citation"}
         )
-        if not cleaned_anchors or not citation_methods or self._europepmc is None:
+        europepmc = self._europepmc
+        if not cleaned_anchors or not citation_methods or europepmc is None:
             return SimilarWorkResult(side=side, anchors=cleaned_anchors)
 
         root_set = set(cleaned_anchors)
@@ -267,16 +268,15 @@ class SimilarWorkFinder:
             self._check_cancelled()
             lookups += 1
             try:
-                assert self._europepmc is not None
                 if kind == "references":
-                    records = self._europepmc.references(
+                    records = europepmc.references(
                         pmid,
                         page_size=page_size,
                         max_pages=max_pages,
                         limit=limit,
                     )
                 else:
-                    records = self._europepmc.citations(
+                    records = europepmc.citations(
                         pmid,
                         page_size=page_size,
                         max_pages=max_pages,
