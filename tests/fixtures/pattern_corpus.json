@@ -1,0 +1,173 @@
+{
+  "documents": [
+    {
+      "document_id": 1,
+      "title": "Battery Cooling",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "text": "Pump forces coolant flow through the cold plate."
+        },
+        {
+          "chunk_index": 1,
+          "text": "Coolant flow improves thermal stability in lithium-ion packs."
+        },
+        {
+          "chunk_index": 2,
+          "text": "Pump and thermal runaway are both monitored during pack testing."
+        }
+      ]
+    },
+    {
+      "document_id": 2,
+      "title": "Pack Safety",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "text": "Coolant flow degrades thermal stability under high ambient temperature."
+        },
+        {
+          "chunk_index": 1,
+          "text": "Coolant flow prevents thermal runaway in lithium-ion packs."
+        }
+      ]
+    }
+  ],
+  "concepts": [
+    {
+      "document_id": 1,
+      "name": "Pump",
+      "concept_type": "COMPONENT",
+      "mention_count": 2,
+      "confidence": 0.92,
+      "evidence_quotes": [
+        {
+          "chunk_index": 0,
+          "quote": "Pump forces coolant flow through the cold plate."
+        }
+      ]
+    },
+    {
+      "document_id": 1,
+      "name": "Coolant Flow",
+      "concept_type": "PROCESS",
+      "mention_count": 2,
+      "confidence": 0.95,
+      "evidence_quotes": [
+        {
+          "chunk_index": 0,
+          "quote": "coolant flow through the cold plate"
+        }
+      ]
+    },
+    {
+      "document_id": 1,
+      "name": "Thermal Stability",
+      "concept_type": "METRIC",
+      "mention_count": 1,
+      "confidence": 0.9,
+      "evidence_quotes": [
+        {
+          "chunk_index": 1,
+          "quote": "thermal stability in lithium-ion packs"
+        }
+      ]
+    },
+    {
+      "document_id": 1,
+      "name": "Thermal Runaway",
+      "concept_type": "FAILURE_MODE",
+      "mention_count": 1,
+      "confidence": 0.88,
+      "evidence_quotes": [
+        {
+          "chunk_index": 2,
+          "quote": "Pump and thermal runaway are both monitored during pack testing."
+        }
+      ]
+    },
+    {
+      "document_id": 2,
+      "name": "Coolant Flow",
+      "concept_type": "PROCESS",
+      "mention_count": 2,
+      "confidence": 0.95,
+      "evidence_quotes": [
+        {
+          "chunk_index": 0,
+          "quote": "Coolant flow degrades thermal stability under high ambient temperature."
+        }
+      ]
+    },
+    {
+      "document_id": 2,
+      "name": "Thermal Stability",
+      "concept_type": "METRIC",
+      "mention_count": 1,
+      "confidence": 0.9,
+      "evidence_quotes": [
+        {
+          "chunk_index": 0,
+          "quote": "thermal stability under high ambient temperature"
+        }
+      ]
+    },
+    {
+      "document_id": 2,
+      "name": "Thermal Runaway",
+      "concept_type": "FAILURE_MODE",
+      "mention_count": 1,
+      "confidence": 0.9,
+      "evidence_quotes": [
+        {
+          "chunk_index": 1,
+          "quote": "Coolant flow prevents thermal runaway in lithium-ion packs."
+        }
+      ]
+    }
+  ],
+  "claims": [
+    {
+      "document_id": 1,
+      "subject": "Pump",
+      "predicate": "causes",
+      "object": "Coolant Flow",
+      "confidence": 0.9,
+      "chunk_index": 0,
+      "evidence_quote": "Pump forces coolant flow through the cold plate."
+    },
+    {
+      "document_id": 1,
+      "subject": "Coolant Flow",
+      "predicate": "improves",
+      "object": "Thermal Stability",
+      "confidence": 0.9,
+      "chunk_index": 1,
+      "evidence_quote": "Coolant flow improves thermal stability in lithium-ion packs."
+    },
+    {
+      "document_id": 2,
+      "subject": "Coolant Flow",
+      "predicate": "degrades",
+      "object": "Thermal Stability",
+      "confidence": 0.88,
+      "chunk_index": 0,
+      "evidence_quote": "Coolant flow degrades thermal stability under high ambient temperature."
+    },
+    {
+      "document_id": 2,
+      "subject": "Coolant Flow",
+      "predicate": "prevents",
+      "object": "Thermal Runaway",
+      "confidence": 0.92,
+      "chunk_index": 1,
+      "evidence_quote": "Coolant flow prevents thermal runaway in lithium-ion packs."
+    }
+  ],
+  "community_by_node": {
+    "concept:pump": "C01",
+    "concept:coolant flow": "C01",
+    "concept:thermal stability": "C01",
+    "concept:thermal runaway": "C02"
+  }
+}

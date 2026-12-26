@@ -19,7 +19,9 @@ cited, testable mechanistic hypothesis.
 > document-concept-claim graphs, and PubMed-free local discovery for engineering
 > and scientific documents. The shared universal graph layer detects
 > deterministic communities and searches bounded, evidence-scored bridge paths
-> across Stage 3 biomedical runs and local-corpus discovery.
+> across Stage 3 biomedical runs and local-corpus discovery. Pattern detectors
+> surface evidence-backed contradictions, knowledge gaps, and cross-domain
+> mechanism transfers in local discovery reports.
 
 ## Architecture
 
@@ -208,7 +210,8 @@ server with Ctrl+C in the shell.
   ingestion queue, lists documents with section/chunk/reference/concept/claim
   counts, inspects chunks/references/concepts/claims, runs engineering local
   discovery with optional document restriction, and displays/downloads the
-  grounded report JSON and Markdown.
+  grounded report JSON and Markdown including communities, bridge paths, and
+  detected contradictions, gaps, and cross-domain transfers.
 
 ## Local Corpus Mode
 
@@ -262,15 +265,22 @@ local default).
   path search (`core/bridge_paths.py`) connects query-relevant and bridge
   concept nodes with evidence-scored direct/multi-hop paths, recording
   community crossing, hops, support provenance, and truncation reasons under
-  `bridge_paths` (plus `communities` and `graph.community_count`). If no
-  embedding model is configured, or the provider fails, retrieval falls back to
-  BM25 and the run records explicit `semantic_retrieval:*`/`semantic_graph:*`
-  warnings instead of failing. The LLM is asked for a typed
-  `LocalDiscoveryDraft`; mechanism chains and evidence quotes are verified
-  against the exact local chunks. Reports persist to `local_runs` and to
+  `bridge_paths` (plus `communities` and `graph.community_count`). Pattern
+  detectors (`core/patterns.py`) use domain-profile relation polarity semantics
+  to surface evidence-backed contradictions (opposing positive/negative claims
+  for the same concept pair), gaps (co-occurring concepts without a direct
+  claim), and cross-domain transfers (two-claim chains crossing documents or
+  communities through a bridge concept). Records include deterministic IDs,
+  scores, document/claim provenance, and grounded quotes under `patterns`
+  (bounded by `MAX_PATTERNS`, version `pattern-v1`). If no embedding model is
+  configured, or the provider fails, retrieval falls back to BM25 and the run
+  records explicit `semantic_retrieval:*`/`semantic_graph:*` warnings instead of
+  failing. The LLM is asked for a typed `LocalDiscoveryDraft`; mechanism chains
+  and evidence quotes are verified against the exact local chunks. Reports
+  persist to `local_runs` and to
   `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`, and Markdown /
-  dashboard views render communities and bridge paths; failures are recorded on
-  the run and surfaced with the error.
+  dashboard views render communities, bridge paths, and detected patterns;
+  failures are recorded on the run and surfaced with the error.
 
 Engineering concepts cover systems, components, materials, processes, methods,
 metrics, parameters, constraints, failure modes, tools, and other; claims use
@@ -414,7 +424,8 @@ being hard-coded throughout the pipeline core. A profile defines:
 - allowed document sources and default extractor/citation source;
 - a versioned **concept schema** (concept types, default allowed types,
   identifier pattern);
-- a versioned **claim schema** (relation vocabulary and chain roles);
+- a versioned **claim schema** (relation vocabulary, semantic relation
+  polarity/direction, and chain roles);
 - a versioned **validation template** (prompt instructions, schema name, and
   required/optional validation sections);
 - configurable **scoring dimensions** (confidence/novelty weights, critic issue
@@ -700,6 +711,7 @@ src/synapse/
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
 │   ├── bridge_paths.py   # bounded community-aware bridge path search/scoring
+│   ├── patterns.py       # contradiction, gap, and cross-domain transfer detectors
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references

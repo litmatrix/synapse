@@ -39,6 +39,12 @@ def test_biomedical_profile_matches_existing_biomedical_behavior() -> None:
     }
     assert {"A_to_B", "B_to_C"} <= set(profile.claims.chain_roles)
     assert {"increases", "decreases", "unknown"} <= profile.claims.relation_names
+    assert profile.claims.relation_polarity("increases") == "positive"
+    assert profile.claims.relation_polarity("activates") == "positive"
+    assert profile.claims.relation_polarity("decreases") == "negative"
+    assert profile.claims.relation_polarity("inhibits") == "negative"
+    assert profile.claims.relation_polarity("co_occurs") == "neutral"
+    assert profile.claims.relation_directed("co_occurs") is False
     assert profile.validation.id == "biomedical-experimental-protocol"
     assert profile.validation.version == "protocol-v1"
     assert profile.validation.schema_name == "ExperimentalProtocol"
@@ -74,6 +80,15 @@ def test_engineering_profile_is_registered() -> None:
     assert profile.citation_source is None
     assert {"SYSTEM", "COMPONENT", "MATERIAL", "FAILURE_MODE"} <= profile.concepts.type_names
     assert {"causes", "improves", "requires", "unknown"} <= profile.claims.relation_names
+    assert profile.claims.relation_polarity("causes") == "positive"
+    assert profile.claims.relation_polarity("improves") == "positive"
+    assert profile.claims.relation_polarity("enables") == "positive"
+    assert profile.claims.relation_polarity("degrades") == "negative"
+    assert profile.claims.relation_polarity("prevents") == "negative"
+    assert profile.claims.relation_polarity("correlates_with") == "neutral"
+    assert profile.claims.relation_polarity("unknown") == "neutral"
+    assert profile.claims.relation_directed("correlates_with") is False
+    assert profile.claims.relation_directed("causes") is True
     assert profile.validation.id == "engineering-validation-plan"
     assert profile.validation.version == "engineering-validation-v1"
     assert profile.scoring.confidence_rubric_version == "engineering-confidence-rubric-v1"

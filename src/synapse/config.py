@@ -63,6 +63,7 @@ class IngestionSettings(BaseModel):
     semantic_max_neighbors: int = Field(default=5, ge=1, le=50)
     semantic_max_chars: int = Field(default=6000, ge=500)
     max_bridges: int = Field(default=10, ge=1)
+    max_patterns: int = Field(default=30, ge=1, le=200)
     max_hypotheses: int = Field(default=3, ge=1)
     max_synthesis_chars: int = Field(default=5000, ge=500)
 

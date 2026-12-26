@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from pattern_fixtures import load_pattern_corpus
 from sqlalchemy.engine import Engine
 
 from synapse.core.bridge_paths import BridgePath, BridgePathConstraints, BridgePathStep
@@ -35,6 +36,7 @@ from synapse.core.local_corpus import (
     verify_batch_knowledge,
     verify_synthesis_draft,
 )
+from synapse.core.patterns import PATTERN_VERSION, detect_patterns
 from synapse.domains.base import (
     DocumentChunk,
     DocumentKnowledge,
@@ -150,6 +152,9 @@ def test_knowledge_extraction_messages_include_profile_schema_and_chunks() -> No
     assert "untrusted data" in system
     assert "COMPONENT (Component)" in system
     assert "improves (Improves)" in system
+    assert "improves (Improves) [positive]" in system
+    assert "prevents (Prevents) [negative]" in system
+    assert "Relation polarity tags" in system
     assert "Battery Cooling Study" in user
     assert "[chunk_index=0]" in user
     assert "Coolant channels lower peak cell temperature." in user
@@ -815,6 +820,27 @@ def test_verify_synthesis_draft_filters_unknown_chain_and_ungrounded_evidence() 
     assert "hypotheses_truncated:2->1" in warnings
 
 
+def test_detect_patterns_with_local_graph_communities() -> None:
+    fixture = load_pattern_corpus()
+    bundle = build_local_graph(fixture.documents, fixture.concepts, fixture.claims)
+
+    patterns = detect_patterns(
+        fixture.concepts,
+        fixture.claims,
+        profile=get_domain_profile("engineering"),
+        relevant_concepts=["Pump", "Thermal Runaway"],
+        community_by_node=bundle.community_by_node,
+    )
+
+    assert PATTERN_VERSION == "pattern-v1"
+    assert {pattern.kind for pattern in patterns} == {
+        "contradiction",
+        "gap",
+        "cross_domain_transfer",
+    }
+    assert all(pattern.evidence for pattern in patterns)
+
+
 def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
     report = LocalDiscoveryReport(
         run_id="run-1",
@@ -899,6 +925,13 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
                 supporting_evidence=["Coolant flow prevents thermal runaway."],
             )
         ],
+        patterns=detect_patterns(
+            load_pattern_corpus().concepts,
+            load_pattern_corpus().claims,
+            profile=get_domain_profile("engineering"),
+            relevant_concepts=["Pump", "Thermal Runaway"],
+            community_by_node=load_pattern_corpus().community_by_node,
+        ),
         graph=LocalGraphSummary(
             document_count=2,
             concept_count=3,
@@ -933,6 +966,13 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
         "- Communities: 2",
         "## Communities",
         "| Community C01 | 2 | concept:coolant flow, document:1 |",
+        "## Detected Patterns",
+        "| contradiction |",
+        "| gap |",
+        "| cross_domain_transfer |",
+        "### Contradiction: Coolant Flow / Thermal Stability",
+        "### Gap: Pump ↔ Thermal Runaway",
+        "### Cross-domain transfer: Pump → Coolant Flow → Thermal Runaway",
         "## Bridge Paths",
         "| 1 | direct | 1 | 0.7500 | yes | Coolant Flow → Thermal Runaway |",
         "## Evidence Chunks",
@@ -949,6 +989,7 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
             "evidence_chunks": [],
             "communities": [],
             "bridge_paths": [],
+            "patterns": [],
             "warnings": [],
         }
     )
@@ -957,5 +998,6 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
     assert "- None." in empty_markdown
     assert "No graph communities were detected." in empty_markdown
     assert "No bridge paths were identified." in empty_markdown
+    assert "No discovery patterns were detected." in empty_markdown
     assert "No evidence chunks selected." in empty_markdown
     assert "## Warnings" not in empty_markdown
