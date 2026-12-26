@@ -31,6 +31,11 @@ from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.repositories import RunRepository
 from synapse.eval.metrics import EvaluationReport
+from synapse.eval.pattern_cases import (
+    PatternBenchmarkReport,
+    run_pattern_benchmark,
+    write_pattern_benchmark_report,
+)
 from synapse.eval.runner import EvaluationBudget, EvaluationRunner
 from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
@@ -845,12 +850,44 @@ def _print_evaluation_result(
     summary_console.print(f"Evaluation Markdown: {markdown_path}")
 
 
+def _print_pattern_evaluation_result(
+    report: PatternBenchmarkReport,
+    json_path: Path,
+    markdown_path: Path,
+) -> None:
+    metrics = report.metrics
+    summary_console.print(
+        f"Pattern evaluation: {metrics.passed_cases}/{metrics.total_cases} cases passed "
+        f"({metrics.failed_cases} failed)"
+    )
+    summary_console.print(
+        f"Patterns matched: {metrics.matched_total}/{metrics.expected_total} | "
+        f"actual: {metrics.actual_total} | unexpected: {metrics.unexpected_total}"
+    )
+    summary_console.print(
+        f"Recall: {metrics.recall} | Precision: {metrics.precision} | "
+        f"Evidence coverage: {metrics.evidence_coverage}"
+    )
+    for case in report.cases:
+        summary_console.print(
+            f"  {case.case_id}: {case.status} matched={len(case.matched_patterns)} "
+            f"missing={len(case.missing_patterns)} unexpected={len(case.unexpected_patterns)}"
+        )
+    summary_console.print(f"Pattern evaluation JSON: {json_path}")
+    summary_console.print(f"Pattern evaluation Markdown: {markdown_path}")
+
+
 @app.command("eval")
 def evaluate(
     output_dir: Path | None = typer.Option(None, "--output-dir"),  # noqa: B008
     k: int = typer.Option(10, "--k", min=1),
     case: list[str] | None = typer.Option(  # noqa: B008
         None, "--case", help="Evaluate only this case id (repeatable)."
+    ),
+    patterns: bool = typer.Option(
+        False,
+        "--patterns",
+        help="Run offline local pattern-detector benchmark cases instead of Swanson cases.",
     ),
     fresh: bool = typer.Option(False, "--fresh", help="Force fresh runs for every case."),
     max_llm_calls: int | None = typer.Option(None, "--max-llm-calls"),
@@ -865,9 +902,26 @@ def evaluate(
     configure_logging("DEBUG" if verbose else settings.log_level)
     engine = None
     try:
+        destination = output_dir if output_dir is not None else settings.report_dir / "evaluation"
+        if patterns:
+            pattern_report = run_pattern_benchmark(case_ids=case)
+            pattern_json, pattern_markdown = write_pattern_benchmark_report(
+                pattern_report,
+                destination,
+            )
+            _print_pattern_evaluation_result(
+                pattern_report,
+                pattern_json,
+                pattern_markdown,
+            )
+            if (
+                pattern_report.metrics.failed_cases > 0
+                or pattern_report.metrics.matched_total < pattern_report.metrics.expected_total
+            ):
+                raise typer.Exit(code=1)
+            return
         engine = create_db_engine(settings.db.url)
         run_migrations(settings.db.url)
-        destination = output_dir if output_dir is not None else settings.report_dir / "evaluation"
         budget = EvaluationBudget(
             max_llm_calls=max_llm_calls,
             max_llm_tokens=max_llm_tokens,
