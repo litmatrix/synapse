@@ -419,5 +419,23 @@ def test_seed_mode_fingerprints_and_snapshot_roundtrip() -> None:
 
     assert reloaded == hybrid
     assert reloaded.fingerprint() == hybrid.fingerprint()
+    payload = hybrid._fingerprint_payload()
+    assert payload["seed_expansion"]["directions"] == ["citations", "references"]
+    assert payload["similar_work"]["methods"] == ["bibliographic_coupling", "co_citation"]
+
+    # JSON snapshot round-trips serialize frozensets as lists in arbitrary order.
+    # Fingerprints must remain stable regardless of that list order.
+    reordered_config = dict(snapshot["config"])
+    reordered_config["seed_expansion"] = {
+        **reordered_config["seed_expansion"],
+        "directions": list(reversed(reordered_config["seed_expansion"]["directions"])),
+    }
+    reordered_config["similar_work"] = {
+        **reordered_config["similar_work"],
+        "methods": list(reversed(reordered_config["similar_work"]["methods"])),
+    }
+    reordered = RunConfig.model_validate(reordered_config)
+    assert reordered == hybrid
+    assert reordered.fingerprint() == hybrid.fingerprint()
     assert snapshot["config"]["retrieval_mode"] == "hybrid"
     assert snapshot["config"]["seed_papers_a"] == [{"kind": "pmid", "value": "101"}]
