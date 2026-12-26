@@ -64,12 +64,16 @@ flowchart LR
    `core/communities.py`. `relevant_concepts_and_bridges` ranks query-relevant
    concepts and cross-document bridges, and `find_local_bridge_paths` searches
    bounded evidence-scored paths (via `core/bridge_paths.py`) between relevant
-   and bridge concept nodes. `synthesis_messages` prompts for a typed
+   and bridge concept nodes. `core/patterns.py` applies the active domain
+   profile's relation polarity semantics to detect evidence-backed
+   contradictions, unclaimed co-occurrence gaps, and cross-domain transfer
+   chains, bounded by `MAX_PATTERNS`. `synthesis_messages` prompts for a typed
    `LocalDiscoveryDraft`; `verify_synthesis_draft` enforces known concept
    chains (at least two distinct known concepts) and exact quote/chunk
    grounding, dropping invalid hypotheses/evidence. Results are written to
    `local_runs` and `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`
-   with `communities`, `bridge_paths`, and `graph.community_count` fields.
+   with `communities`, `bridge_paths`, `patterns`, `pattern_version`, and
+   `graph.community_count` fields.
 
 ## Detailed architecture
 
@@ -271,11 +275,12 @@ prompt versions, and rubrics.
 ### 8. Domain Profiles
 
 Biomedical assumptions are isolated in the default `biomedical` domain profile:
-concept types/defaults, claim relations and chain roles, validation-template
-prompt text and sections, scoring weights/rubric versions, and allowed
-document/citation sources. `engineering` is the second profile and the default
-for local corpus mode, adding technical concept types, relations, validation
-sections, and engineering rubric versions. The pipeline core consumes
+concept types/defaults, claim relations (including semantic polarity and
+direction) and chain roles, validation-template prompt text and sections,
+scoring weights/rubric versions, and allowed document/citation sources.
+`engineering` is the second profile and the default for local corpus mode,
+adding technical concept types, relations, validation sections, and engineering
+rubric versions. The pipeline core consumes
 domain-neutral profile, document, section, chunk, validation-template, and
 scoring models; additional profiles can be registered without changing
 pipeline orchestration. Existing biomedical config fingerprints remain stable,
@@ -316,8 +321,9 @@ positives, and cost, then writes `evaluation_report.json` and
 entirely. `LocalCorpusService` owns upload validation/deduplication, the
 `ingestion_jobs` queue, parser/OCR execution, paper/document/reference
 persistence, bounded engineering-profile concept/claim extraction, universal
-graph communities and bounded bridge paths, local graph and BM25 retrieval,
-verified synthesis, and `local_runs` report artifacts under
+graph communities and bounded bridge paths, relation-polarity-aware pattern
+detectors (contradictions, gaps, cross-domain transfers), local graph and BM25
+retrieval, verified synthesis, and `local_runs` report artifacts under
 `SYNAPSE_REPORT_DIR/local/<run_id>/`. New tables (`ingestion_jobs`,
 `document_references`, `document_concepts`, `document_claims`, `local_runs`)
 are created by migration `0006`; span evidence and claim metadata by migration
