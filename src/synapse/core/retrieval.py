@@ -30,6 +30,7 @@ from synapse.core.disjointness import (
     overlap_metrics,
 )
 from synapse.core.documents import document_structure_from_abstract
+from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.queries import (
     QuerySpec,
     RetrievalConstraints,
@@ -121,6 +122,7 @@ class RetrievalStage:
         pipeline_version: str = "0.1.0",
         cancel_token: CancellationToken | None = None,
         embed_fn: EmbeddingFn | None = None,
+        embedding_service: CachedEmbeddingService | None = None,
     ) -> None:
         self._engine = engine
         self._pubmed = pubmed
@@ -128,6 +130,12 @@ class RetrievalStage:
         self._pipeline_version = pipeline_version
         self._cancel_token = cancel_token
         self._embed_fn = embed_fn
+        self._embedding_service = embedding_service
+
+    def _embedding_available(self) -> bool:
+        return self._embed_fn is not None or (
+            self._embedding_service is not None and self._embedding_service.available
+        )
 
     def _check_cancelled(self) -> None:
         if self._cancel_token is not None:
@@ -787,13 +795,14 @@ class RetrievalStage:
             }
             if self._europepmc is None and citation_methods:
                 similar_warnings.append("similar_work_unavailable")
-            if "embedding" in similar_constraints.methods and self._embed_fn is None:
+            if "embedding" in similar_constraints.methods and not self._embedding_available():
                 similar_embedding_unavailable = True
                 similar_warnings.append("similar_work_embedding_unavailable")
             finder = SimilarWorkFinder(
                 self._europepmc,
                 cancel_token=self._cancel_token,
                 embed_fn=self._embed_fn,
+                embedding_service=self._embedding_service,
             )
 
             def _similar_year_allowed(year: int | None) -> bool:
@@ -958,12 +967,13 @@ class RetrievalStage:
         if (
             similar_enabled
             and "embedding" in similar_constraints.methods
-            and self._embed_fn is not None
+            and self._embedding_available()
         ):
             embed_finder = SimilarWorkFinder(
                 None,
                 cancel_token=self._cancel_token,
                 embed_fn=self._embed_fn,
+                embedding_service=self._embedding_service,
             )
 
             def _article_text(pmid: str) -> str | None:

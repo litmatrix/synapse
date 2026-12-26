@@ -6,10 +6,12 @@ from collections.abc import Callable
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.base import SourceError
 from synapse.clients.models import CitationRecord
+from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.similar_work import (
     SimilarWorkConstraints,
     SimilarWorkFinder,
@@ -471,6 +473,77 @@ def test_embedding_similarity_and_combined_find() -> None:
     assert by_pmid["201"].score == pytest.approx(1.25)
     assert by_pmid["202"].methods == ["embedding"]
     assert by_pmid["202"].score == pytest.approx(0.25 * 0.707107, abs=1e-6)
+
+
+def test_embedding_similarity_reuses_cached_service_vectors(engine: Engine) -> None:
+    calls: list[list[str]] = []
+    vector_map = {
+        "alpha": [1.0, 0.0],
+        "near alpha": [1.0, 0.0],
+        "near alpha changed": [0.9, 0.1],
+    }
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        calls.append(list(texts))
+        return [vector_map[text] for text in texts]
+
+    service = CachedEmbeddingService(embedder=fake_embed, engine=engine, model="embed-v1")
+    constraints = SimilarWorkConstraints(
+        methods=frozenset({"embedding"}),
+        min_similarity_score=0.5,
+    )
+    first = SimilarWorkFinder(embedding_service=service).find_embeddings(
+        {"101": "alpha"},
+        {"201": "near alpha"},
+        constraints=constraints,
+        side="A",
+    )
+    assert first.errors == []
+    assert first.embedding_used is True
+    assert [candidate.candidate_pmid for candidate in first.candidates] == ["201"]
+    assert calls == [["alpha", "near alpha"]]
+
+    # A fresh finder/service sharing the DB cache makes no provider call.
+    second = SimilarWorkFinder(
+        embedding_service=CachedEmbeddingService(
+            embedder=fake_embed,
+            engine=engine,
+            model="embed-v1",
+        )
+    ).find_embeddings(
+        {"101": "alpha"},
+        {"201": "near alpha"},
+        constraints=constraints,
+        side="A",
+    )
+    assert second.errors == []
+    assert [candidate.candidate_pmid for candidate in second.candidates] == ["201"]
+    assert calls == [["alpha", "near alpha"]]
+
+    # Changed candidate content invalidates only that target's cache entry.
+    third = SimilarWorkFinder(embedding_service=service).find_embeddings(
+        {"101": "alpha"},
+        {"201": "near alpha changed"},
+        constraints=constraints,
+        side="A",
+    )
+    assert third.errors == []
+    assert [candidate.candidate_pmid for candidate in third.candidates] == ["201"]
+    assert calls == [["alpha", "near alpha"], ["near alpha changed"]]
+
+    failing_service = CachedEmbeddingService(
+        embedder=lambda texts: (_ for _ in ()).throw(RuntimeError("provider down")),
+        engine=engine,
+        model="embed-failing",
+    )
+    failed = SimilarWorkFinder(embedding_service=failing_service).find_embeddings(
+        {"101": "alpha"},
+        {"201": "near alpha"},
+        constraints=constraints,
+    )
+    assert failed.candidates == []
+    assert failed.errors == ["embedding:provider down"]
+    assert failed.embedding_used is False
 
 
 def test_finder_skips_roots_self_invalid_and_handles_no_client() -> None:

@@ -10,6 +10,7 @@ from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.clients.models import CitationRecord, PubMedArticle, PubMedSearchResult
+from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.retrieval import RetrievalStage
 from synapse.core.seeds import (
@@ -131,6 +132,7 @@ def _stage(
     *,
     cancel_token: CancellationToken | None = None,
     embed_fn: Any = None,
+    embedding_service: CachedEmbeddingService | None = None,
 ) -> RetrievalStage:
     return RetrievalStage(
         engine=engine,
@@ -138,6 +140,7 @@ def _stage(
         europepmc=europepmc,  # type: ignore[arg-type]
         cancel_token=cancel_token,
         embed_fn=embed_fn,
+        embedding_service=embedding_service,
     )
 
 
@@ -713,6 +716,47 @@ def test_similar_work_embedding_in_entity_pair_candidate_pool(engine: Engine) ->
     assert rows[0].candidate_pmid == "102"
     assert rows[0].status == "included"
     assert rows[0].score > 0.5
+
+
+def test_similar_work_embedding_uses_cached_service_without_raw_embed_fn(engine: Engine) -> None:
+    from synapse.core.queries import QuerySpec, build_direct_query, build_entity_query
+    from synapse.db.repositories import SimilarWorkRepository
+
+    qa = build_entity_query(QuerySpec(text="fish oil"))
+    qc = build_entity_query(QuerySpec(text="raynaud"))
+    qa_direct = build_direct_query(qa, qc)
+    pubmed = _FakePubMed(query_results={qa: ["101", "102"], qc: ["201"], qa_direct: []})
+    provider_calls: list[list[str]] = []
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        provider_calls.append(list(texts))
+        return [[1.0, 1.0] if "102" in text else [1.0, 0.0] for text in texts]
+
+    service = CachedEmbeddingService(embedder=fake_embed, engine=engine, model="embed-cached")
+    stage = _stage(engine, pubmed, embedding_service=service)
+    result = stage.run(
+        "fish oil",
+        "raynaud",
+        retrieval_mode=RetrievalMode.ENTITY_PAIR,
+        similar_work=SimilarWorkConstraints(
+            enabled=True,
+            methods=frozenset({"embedding"}),
+            max_anchors_per_side=1,
+            min_similarity_score=0.5,
+        ),
+        constraints=RetrievalConstraints(max_papers_per_side=10, citation_check_limit=0),
+    )
+
+    similar = result.manifest["similar_work"]
+    assert similar["embedding_unavailable"] is False
+    assert similar["A"]["embedding_used"] is True
+    assert similar["A"]["method_counts"] == {"embedding": 1}
+    assert provider_calls
+    with session_scope(engine) as session:
+        rows = SimilarWorkRepository(session).get_candidates(
+            result.run_id, side="A", method="embedding"
+        )
+    assert [row.candidate_pmid for row in rows] == ["102"]
 
 
 def test_entity_pair_similar_work_is_opt_in_and_changes_fingerprint(engine: Engine) -> None:
