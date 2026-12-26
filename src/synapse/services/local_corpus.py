@@ -50,6 +50,7 @@ from synapse.core.local_corpus import (
     verify_batch_knowledge,
     verify_synthesis_draft,
 )
+from synapse.core.patterns import detect_patterns
 from synapse.db.base import PaperSource, utcnow
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
@@ -157,6 +158,7 @@ class LocalRunSummary(_StrictModel):
     document_ids: list[int] = Field(default_factory=list)
     status: str
     hypothesis_count: int = 0
+    pattern_count: int = 0
     warning_count: int = 0
     created_at: str | None = None
     started_at: str | None = None
@@ -237,6 +239,8 @@ def _run_summary(run: LocalRun) -> LocalRunSummary:
     report = run.report if isinstance(run.report, Mapping) else {}
     raw_hypotheses = report.get("hypotheses")
     hypothesis_count = len(raw_hypotheses) if isinstance(raw_hypotheses, list) else 0
+    raw_patterns = report.get("patterns")
+    pattern_count = len(raw_patterns) if isinstance(raw_patterns, list) else 0
     return LocalRunSummary(
         run_id=run.id,
         query=run.query,
@@ -244,6 +248,7 @@ def _run_summary(run: LocalRun) -> LocalRunSummary:
         document_ids=list(run.document_ids or []),
         status=run.status,
         hypothesis_count=hypothesis_count,
+        pattern_count=pattern_count,
         warning_count=len(run.warnings or []),
         created_at=_iso(run.created_at),
         started_at=_iso(run.started_at),
@@ -800,6 +805,17 @@ class LocalCorpusService:
                 warnings.append(
                     "bridge_paths_truncated:" + ",".join(path_result.truncation_reasons)
                 )
+            patterns = detect_patterns(
+                concepts,
+                claims,
+                profile=profile,
+                relevant_concepts=[
+                    *relevant_concepts,
+                    *(bridge.concept for bridge in bridges),
+                ],
+                community_by_node=graph_bundle.community_by_node,
+                max_patterns=ingestion.max_patterns,
+            )
             known_concepts = {concept.normalized_name for concept in concepts}
             known_concepts.update(normalize_entity_name(name) for name in relevant_concepts)
             known_concepts.update(bridge.normalized_name for bridge in bridges)
@@ -821,6 +837,7 @@ class LocalCorpusService:
                 evidence_chunks=evidence_chunks,
                 max_chars=ingestion.max_synthesis_chars,
                 max_hypotheses=ingestion.max_hypotheses,
+                patterns=patterns,
             )
             try:
                 response = self._get_llm().complete_structured(
@@ -857,6 +874,7 @@ class LocalCorpusService:
                 semantic_edges=semantic_edges,
                 communities=graph_bundle.communities,
                 bridge_paths=path_result.paths,
+                patterns=patterns,
                 graph=graph_bundle.summary,
                 warnings=warnings,
             )

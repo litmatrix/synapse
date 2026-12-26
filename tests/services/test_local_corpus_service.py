@@ -248,6 +248,125 @@ def _grounded_draft(content: str) -> LocalDiscoveryDraft:
     )
 
 
+def _pattern_knowledge(content: str) -> DocumentKnowledge:
+    if "Pump forces" in content:
+        return DocumentKnowledge(
+            concepts=[
+                ExtractedConcept(
+                    name="Pump",
+                    concept_type="COMPONENT",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                ),
+                ExtractedConcept(
+                    name="Coolant Flow",
+                    concept_type="PROCESS",
+                    confidence=0.95,
+                    chunk_index=0,
+                    evidence_quote="coolant flow",
+                ),
+                ExtractedConcept(
+                    name="Thermal Stability",
+                    concept_type="METRIC",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="thermal stability",
+                ),
+            ],
+            claims=[
+                ExtractedClaim(
+                    subject="Pump",
+                    predicate="causes",
+                    object="Coolant Flow",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                ),
+                ExtractedClaim(
+                    subject="Coolant Flow",
+                    predicate="improves",
+                    object="Thermal Stability",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Coolant flow improves thermal stability",
+                ),
+            ],
+        )
+    return DocumentKnowledge(
+        concepts=[
+            ExtractedConcept(
+                name="Coolant Flow",
+                concept_type="PROCESS",
+                confidence=0.95,
+                chunk_index=0,
+                evidence_quote="Coolant flow degrades thermal stability",
+            ),
+            ExtractedConcept(
+                name="Thermal Stability",
+                concept_type="METRIC",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="thermal stability",
+            ),
+            ExtractedConcept(
+                name="Thermal Runaway",
+                concept_type="FAILURE_MODE",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="thermal runaway",
+            ),
+        ],
+        claims=[
+            ExtractedClaim(
+                subject="Coolant Flow",
+                predicate="degrades",
+                object="Thermal Stability",
+                confidence=0.88,
+                chunk_index=0,
+                evidence_quote="Coolant flow degrades thermal stability",
+            ),
+            ExtractedClaim(
+                subject="Coolant Flow",
+                predicate="prevents",
+                object="Thermal Runaway",
+                confidence=0.92,
+                chunk_index=0,
+                evidence_quote="Coolant flow prevents thermal runaway",
+            ),
+        ],
+    )
+
+
+def _pattern_draft(content: str) -> LocalDiscoveryDraft:
+    assert "How does coolant flow affect thermal stability and thermal runaway?" in content
+    assert "Detected patterns:" in content
+    return LocalDiscoveryDraft(
+        summary="The reports contain a contradiction, a gap, and a transferable mechanism.",
+        hypotheses=[
+            LocalHypothesis(
+                statement="Coolant flow may prevent thermal runaway while affecting stability.",
+                mechanism_chain=["Pump", "Coolant Flow", "Thermal Runaway"],
+                rationale="Grounded in both uploaded reports.",
+                confidence=0.8,
+                validation_plan=["Measure stability and runaway under varied coolant flow."],
+                evidence=[
+                    LocalEvidenceReference(
+                        document_id=1,
+                        chunk_index=0,
+                        quote="Pump forces coolant flow.",
+                    ),
+                    LocalEvidenceReference(
+                        document_id=2,
+                        chunk_index=0,
+                        quote="Coolant flow prevents thermal runaway.",
+                    ),
+                ],
+            )
+        ],
+    )
+
+
 def test_enqueue_process_documents_dedup_and_retrieve_provenance(
     tmp_path: Path, engine: Engine
 ) -> None:
@@ -724,6 +843,9 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert report.graph.concept_count == 4
     assert report.graph.claim_count == 3
     assert report.graph.community_count == len(report.communities) > 0
+    assert report.patterns
+    assert report.pattern_version == "pattern-v1"
+    assert detail.pattern_count == len(report.patterns)
     assert report.bridge_paths
     assert any(
         "concept:coolant flow" in path.nodes and "concept:thermal runaway" in path.nodes
@@ -744,6 +866,7 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert "# Synapse Local Corpus Discovery Report" in markdown_text
     assert "## Communities" in markdown_text
     assert "## Bridge Paths" in markdown_text
+    assert "## Detected Patterns" in markdown_text
     assert service.get_local_run_report_json(detail.run_id) == json_path.read_text(encoding="utf-8")
     assert service.get_local_run_report_markdown(detail.run_id) == markdown_path.read_text(
         encoding="utf-8"
@@ -793,6 +916,65 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     )
     assert "# Synapse Local Corpus Discovery Report" in service.get_local_run_report_markdown(
         detail.run_id
+    )
+
+
+def test_run_discovery_detects_contradictions_gaps_and_transfers(
+    tmp_path: Path, engine: Engine
+) -> None:
+    completion = _FakeCompletion(
+        knowledge_fn=_pattern_knowledge,
+        draft_fn=_pattern_draft,
+    )
+    service, fake = _service(tmp_path, engine, completion=completion)
+    service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow. "
+            b"Coolant flow improves thermal stability.",
+        ).job_id
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow degrades thermal stability. "
+            b"Coolant flow prevents thermal runaway.",
+        ).job_id
+    )
+
+    detail = service.run_discovery(
+        "How does coolant flow affect thermal stability and thermal runaway?"
+    )
+
+    assert detail.status == "completed"
+    report = detail.report
+    assert report is not None
+    kinds = {pattern.kind for pattern in report.patterns}
+    assert {"contradiction", "gap", "cross_domain_transfer"} <= kinds
+    contradiction = next(pattern for pattern in report.patterns if pattern.kind == "contradiction")
+    assert contradiction.subject == "Coolant Flow"
+    assert contradiction.object == "Thermal Stability"
+    assert contradiction.document_ids == [1, 2]
+    assert {evidence.document_id for evidence in contradiction.evidence} == {1, 2}
+    transfer = next(
+        pattern
+        for pattern in report.patterns
+        if pattern.kind == "cross_domain_transfer"
+        and pattern.subject == "Pump"
+        and pattern.object == "Thermal Runaway"
+    )
+    assert transfer.metadata["bridge_concept"] == "Coolant Flow"
+    assert transfer.document_ids == [1, 2]
+    assert all(pattern.evidence for pattern in report.patterns)
+    assert detail.pattern_count == len(report.patterns)
+    assert report.pattern_version == "pattern-v1"
+
+    markdown = service.get_local_run_report_markdown(detail.run_id)
+    assert "## Detected Patterns" in markdown
+    assert "Contradiction: Coolant Flow / Thermal Stability" in markdown
+    assert "Cross-domain transfer: Pump → Coolant Flow → Thermal Runaway" in markdown
+    assert "Detected patterns:" in "\n".join(
+        str(message["content"]) for message in fake.calls[-1]["messages"]
     )
 
 
