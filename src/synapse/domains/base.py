@@ -8,6 +8,8 @@ hard-coding biomedical assumptions.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -112,6 +114,8 @@ class ValidationSectionSpec(_StrictModel):
     title: str = Field(min_length=1)
     description: str = ""
     required: bool = True
+    min_items: int = Field(default=1, ge=0)
+    requires_evidence: bool = False
 
 
 class ValidationTemplate(_StrictModel):
@@ -127,8 +131,66 @@ class ValidationTemplate(_StrictModel):
     sections: tuple[ValidationSectionSpec, ...] = Field(min_length=1)
 
 
+class ScoringThresholds(_StrictModel):
+    """Declarative novelty status thresholds on the 0-100 score scale."""
+
+    novel_threshold: float = Field(default=70.0, ge=0.0, le=100.0)
+    semi_novel_threshold: float = Field(default=40.0, ge=0.0, le=100.0)
+
+    @model_validator(mode="after")
+    def _validate_order(self) -> ScoringThresholds:
+        if self.semi_novel_threshold > self.novel_threshold:
+            raise ValueError("semi_novel_threshold must not exceed novel_threshold")
+        return self
+
+
+class ConfidenceScoringSpec(_StrictModel):
+    """Declarative normalization and sub-weight spec for confidence scoring."""
+
+    support_cap: float = Field(default=3.0, gt=0.0)
+    citation_breadth_cap: float = Field(default=4.0, gt=0.0)
+    mechanistic_role_weight: float = Field(default=0.4, ge=0.0)
+    mechanistic_direction_weight: float = Field(default=0.3, ge=0.0)
+    mechanistic_quote_weight: float = Field(default=0.3, ge=0.0)
+    required_roles: tuple[str, ...] = ("A_to_B", "B_to_C")
+    critic_verdict_scores: dict[str, float] = Field(
+        default_factory=lambda: {"accept": 1.0, "revise": 0.5, "reject": 0.0}
+    )
+
+    @field_validator("critic_verdict_scores")
+    @classmethod
+    def _validate_verdict_scores(cls, value: dict[str, float]) -> dict[str, float]:
+        if not value:
+            raise ValueError("critic verdict scores must not be empty")
+        for verdict, score in value.items():
+            if score < 0.0 or score > 1.0:
+                raise ValueError(f"critic verdict score for {verdict!r} must be between 0 and 1")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_mechanistic_weights(self) -> ConfidenceScoringSpec:
+        total = (
+            self.mechanistic_role_weight
+            + self.mechanistic_direction_weight
+            + self.mechanistic_quote_weight
+        )
+        if total <= 0.0:
+            raise ValueError("mechanistic completeness weights must sum to a positive value")
+        return self
+
+
+class NoveltyScoringSpec(_StrictModel):
+    """Declarative normalization spec for novelty component scoring."""
+
+    direct_absence_full: float = Field(default=1.0, ge=0.0, le=1.0)
+    direct_absence_overlap_penalty: float = Field(default=0.75, ge=0.0, le=1.0)
+    direct_absence_tolerance_scale: float = Field(default=0.5, ge=0.0, le=1.0)
+    citation_absence_full: float = Field(default=1.0, ge=0.0, le=1.0)
+    citation_absence_scale: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
 class ScoringProfile(_StrictModel):
-    """Configurable scoring dimensions, rubric versions, and penalties."""
+    """Configurable scoring dimensions, specs, thresholds, and penalties."""
 
     confidence_rubric_version: str = Field(min_length=1)
     confidence_weights: dict[str, float]
@@ -138,6 +200,9 @@ class ScoringProfile(_StrictModel):
         default_factory=lambda: {"high": 0.25, "medium": 0.10, "low": 0.02}
     )
     bridge_scoring_version: str = Field(default="bridge-score-v1", min_length=1)
+    confidence_spec: ConfidenceScoringSpec = Field(default_factory=ConfidenceScoringSpec)
+    novelty_spec: NoveltyScoringSpec = Field(default_factory=NoveltyScoringSpec)
+    thresholds: ScoringThresholds = Field(default_factory=ScoringThresholds)
 
     @field_validator("confidence_weights", "novelty_weights", "critic_issue_penalties")
     @classmethod
@@ -147,6 +212,8 @@ class ScoringProfile(_StrictModel):
         for key, weight in value.items():
             if weight < 0:
                 raise ValueError(f"scoring weight for {key!r} must be non-negative")
+        if sum(value.values()) <= 0.0:
+            raise ValueError("scoring weights must sum to a positive value")
         return value
 
 
@@ -315,6 +382,21 @@ class DomainProfile(_StrictModel):
     claims: ClaimSchema
     validation: ValidationTemplate
     scoring: ScoringProfile
+
+
+def _canonical_model_hash(payload: Any) -> str:
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def scoring_profile_hash(profile: ScoringProfile) -> str:
+    """Return a stable content hash for a scoring profile."""
+    return _canonical_model_hash(profile.model_dump(mode="json"))
+
+
+def domain_profile_hash(profile: DomainProfile) -> str:
+    """Return a stable content hash for a complete domain profile."""
+    return _canonical_model_hash(profile.model_dump(mode="json"))
 
 
 def resolve_concept_names(

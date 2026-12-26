@@ -21,6 +21,12 @@ from synapse.core.local_corpus import (
     LocalEvidenceReference,
     LocalHypothesis,
 )
+from synapse.core.validation import (
+    StructuredValidationPlan,
+    ValidationEvidenceReference,
+    ValidationPlanItem,
+    ValidationPlanSection,
+)
 from synapse.db.engine import session_scope
 from synapse.db.repositories import IngestionRepository
 from synapse.domains.base import (
@@ -29,6 +35,7 @@ from synapse.domains.base import (
     ExtractedClaim,
     ExtractedConcept,
 )
+from synapse.domains.registry import get_domain_profile
 from synapse.services import (
     LocalCorpusError,
     LocalCorpusService,
@@ -360,6 +367,65 @@ def _pattern_draft(content: str) -> LocalDiscoveryDraft:
                         document_id=2,
                         chunk_index=0,
                         quote="Coolant flow prevents thermal runaway.",
+                    ),
+                ],
+            )
+        ],
+    )
+
+
+def _structured_local_plan() -> StructuredValidationPlan:
+    template = get_domain_profile("engineering").validation
+    return StructuredValidationPlan(
+        objective="Validate coolant flow effects on pack safety.",
+        sections=[
+            ValidationPlanSection(
+                name=spec.name,
+                title=spec.title,
+                items=[
+                    ValidationPlanItem(
+                        title=f"{spec.title} test",
+                        description="Measure the predicted effect with controlled inputs.",
+                        linked_steps=[1, 2],
+                        evidence=[
+                            ValidationEvidenceReference(
+                                document_id=1,
+                                chunk_index=0,
+                                quote="Coolant flow lowers peak cell temperature.",
+                            )
+                        ],
+                    )
+                ],
+            )
+            for spec in template.sections
+            if spec.required
+        ],
+    )
+
+
+def _structured_plan_draft(content: str) -> LocalDiscoveryDraft:
+    assert "structured_plan" in content
+    return LocalDiscoveryDraft(
+        summary="The uploaded reports support a coolant-flow mechanism.",
+        hypotheses=[
+            LocalHypothesis(
+                statement=(
+                    "Coolant flow may prevent thermal runaway by lowering peak cell temperature."
+                ),
+                mechanism_chain=["Coolant Flow", "Peak Cell Temperature", "Thermal Runaway"],
+                rationale="Both reports connect coolant flow to lower temperature and safety.",
+                confidence=0.82,
+                structured_plan=_structured_local_plan(),
+                evidence=[
+                    LocalEvidenceReference(
+                        document_id=1,
+                        chunk_index=0,
+                        quote="Coolant flow lowers peak cell temperature.",
+                    ),
+                    LocalEvidenceReference(
+                        document_id=2,
+                        chunk_index=0,
+                        quote="Coolant flow prevents thermal runaway in lithium-ion packs.",
                     ),
                 ],
             )
@@ -845,6 +911,9 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert report.graph.community_count == len(report.communities) > 0
     assert report.patterns
     assert report.pattern_version == "pattern-v1"
+    assert report.domain_profile_version == "1"
+    assert report.validation_template == "engineering-validation-plan:engineering-validation-v1"
+    assert len(report.scoring_profile_hash) == 64
     assert detail.pattern_count == len(report.patterns)
     assert report.bridge_paths
     assert any(
@@ -976,6 +1045,53 @@ def test_run_discovery_detects_contradictions_gaps_and_transfers(
     assert "Detected patterns:" in "\n".join(
         str(message["content"]) for message in fake.calls[-1]["messages"]
     )
+
+
+def test_run_discovery_verifies_structured_plans_and_profile_overrides(
+    tmp_path: Path, engine: Engine
+) -> None:
+    completion = _FakeCompletion(
+        knowledge_fn=_discovery_knowledge,
+        draft_fn=_structured_plan_draft,
+    )
+    service, _ = _service(tmp_path, engine, completion=completion)
+    service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. "
+            b"Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow prevents thermal runaway in lithium-ion packs. "
+            b"Thermal runaway degrades pack safety.",
+        ).job_id
+    )
+
+    detail = service.run_discovery(
+        "Can coolant flow prevent thermal runaway?",
+        domain_profile_overrides={
+            "validation": {"version": "custom-validation-v2"},
+            "scoring": {"thresholds": {"novel_threshold": 85.0, "semi_novel_threshold": 45.0}},
+        },
+    )
+
+    assert detail.status == "completed"
+    report = detail.report
+    assert report is not None
+    assert report.validation_template == ("engineering-validation-plan:custom-validation-v2")
+    assert report.scoring_profile_hash
+    hypothesis = report.hypotheses[0]
+    assert hypothesis.structured_plan is not None
+    assert hypothesis.structured_plan.objective == ("Validate coolant flow effects on pack safety.")
+    assert hypothesis.validation_plan
+    assert hypothesis.validation_plan[0].startswith("Objective:")
+    markdown = service.get_local_run_report_markdown(detail.run_id)
+    assert "#### Experimental Design" in markdown
+    assert "**Experimental Design test**" in markdown
+    assert 'Document 1, chunk 0: "Coolant flow lowers peak cell temperature."' in markdown
 
 
 def test_run_discovery_uses_cached_hybrid_retrieval_and_semantic_edges(

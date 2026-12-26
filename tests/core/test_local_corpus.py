@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from pattern_fixtures import load_pattern_corpus
+from pydantic import ValidationError
 from sqlalchemy.engine import Engine
 
 from synapse.core.bridge_paths import BridgePath, BridgePathConstraints, BridgePathStep
@@ -37,6 +38,12 @@ from synapse.core.local_corpus import (
     verify_synthesis_draft,
 )
 from synapse.core.patterns import PATTERN_VERSION, detect_patterns
+from synapse.core.validation import (
+    StructuredValidationPlan,
+    ValidationEvidenceReference,
+    ValidationPlanItem,
+    ValidationPlanSection,
+)
 from synapse.domains.base import (
     DocumentChunk,
     DocumentKnowledge,
@@ -1001,3 +1008,212 @@ def test_render_local_report_markdown_includes_sections_and_warnings() -> None:
     assert "No discovery patterns were detected." in empty_markdown
     assert "No evidence chunks selected." in empty_markdown
     assert "## Warnings" not in empty_markdown
+
+
+def _structured_plan(
+    *,
+    linked_steps: list[int] | None = None,
+    quote: str = "coolant flow lowers peak cell temperature",
+) -> StructuredValidationPlan:
+    template = get_domain_profile("engineering").validation
+    sections = [
+        ValidationPlanSection(
+            name=spec.name,
+            title=spec.title,
+            items=[
+                ValidationPlanItem(
+                    title=f"{spec.title} test",
+                    description="Measure the predicted effect with controlled inputs.",
+                    linked_steps=linked_steps if linked_steps is not None else [1, 2],
+                    evidence=[
+                        ValidationEvidenceReference(
+                            document_id=1,
+                            chunk_index=0,
+                            quote=quote,
+                        )
+                    ],
+                )
+            ],
+        )
+        for spec in template.sections
+        if spec.required
+    ]
+    return StructuredValidationPlan(
+        objective="Validate the proposed coolant mechanism.",
+        sections=sections,
+    )
+
+
+def test_local_hypothesis_requires_validation_plan_or_structured_plan() -> None:
+    evidence = [
+        LocalEvidenceReference(
+            document_id=1,
+            chunk_index=0,
+            quote="coolant flow lowers peak cell temperature",
+        )
+    ]
+    with pytest.raises(ValidationError):
+        LocalHypothesis(
+            statement="No plan.",
+            mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+            rationale="Missing plan.",
+            confidence=0.5,
+            evidence=evidence,
+        )
+    structured = LocalHypothesis(
+        statement="Structured plan only.",
+        mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+        rationale="Structured plan.",
+        confidence=0.5,
+        structured_plan=_structured_plan(),
+        evidence=evidence,
+    )
+    assert structured.validation_plan == []
+    assert structured.structured_plan is not None
+    legacy = LocalHypothesis(
+        statement="Legacy plan.",
+        mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+        rationale="Legacy plan.",
+        confidence=0.5,
+        validation_plan=["Run a test."],
+        evidence=evidence,
+    )
+    assert legacy.structured_plan is None
+
+
+def test_verify_synthesis_draft_verifies_structured_plans() -> None:
+    profile = get_domain_profile("engineering")
+    chunk_texts = {
+        (1, 0): "Coolant flow lowers peak cell temperature.",
+        (2, 0): "Lower peak temperature prevents thermal runaway.",
+    }
+    known = {"coolant flow", "peak cell temperature", "thermal runaway"}
+    evidence = [
+        LocalEvidenceReference(
+            document_id=1,
+            chunk_index=0,
+            quote="coolant flow lowers peak cell temperature",
+        )
+    ]
+    valid = LocalHypothesis(
+        statement="Coolant flow may prevent thermal runaway via lower peak temperature.",
+        mechanism_chain=["Coolant Flow", "Peak Cell Temperature", "Thermal Runaway"],
+        rationale="Two reports connect the mechanism.",
+        confidence=0.8,
+        structured_plan=_structured_plan(),
+        evidence=evidence,
+    )
+    invalid = LocalHypothesis(
+        statement="Invalid structured plan.",
+        mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+        rationale="Bad plan.",
+        confidence=0.5,
+        structured_plan=_structured_plan(linked_steps=[9]),
+        evidence=evidence,
+    )
+    draft = LocalDiscoveryDraft(
+        summary="Grounded summary.",
+        hypotheses=[valid, invalid],
+    )
+
+    verified, warnings = verify_synthesis_draft(
+        draft,
+        chunk_texts=chunk_texts,
+        known_concepts=known,
+        profile=profile,
+        max_hypotheses=5,
+    )
+
+    assert len(verified) == 1
+    assert verified[0].structured_plan == valid.structured_plan
+    assert verified[0].validation_plan
+    assert verified[0].validation_plan[0].startswith("Objective:")
+    assert any(
+        warning.startswith("invalid_validation_plan:hypothesis=1:invalid_linked_step")
+        for warning in warnings
+    )
+
+    ungrounded = LocalHypothesis(
+        statement="Ungrounded plan evidence.",
+        mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+        rationale="Bad quote.",
+        confidence=0.5,
+        structured_plan=_structured_plan(quote="fabricated quote"),
+        evidence=evidence,
+    )
+    with pytest.raises(LocalDiscoveryError):
+        verify_synthesis_draft(
+            LocalDiscoveryDraft(summary="Only invalid.", hypotheses=[ungrounded]),
+            chunk_texts=chunk_texts,
+            known_concepts=known,
+            profile=profile,
+            max_hypotheses=5,
+        )
+
+
+def test_synthesis_messages_include_structured_plan_instructions() -> None:
+    profile = get_domain_profile("engineering")
+    messages = synthesis_messages(
+        "How does coolant flow prevent thermal runaway?",
+        profile=profile,
+        documents=[
+            LocalSourceDocument(
+                document_id=1,
+                title="Battery",
+                chunks=[_chunk(0, "Coolant flow prevents thermal runaway.")],
+            )
+        ],
+        relevant_concepts=["Coolant Flow", "Thermal Runaway"],
+        bridges=[],
+        claims=[],
+        evidence_chunks=[],
+        max_chars=500,
+        max_hypotheses=2,
+    )
+    system = messages[0]["content"]
+    assert "structured_plan" in system
+    assert "experimental_design (Experimental Design)" in system
+    assert "falsification_criteria (Falsification Criteria)" in system
+    assert "linked_steps" in system
+
+
+def test_render_local_report_markdown_includes_structured_plan() -> None:
+    report = LocalDiscoveryReport(
+        run_id="run-structured",
+        query="Can coolant flow prevent thermal runaway?",
+        domain_profile="engineering",
+        document_ids=[1],
+        generated_at="2026-12-26T00:00:00+00:00",
+        summary="Structured plan report.",
+        hypotheses=[
+            LocalHypothesis(
+                statement="Coolant flow may prevent thermal runaway.",
+                mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+                rationale="Grounded in one report.",
+                confidence=0.8,
+                structured_plan=_structured_plan(),
+                evidence=[
+                    LocalEvidenceReference(
+                        document_id=1,
+                        chunk_index=0,
+                        quote="coolant flow lowers peak cell temperature",
+                    )
+                ],
+            )
+        ],
+        graph=LocalGraphSummary(
+            document_count=1,
+            concept_count=2,
+            claim_count=1,
+            graph_nodes=3,
+            graph_edges=2,
+        ),
+    )
+
+    markdown = render_local_report_markdown(report)
+
+    assert "- Objective: Validate the proposed coolant mechanism." in markdown
+    assert "#### Experimental Design" in markdown
+    assert "**Experimental Design test**: Measure the predicted effect" in markdown
+    assert "(steps: 1, 2)" in markdown
+    assert 'Document 1, chunk 0: "coolant flow lowers peak cell temperature"' in markdown

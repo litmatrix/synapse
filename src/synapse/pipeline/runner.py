@@ -32,7 +32,6 @@ from synapse.db.repositories import (
     LLMCallRepository,
     RunRepository,
 )
-from synapse.domains.registry import get_domain_profile
 from synapse.pipeline.clients import PipelineClients, build_pipeline_clients
 from synapse.pipeline.config import RunConfig
 from synapse.pipeline.progress import (
@@ -107,7 +106,7 @@ def _empty_stage_state() -> dict[str, Any]:
 
 
 def _pipeline_initial_state(config: RunConfig, config_hash: str) -> dict[str, Any]:
-    profile = get_domain_profile(config.domain_profile)
+    profile = config.resolve_domain_profile()
     return {
         "status": "running",
         "config_hash": config_hash,
@@ -583,7 +582,7 @@ class PipelineRunner:
         output_dir: Path,
         cancel_token: CancellationToken | None = None,
     ) -> None:
-        domain_profile = get_domain_profile(config.domain_profile)
+        domain_profile = config.resolve_domain_profile()
         if stage == "retrieval":
             embedding_client = getattr(clients, "embedding", None)
             embed_fn = getattr(embedding_client, "embed", None)

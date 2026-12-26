@@ -21,7 +21,9 @@ cited, testable mechanistic hypothesis.
 > deterministic communities and searches bounded, evidence-scored bridge paths
 > across Stage 3 biomedical runs and local-corpus discovery. Pattern detectors
 > surface evidence-backed contradictions, knowledge gaps, and cross-domain
-> mechanism transfers in local discovery reports.
+> mechanism transfers in local discovery reports. Domain profiles declare
+> scoring specs/thresholds and validation templates, support JSON/TOML profile
+> loading and deep overrides, and drive generic structured-plan verification.
 
 ## Architecture
 
@@ -134,6 +136,11 @@ uv run synapse run --a "fish oil" --c "raynaud" --claim-extraction \
 uv run synapse run --a "fish oil" --c "raynaud" \
   --bridge-path-max-hops 3 --bridge-path-max-paths 50 \
   --bridge-path-max-paths-per-source 5
+
+# Load a domain profile file and/or apply nested JSON overrides
+uv run synapse run --a "fish oil" --c "raynaud" \
+  --domain-profile-file ./profiles/custom.json \
+  --domain-profile-override '{"scoring":{"thresholds":{"novel_threshold":85}}}'
 
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
@@ -276,11 +283,15 @@ local default).
   configured, or the provider fails, retrieval falls back to BM25 and the run
   records explicit `semantic_retrieval:*`/`semantic_graph:*` warnings instead of
   failing. The LLM is asked for a typed `LocalDiscoveryDraft`; mechanism chains
-  and evidence quotes are verified against the exact local chunks. Reports
-  persist to `local_runs` and to
-  `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`, and Markdown /
-  dashboard views render communities, bridge paths, and detected patterns;
-  failures are recorded on the run and surfaced with the error.
+  and evidence quotes are verified against the exact local chunks, and optional
+  structured validation plans are verified generically against the active
+  profile's validation template sections, linked mechanism steps, and grounded
+  document/chunk quotes. Reports persist to `local_runs` and to
+  `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md` with profile
+  version, validation template, and scoring-profile provenance; Markdown /
+  dashboard views render communities, bridge paths, detected patterns, and
+  structured validation plans; failures are recorded on the run and surfaced
+  with the error.
 
 Engineering concepts cover systems, components, materials, processes, methods,
 metrics, parameters, constraints, failure modes, tools, and other; claims use
@@ -427,9 +438,11 @@ being hard-coded throughout the pipeline core. A profile defines:
 - a versioned **claim schema** (relation vocabulary, semantic relation
   polarity/direction, and chain roles);
 - a versioned **validation template** (prompt instructions, schema name, and
-  required/optional validation sections);
+  required/optional validation sections with declarative `min_items` and
+  `requires_evidence` rules) used by generic structured-plan verification;
 - configurable **scoring dimensions** (confidence/novelty weights, critic issue
-  penalties, rubric versions, bridge-scoring version).
+  penalties, rubric versions, bridge-scoring version) plus declarative
+  confidence/novelty normalization specs and novelty status thresholds.
 
 `src/synapse/domains/biomedical.py` registers `biomedical` as the default
 profile, preserving existing PubTator3 concept types, protocol prompt wording,
@@ -438,10 +451,13 @@ rubric versions, scoring weights, and Swanson evaluation behavior.
 local corpus mode (technical concept types, engineering claim relations,
 validation template, and scoring rubrics). Profiles are looked up through
 `synapse.domains.registry`; a `RunConfig` selects one with `domain_profile`
-(CLI: `--domain-profile biomedical`). Non-default profiles are included in
-config fingerprints and snapshots, while entity-pair biomedical fingerprints
-remain unchanged. Domain/profile/schema versions are recorded in manifests and
-dossier provenance.
+(CLI: `--domain-profile biomedical`), can load a JSON/TOML profile with
+`--domain-profile-file`, and can deep-merge nested overrides with repeatable
+`--domain-profile-override` JSON objects. Non-default profiles and overrides
+are included in config fingerprints and snapshots, while entity-pair biomedical
+fingerprints remain unchanged. Domain/profile/schema versions, validation
+templates, scoring-profile hashes, and novelty thresholds are recorded in
+manifests and dossier/local-report provenance.
 
 Generic document foundations live in `domains/base.py` (`SourceDocument`,
 `DocumentSection`, `DocumentChunk`) and `core/documents.py` (deterministic
@@ -712,6 +728,7 @@ src/synapse/
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
 │   ├── bridge_paths.py   # bounded community-aware bridge path search/scoring
 │   ├── patterns.py       # contradiction, gap, and cross-domain transfer detectors
+│   ├── validation.py     # generic structured validation plans and verification
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references

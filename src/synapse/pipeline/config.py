@@ -34,7 +34,9 @@ from synapse.core.synthesis import (
     SYNTHESIS_PROMPT_VERSION,
     SynthesisConstraints,
 )
-from synapse.domains.registry import DEFAULT_DOMAIN_PROFILE, get_domain_profile
+from synapse.domains.base import DomainProfile, domain_profile_hash
+from synapse.domains.registry import DEFAULT_DOMAIN_PROFILE
+from synapse.domains.registry import resolve_domain_profile as load_resolved_domain_profile
 
 PIPELINE_VERSION = __version__
 
@@ -69,6 +71,8 @@ class RunConfig(_StrictModel):
     entity_a_text: str = ""
     entity_c_text: str = ""
     domain_profile: str = DEFAULT_DOMAIN_PROFILE
+    domain_profile_file: Path | None = None
+    domain_profile_overrides: dict[str, Any] = Field(default_factory=dict)
     a_synonyms: tuple[str, ...] = ()
     c_synonyms: tuple[str, ...] = ()
     retrieval_mode: RetrievalMode = RetrievalMode.ENTITY_PAIR
@@ -158,11 +162,19 @@ class RunConfig(_StrictModel):
             raise ValueError(f"seed paper cannot appear on both sides: {first}")
         return self
 
+    def resolve_domain_profile(self) -> DomainProfile:
+        """Resolve the configured profile, file, and overrides."""
+        return load_resolved_domain_profile(
+            self.domain_profile,
+            path=self.domain_profile_file,
+            overrides=self.domain_profile_overrides,
+        )
+
     @model_validator(mode="after")
     def _validate_domain_profile(self) -> RunConfig:
         try:
-            get_domain_profile(self.domain_profile)
-        except LookupError as exc:
+            self.resolve_domain_profile()
+        except (LookupError, ValueError, OSError) as exc:
             raise ValueError(str(exc)) from exc
         return self
 
@@ -211,12 +223,19 @@ class RunConfig(_StrictModel):
                     "retrieval_extension_version": extension_version,
                 }
             )
-        if self.domain_profile != DEFAULT_DOMAIN_PROFILE:
-            profile = get_domain_profile(self.domain_profile)
-            payload["domain_profile"] = {
+        profile_overridden = bool(
+            self.domain_profile_file is not None or self.domain_profile_overrides
+        )
+        if self.domain_profile != DEFAULT_DOMAIN_PROFILE or profile_overridden:
+            profile = self.resolve_domain_profile()
+            profile_payload: dict[str, Any] = {
                 "name": profile.name,
                 "version": profile.version,
             }
+            if profile_overridden:
+                profile_payload["overrides"] = _canonicalize(self.domain_profile_overrides)
+                profile_payload["profile_hash"] = domain_profile_hash(profile)
+            payload["domain_profile"] = profile_payload
         if self.claims != ClaimExtractionConstraints():
             payload["claims"] = {
                 "constraints": _canonicalize(self.claims.model_dump(mode="json")),
