@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from typing import Any
+
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 
 from synapse.clients.base import CachedHttpClient, RateLimiter, SourceError
 from synapse.clients.models import PubMedArticle, PubMedSearchResult
@@ -17,14 +19,14 @@ DEFAULT_FETCH_CHUNK_SIZE = 200
 _YEAR_RE = re.compile(r"\b(1[89]\d{2}|20\d{2})\b")
 
 
-def _element_text(element: ET.Element | None) -> str | None:
+def _element_text(element: Any | None) -> str | None:
     if element is None:
         return None
     text = "".join(element.itertext()).strip()
     return text or None
 
 
-def _parse_pub_year(article: ET.Element) -> int | None:
+def _parse_pub_year(article: Any) -> int | None:
     candidates = [
         article.findtext("./MedlineCitation/Article/Journal/JournalIssue/PubDate/Year"),
         article.findtext("./MedlineCitation/Article/Journal/JournalIssue/PubDate/MedlineDate"),
@@ -39,7 +41,7 @@ def _parse_pub_year(article: ET.Element) -> int | None:
     return None
 
 
-def _parse_abstract(article: ET.Element) -> str | None:
+def _parse_abstract(article: Any) -> str | None:
     parts: list[str] = []
     for node in article.findall("./MedlineCitation/Article/Abstract/AbstractText"):
         text = _element_text(node)
@@ -50,7 +52,7 @@ def _parse_abstract(article: ET.Element) -> str | None:
     return " ".join(parts) if parts else None
 
 
-def _parse_authors(article: ET.Element) -> list[str]:
+def _parse_authors(article: Any) -> list[str]:
     authors: list[str] = []
     for author in article.findall("./MedlineCitation/Article/AuthorList/Author"):
         collective = _element_text(author.find("CollectiveName"))
@@ -65,7 +67,7 @@ def _parse_authors(article: ET.Element) -> list[str]:
     return authors
 
 
-def _parse_identifiers(article: ET.Element) -> tuple[str | None, str | None]:
+def _parse_identifiers(article: Any) -> tuple[str | None, str | None]:
     doi: str | None = None
     pmcid: str | None = None
     for identifier in article.findall("./PubmedData/ArticleIdList/ArticleId"):
@@ -83,7 +85,7 @@ def _parse_identifiers(article: ET.Element) -> tuple[str | None, str | None]:
     return doi, pmcid
 
 
-def _parse_article(article: ET.Element) -> PubMedArticle | None:
+def _parse_article(article: Any) -> PubMedArticle | None:
     pmid = _element_text(article.find("./MedlineCitation/PMID"))
     if pmid is None:
         return None
@@ -116,8 +118,8 @@ def parse_pubmed_xml(content: bytes) -> list[PubMedArticle]:
     """Parse an EFetch XML payload into article records."""
     try:
         root = ET.fromstring(content)
-    except ET.ParseError as exc:
-        raise SourceError("PubMed efetch returned invalid XML") from exc
+    except (ET.ParseError, DefusedXmlException) as exc:
+        raise SourceError("PubMed efetch returned invalid or unsafe XML") from exc
     articles: list[PubMedArticle] = []
     for node in root.findall(".//PubmedArticle"):
         parsed = _parse_article(node)

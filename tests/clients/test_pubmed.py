@@ -204,6 +204,18 @@ def test_fetch_invalid_xml_raises_source_error() -> None:
             _client().fetch(["1"])
 
 
+def test_parse_pubmed_xml_rejects_dtd_and_entity_expansion() -> None:
+    payload = (
+        b'<?xml version="1.0"?>'
+        b'<!DOCTYPE PubmedArticleSet [<!ENTITY xxe "unsafe">]>'
+        b"<PubmedArticleSet><PubmedArticle><MedlineCitation>"
+        b"<PMID>&xxe;</PMID>"
+        b"</MedlineCitation></PubmedArticle></PubmedArticleSet>"
+    )
+    with pytest.raises(SourceError, match="unsafe XML"):
+        parse_pubmed_xml(payload)
+
+
 def test_fetch_rejects_invalid_chunk_size() -> None:
     with pytest.raises(ValueError):
         _client().fetch(["1"], chunk_size=0)

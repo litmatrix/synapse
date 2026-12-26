@@ -204,8 +204,8 @@ class RunConfig(_StrictModel):
                     "retrieval_mode": self.retrieval_mode.value,
                     "seed_papers_a": [seed.canonical for seed in self.seed_papers_a],
                     "seed_papers_c": [seed.canonical for seed in self.seed_papers_c],
-                    "seed_expansion": _canonicalize(self.seed_expansion.model_dump(mode="json")),
-                    "similar_work": _canonicalize(self.similar_work.model_dump(mode="json")),
+                    "seed_expansion": _canonicalize(self.seed_expansion.model_dump()),
+                    "similar_work": _canonicalize(self.similar_work.model_dump()),
                     "retrieval_extension_version": extension_version,
                 }
             )
