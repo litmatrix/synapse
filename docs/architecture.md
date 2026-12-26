@@ -53,11 +53,14 @@ flowchart LR
    content-hash/profile/prompt/schema cache fingerprints stored in the job
    metadata marker.
 4. **Local discovery** — `run_discovery` selects completed documents, ensures
-   extraction, and loads all local concepts/claims/chunks. `build_local_graph`
-   creates document nodes, concept nodes, document-concept edges, and claim
-   edges, computing weighted betweenness centrality. BM25 retrieves evidence
-   chunks; `relevant_concepts_and_bridges` ranks query-relevant concepts and
-   cross-document bridges. `synthesis_messages` prompts for a typed
+   extraction, and loads all local concepts/claims/chunks. Optional cached
+   embeddings (`core/embeddings.py`, `text_embeddings`) add semantic document
+   edges and hybrid BM25+cosine chunk retrieval; when the embedding model is
+   unset or the provider fails, lexical BM25 retrieval continues with explicit
+   warnings. `build_local_graph` creates document nodes, concept nodes,
+   document-concept edges, claim edges, and semantic document-similarity edges,
+   computing weighted betweenness centrality. `relevant_concepts_and_bridges`
+   ranks query-relevant concepts and cross-document bridges. `synthesis_messages` prompts for a typed
    `LocalDiscoveryDraft`; `verify_synthesis_draft` enforces known concept
    chains (at least two distinct known concepts) and exact quote/chunk
    grounding, dropping invalid hypotheses/evidence. Results are written to
@@ -97,7 +100,7 @@ flowchart TB
     end
 
     subgraph Storage["Persistence"]
-        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>similar_work_candidates · paper_embeddings<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
+        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>similar_work_candidates · paper_embeddings · text_embeddings<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
         ART["Report artifacts<br/>SYNAPSE_REPORT_DIR/run_id/<br/>dossier.json · dossier.md"]
         REPORT["Evaluation report<br/>evaluation_report.json/.md"]
     end
@@ -199,9 +202,10 @@ biomedical fingerprints. Similar Work adds bounded co-citation and
 bibliographic-coupling candidates from two-hop Europe PMC neighborhoods
 (`references -> citations` or `citations -> references`), persists method-level
 evidence in `similar_work_candidates`, and optionally reranks the bounded
-candidate pool with cached LiteLLM embeddings; selected candidates merge into
-the same A/C corpora so Stages 2/3 entity extraction and bridge scoring
-apply unchanged.
+candidate pool with LiteLLM embeddings cached by target id/model/content hash in
+`text_embeddings` (`core/embeddings.py`); selected candidates merge into the
+same A/C corpora so Stages 2/3 entity extraction and bridge scoring apply
+unchanged.
 
 ### 4. Stage 2 — Entity Extraction
 

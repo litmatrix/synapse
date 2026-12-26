@@ -244,10 +244,17 @@ local default).
 - **Local discovery**: builds a document-concept-claim NetworkX graph, ranks
   query-relevant concepts and cross-document bridge candidates using
   betweenness centrality, claim support, document spread, and lexical
-  relevance, retrieves top evidence chunks with deterministic BM25, and asks
-  the LLM for a typed `LocalDiscoveryDraft`. Mechanism chains and evidence
-  quotes are programmatically verified against the exact local chunks. Reports
-  persist to `local_runs` and to
+  relevance, retrieves top evidence chunks with deterministic BM25 plus optional
+  cached vector similarity (`core/embeddings.py`), and adds semantic document
+  similarity edges to the graph when embedding chunks/documents are available.
+  Hybrid retrieval fuses normalized BM25 and cosine scores (`lexical_score`,
+  `semantic_score`, `embedding_model` on evidence chunks); semantic edges are
+  reported under `semantic_edges` and `graph.semantic_edge_count`. If no
+  embedding model is configured, or the provider fails, retrieval falls back to
+  BM25 and the run records explicit `semantic_retrieval:*`/`semantic_graph:*`
+  warnings instead of failing. The LLM is asked for a typed
+  `LocalDiscoveryDraft`; mechanism chains and evidence quotes are verified
+  against the exact local chunks. Reports persist to `local_runs` and to
   `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`; failures are
   recorded on the run and surfaced with the error.
 
@@ -365,7 +372,10 @@ truncation reasons, citation-graph edge/path counts, and retrieval warnings.
   Citation methods auto-enable for seed/hybrid modes and remain opt-in for
   entity-pair runs; embedding similarity uses an optional LiteLLM embedding
   model (`SYNAPSE_LLM__EMBEDDING_MODEL`) to rerank the bounded candidate pool
-  and is skipped gracefully when unavailable.
+  and is skipped gracefully when unavailable. Paper embeddings are cached in
+  `text_embeddings` by target kind/id, model, and content hash so repeated
+  lookups and unchanged papers avoid provider calls; changed content or model
+  invalidates only the affected cache entry (also see `core/embeddings.py`).
 - Similar Work papers enter Stage 2/3 like any other Stage 1 corpus paper, so
   their entities flow into entity co-occurrence, bridge scoring, synthesis, and
   dossiers; paper-level similarity candidates remain available as provenance.
@@ -544,7 +554,9 @@ Key tables:
 - `citation_edges` and `discovery_paths` (run-scoped citation graph edges,
   expansion/cross-corpus discovery paths, and step provenance)
 - `similar_work_candidates` and `paper_embeddings` (run-scoped Similar Work
-  candidate evidence and optional cached title/abstract embeddings)
+  candidate evidence and legacy per-paper embedding cache)
+- `text_embeddings` (generic content-hash-aware embedding cache keyed by target
+  kind/id and model for papers, chunks, queries, and documents)
 - `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
 - `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
 - `http_cache` and `llm_calls` (raw API responses and prompt/model provenance)
@@ -581,8 +593,10 @@ Local corpus limits are configurable under `SYNAPSE_INGESTION__*`:
 `CHUNK_CHARS`/`CHUNK_OVERLAP` (1200/200), `MAX_CHUNKS_PER_DOCUMENT` (200),
 `EXTRACTION_BATCH_CHARS`/`EXTRACTION_BATCH_CHUNKS` (6000/8),
 `MAX_BATCHES_PER_DOCUMENT` (20), `MAX_CLAIMS_PER_DOCUMENT` (200),
-`MAX_EVIDENCE_CHUNKS` (8), `MAX_BRIDGES` (10), `MAX_HYPOTHESES` (3), and
-`MAX_SYNTHESIS_CHARS` (5000).
+`MAX_EVIDENCE_CHUNKS` (8), `SEMANTIC_RETRIEVAL_WEIGHT` (0.35),
+`SEMANTIC_MIN_SIMILARITY` (0.0), `SEMANTIC_EDGE_MIN_SIMILARITY` (0.5),
+`SEMANTIC_MAX_NEIGHBORS` (5), `SEMANTIC_MAX_CHARS` (6000), `MAX_BRIDGES` (10),
+`MAX_HYPOTHESES` (3), and `MAX_SYNTHESIS_CHARS` (5000).
 
 See `.env.example` for the full list.
 
@@ -622,9 +636,10 @@ subscription login inside the OpenCode coding app does not authenticate
 LiteLLM; use an API key from the OpenCode Console. `OPENCODE_GO_API_KEY` is
 also supported by LiteLLM. Leave `SYNAPSE_LLM__CRITIC_MODEL` unset to reuse the
 same model for the critic pass. Set `SYNAPSE_LLM__EMBEDDING_MODEL` (for example
-`text-embedding-3-small`) to enable the optional Similar Work embedding
-provider; when unset, embedding methods are skipped with a manifest warning
-while citation-based similarity continues to work.
+`text-embedding-3-small`) to enable cached embeddings for Similar Work and
+local hybrid BM25+vector retrieval/semantic edges; when unset, embedding
+methods are skipped with a manifest warning (Similar Work) or we keep lexical
+BM25-only retrieval (local corpus) without failing the run.
 
 ## Project Layout
 
@@ -656,6 +671,7 @@ src/synapse/
 │   ├── citation_map.py   # deterministic citation-map graph, clusters, timeline layout
 │   ├── evidence.py       # exact/normalized evidence-span verification and claim keys
 │   ├── claims.py         # shared claim verification/aggregation and biomedical claim stage
+│   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references
