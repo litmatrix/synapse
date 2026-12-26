@@ -1644,8 +1644,32 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
             for limitation in hypothesis.limitations or ["None recorded."]:
                 st.markdown(f"- {limitation}")
             st.markdown("**Validation plan**")
-            for step in hypothesis.validation_plan:
-                st.markdown(f"- {step}")
+            if hypothesis.structured_plan is not None:
+                plan = hypothesis.structured_plan
+                st.markdown(f"**Objective:** {plan.objective}")
+                for section in plan.sections:
+                    st.markdown(f"**{section.title or section.name}**")
+                    for item in section.items:
+                        suffix = ""
+                        if item.linked_steps:
+                            suffix = (
+                                " (steps: "
+                                + ", ".join(str(step) for step in item.linked_steps)
+                                + ")"
+                            )
+                        st.markdown(f"- **{item.title}**: {item.description}{suffix}")
+                        for reference in item.evidence:
+                            if reference.document_id is not None and reference.quote:
+                                st.markdown(
+                                    f"  - Document {reference.document_id}, "
+                                    f"chunk {reference.chunk_index}: "
+                                    f'"{reference.quote}"'
+                                )
+                            elif reference.pmid:
+                                st.markdown(f"  - PMID {reference.pmid}")
+            else:
+                for step in hypothesis.validation_plan:
+                    st.markdown(f"- {step}")
             st.markdown("**Grounded evidence**")
             for evidence in hypothesis.evidence:
                 st.markdown(
