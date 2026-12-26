@@ -16,9 +16,11 @@ flowchart LR
     PARSE --> DOCS[("papers · document_sections<br/>document_chunks · document_references")]
     DOCS --> EXT["Bounded chunk batches<br/>engineering profile extraction"]
     EXT --> KN[("document_concepts<br/>document_claims")]
-    DOCS --> GRAPH["Document-concept-claim graph<br/>concept bridges · BM25 evidence"]
+    DOCS --> GRAPH["Universal graph<br/>communities · bridge paths<br/>BM25/hybrid evidence"]
     KN --> GRAPH
-    GRAPH --> SYN["Grounded local synthesis<br/>quote/chain verification"]
+    GRAPH --> PAT["Pattern detectors<br/>contradictions · gaps · transfers"]
+    GRAPH --> SYN["Grounded local synthesis<br/>quote/chain + structured-plan verification"]
+    PAT --> SYN
     SYN --> LR[("local_runs<br/>report.json · report.md")]
     LLM["LLMClient<br/>budgeted structured outputs"] --> EXT
     LLM --> SYN
@@ -76,6 +78,35 @@ flowchart LR
    `local_runs` and `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`
    with `communities`, `bridge_paths`, `patterns`, `pattern_version`,
    `graph.community_count`, and profile/validation/scoring provenance fields.
+
+## Universal graph and discovery
+
+The shared discovery layer is domain-neutral and reused by Stage 3 biomedical
+runs and local corpus mode:
+
+- `core/universal_graph.py` wraps NetworkX graphs with deterministic node/edge
+  attribute merging, labels, community assignment, and compact summaries.
+- `core/communities.py` provides deterministic greedy-modularity communities
+  with connected-component fallback and stable community IDs; citation-map
+  clustering uses the same helper.
+- `core/bridge_paths.py` performs bounded simple-path search between anchor
+  sets with hop/frontier/node/edge/path caps, symmetric deduplication, weighted
+  scoring (edge support, evidence coverage, community crossing, specificity,
+  brevity), and truncation reasons. Stage 3 persists ranked paths in
+  `bridge_paths` and records graph/community/anchor provenance under
+  `runs.manifest["bridge_scoring"]["bridge_paths"]`.
+- `core/patterns.py` detects evidence-backed contradictions (relation/claim
+  polarity conflicts), gaps (co-occurring concepts without direct claims), and
+  cross-domain transfer chains across documents/communities.
+- `core/validation.py` verifies generic structured validation plans against
+  profile validation templates, linked chain steps, PMIDs, and grounded
+  document/chunk evidence.
+
+Local discovery reports expose these results in JSON/Markdown, and the
+dashboard **Corpus** tab renders local report provenance, graph metrics,
+communities, bridge paths, patterns, and structured plans. The **Provenance**
+tab renders scoring/validation provenance plus universal-graph and bridge-path
+summaries for pipeline runs.
 
 ## Detailed architecture
 
@@ -299,7 +330,11 @@ overrides are included in fingerprints and run manifests.
 `app/dashboard.py` imports only Streamlit and `synapse.services`.
 `DashboardService` owns all database reads, dossier validation, config
 construction, and pipeline launching. Viewing existing dossiers requires no
-API keys or network. The **Citation Map** tab reads stored `papers`,
+API keys or network. The **Provenance** tab exposes scoring/validation
+provenance and universal-graph/bridge-path summaries; the **Corpus** tab
+exposes local report provenance, graph metrics, communities, bridge paths,
+patterns, structured plans, and advanced profile file/override inputs. The
+**Citation Map** tab reads stored `papers`,
 `run_papers`, `citation_edges`, `run_bridges`, `bridge_paths`, and `entities` through
 `DashboardService.get_citation_map()`; `core/citation_map.py` assembles a
 deterministic timeline graph (publication year x-axis, cluster lanes, in-run
@@ -321,7 +356,11 @@ logging so pipeline stage/error logs also appear in the server terminal.
 `synapse eval` runs golden Swanson cases through `PipelineRunner`, collects
 metrics such as recovery@k, concept recall, citation validity, novelty false
 positives, and cost, then writes `evaluation_report.json` and
-`evaluation_report.md`.
+`evaluation_report.md`. `synapse eval --patterns` runs optional offline local
+pattern-detector benchmark cases for contradictions, gaps, and cross-domain
+transfers, writing `pattern_evaluation_report.json` and
+`pattern_evaluation_report.md` with recall, precision, evidence coverage, and
+per-case matched/missing/unexpected patterns.
 
 ### 11. Local corpus mode
 
