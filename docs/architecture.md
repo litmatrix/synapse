@@ -69,11 +69,13 @@ flowchart LR
    contradictions, unclaimed co-occurrence gaps, and cross-domain transfer
    chains, bounded by `MAX_PATTERNS`. `synthesis_messages` prompts for a typed
    `LocalDiscoveryDraft`; `verify_synthesis_draft` enforces known concept
-   chains (at least two distinct known concepts) and exact quote/chunk
-   grounding, dropping invalid hypotheses/evidence. Results are written to
+   chains (at least two distinct known concepts), exact quote/chunk grounding,
+   and optional structured validation plans verified generically against the
+   profile validation template (`core/validation.py`), dropping invalid
+   hypotheses/evidence. Results are written to
    `local_runs` and `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`
-   with `communities`, `bridge_paths`, `patterns`, `pattern_version`, and
-   `graph.community_count` fields.
+   with `communities`, `bridge_paths`, `patterns`, `pattern_version`,
+   `graph.community_count`, and profile/validation/scoring provenance fields.
 
 ## Detailed architecture
 
@@ -280,11 +282,17 @@ direction) and chain roles, validation-template prompt text and sections,
 scoring weights/rubric versions, and allowed document/citation sources.
 `engineering` is the second profile and the default for local corpus mode,
 adding technical concept types, relations, validation sections, and engineering
-rubric versions. The pipeline core consumes
-domain-neutral profile, document, section, chunk, validation-template, and
-scoring models; additional profiles can be registered without changing
-pipeline orchestration. Existing biomedical config fingerprints remain stable,
-while non-default profiles are included in fingerprints and run manifests.
+rubric versions. Scoring profiles declare normalization specs (support/citation
+caps, mechanistic sub-weights, critic verdict scores, novelty absence scales)
+and novelty thresholds; validation templates declare required/optional sections
+with `min_items` and `requires_evidence` rules. Profiles can be loaded from
+JSON/TOML files and deep-merged with nested overrides through
+`synapse.domains.registry`; `RunConfig` records file/override provenance in its
+fingerprint and snapshot. The pipeline core consumes domain-neutral profile,
+document, section, chunk, validation-template, and scoring models; additional
+profiles can be registered without changing pipeline orchestration. Existing
+biomedical config fingerprints remain stable, while non-default profiles and
+overrides are included in fingerprints and run manifests.
 
 ### 9. Dashboard and cancellation
 
@@ -323,7 +331,8 @@ entirely. `LocalCorpusService` owns upload validation/deduplication, the
 persistence, bounded engineering-profile concept/claim extraction, universal
 graph communities and bounded bridge paths, relation-polarity-aware pattern
 detectors (contradictions, gaps, cross-domain transfers), local graph and BM25
-retrieval, verified synthesis, and `local_runs` report artifacts under
+retrieval, verified synthesis with optional generic structured validation
+plans, and `local_runs` report artifacts under
 `SYNAPSE_REPORT_DIR/local/<run_id>/`. New tables (`ingestion_jobs`,
 `document_references`, `document_concepts`, `document_claims`, `local_runs`)
 are created by migration `0006`; span evidence and claim metadata by migration
