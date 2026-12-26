@@ -128,6 +128,11 @@ def test_dashboard_renders_completed_dossier_from_db(
         "Protocol limitations",
         "Manifest keys:",
         "Domain profile: `biomedical`",
+        "Scoring and validation provenance",
+        "Validation template: `biomedical-experimental-protocol:protocol-v1`",
+        "Scoring profile hash:",
+        "Novelty thresholds:",
+        "Universal graph and bridge paths",
     ):
         assert expected in marks
     metrics = {(metric.label, metric.value) for metric in at.metric}
@@ -565,6 +570,10 @@ def test_dashboard_corpus_tab_uploads_runs_and_downloads(
     assert "Communities" in marks
     assert "Bridge paths" in marks
     assert "Detected patterns" in marks
+    assert "Local report provenance" in marks
+    assert "Validation template: `engineering-validation-plan:engineering-validation-v1`" in marks
+    assert "Scoring profile hash:" in marks
+    assert "Graph version: `local-graph-v1`" in marks
     assert "Relevant concepts:" in marks
     assert any(
         label == "Download JSON report" for label in [button.label for button in at.download_button]

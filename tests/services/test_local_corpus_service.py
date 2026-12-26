@@ -39,6 +39,7 @@ from synapse.domains.registry import get_domain_profile
 from synapse.services import (
     LocalCorpusError,
     LocalCorpusService,
+    parse_profile_overrides,
 )
 
 
@@ -1272,3 +1273,15 @@ def test_run_discovery_validation_and_failed_grounding_marks_run_failed(
         service.get_local_run_report_json(failed.run_id)
     assert fake.schema_calls.count("DocumentKnowledge") == 1
     assert fake.schema_calls.count("LocalDiscoveryDraft") == 1
+
+
+def test_parse_profile_overrides_validates_json_objects() -> None:
+    assert parse_profile_overrides(None) is None
+    assert parse_profile_overrides("   ") is None
+    assert parse_profile_overrides('{"scoring":{"thresholds":{"novel_threshold":85}}}') == {
+        "scoring": {"thresholds": {"novel_threshold": 85}}
+    }
+    with pytest.raises(LocalCorpusError, match="invalid profile overrides JSON"):
+        parse_profile_overrides("{not json")
+    with pytest.raises(LocalCorpusError, match="must be a JSON object"):
+        parse_profile_overrides("[1, 2]")

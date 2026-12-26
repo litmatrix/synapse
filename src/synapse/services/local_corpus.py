@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -79,6 +80,19 @@ from synapse.pipeline.logging import configure_logging
 
 class LocalCorpusError(Exception):
     """Local corpus ingestion, extraction, or discovery failure."""
+
+
+def parse_profile_overrides(raw: str | None) -> dict[str, Any] | None:
+    """Parse an optional JSON object of domain-profile overrides."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise LocalCorpusError(f"invalid profile overrides JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise LocalCorpusError("profile overrides must be a JSON object")
+    return parsed
 
 
 class _StrictModel(BaseModel):

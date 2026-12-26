@@ -21,6 +21,7 @@ from synapse.services import (
     RunRequest,
     create_dashboard_service,
     create_local_corpus_service,
+    parse_profile_overrides,
 )
 
 st.set_page_config(page_title="Synapse", page_icon="🧬", layout="wide")
@@ -872,6 +873,28 @@ def _render_provenance(detail: RunDetail, service: DashboardService) -> None:
         f"- Pipeline version: `{dossier.pipeline_version}`\n"
         f"- Generated at: {dossier.generated_at}"
     )
+    st.markdown("#### Scoring and validation provenance")
+    scoring_provenance = detail.scoring_provenance
+    validation_template = str(
+        scoring_provenance.get("validation_template") or provenance.validation_template or "n/a"
+    )
+    scoring_hash = str(
+        scoring_provenance.get("scoring_profile_hash") or provenance.scoring_profile_hash or "n/a"
+    )
+    raw_thresholds = scoring_provenance.get("scoring_thresholds")
+    thresholds = (
+        raw_thresholds if isinstance(raw_thresholds, dict) else dict(provenance.scoring_thresholds)
+    )
+    threshold_text = ", ".join(
+        f"{key}={float(value):.1f}" for key, value in sorted(thresholds.items())
+    )
+    st.markdown(
+        f"- Domain profile: `{provenance.domain_profile}` "
+        f"v`{provenance.domain_profile_version}`\n"
+        f"- Validation template: `{validation_template}`\n"
+        f"- Scoring profile hash: `{scoring_hash}`\n"
+        f"- Novelty thresholds: {threshold_text or 'n/a'}"
+    )
     st.markdown("#### Models, prompts, and rubrics")
     st.dataframe(
         [
@@ -899,6 +922,65 @@ def _render_provenance(detail: RunDetail, service: DashboardService) -> None:
         ],
         hide_index=True,
     )
+    st.markdown("#### Universal graph and bridge paths")
+    graph_manifest = detail.bridge_paths_manifest
+    if graph_manifest:
+        counts = graph_manifest.get("counts")
+        counts = counts if isinstance(counts, dict) else {}
+        graph_summary = graph_manifest.get("graph")
+        graph_summary = graph_summary if isinstance(graph_summary, dict) else {}
+        anchors = graph_manifest.get("anchors")
+        anchors = anchors if isinstance(anchors, dict) else {}
+        st.caption(
+            f"Version `{graph_manifest.get('version', 'n/a')}` · "
+            f"graph nodes {graph_summary.get('node_count', counts.get('nodes', 0))} · "
+            f"edges {graph_summary.get('edge_count', counts.get('edges', 0))} · "
+            f"communities {counts.get('communities', 0)} · "
+            f"paths stored {counts.get('paths_stored', 0)} · "
+            f"truncated {graph_manifest.get('truncated', False)}"
+        )
+        st.markdown(
+            f"- Anchors: source {', '.join(anchors.get('source', [])) or '-'} → "
+            f"target {', '.join(anchors.get('target', [])) or '-'}\n"
+            f"- Candidates evaluated: {counts.get('candidates_evaluated', 0)}\n"
+            f"- Truncation reasons: "
+            f"{', '.join(graph_manifest.get('truncation_reasons', [])) or 'none'}"
+        )
+        communities = graph_manifest.get("communities")
+        if isinstance(communities, list) and communities:
+            st.dataframe(
+                [
+                    {
+                        "Community": community.get("label", community.get("id", "")),
+                        "Size": len(community.get("members", [])),
+                        "Members": ", ".join(community.get("members", [])),
+                    }
+                    for community in communities
+                    if isinstance(community, dict)
+                ],
+                hide_index=True,
+            )
+        if detail.bridge_paths:
+            st.dataframe(
+                [
+                    {
+                        "Rank": path.rank,
+                        "Kind": path.path_kind,
+                        "Hops": path.hops,
+                        "Score": round(path.score, 4),
+                        "Path": " → ".join(path.labels or path.nodes),
+                        "Communities": ", ".join(
+                            community_id for community_id in path.community_ids if community_id
+                        ),
+                        "Crosses communities": path.crosses_communities,
+                        "PMIDs": ", ".join(path.supporting_pmids),
+                    }
+                    for path in detail.bridge_paths
+                ],
+                hide_index=True,
+            )
+    else:
+        st.caption("No universal graph bridge-path provenance recorded.")
     st.markdown("#### Pipeline provenance")
     st.markdown(
         "- Stage statuses: "
@@ -1605,6 +1687,15 @@ def _render_local_run_detail(service: LocalCorpusService, run_id: str) -> None:
         return
 
     st.markdown(f"**Summary:** {report.summary}")
+    st.markdown("#### Local report provenance")
+    st.markdown(
+        f"- Domain profile: `{report.domain_profile}` v`{report.domain_profile_version}`\n"
+        f"- Validation template: `{report.validation_template or 'n/a'}`\n"
+        f"- Scoring profile hash: `{report.scoring_profile_hash or 'n/a'}`\n"
+        f"- Graph version: `{report.graph_version}` · "
+        f"pattern version: `{report.pattern_version}` · "
+        f"validation plan version: `{report.validation_plan_version}`"
+    )
     try:
         json_text = service.get_local_run_report_json(run_id)
         markdown_text = service.get_local_run_report_markdown(run_id)
@@ -1923,6 +2014,22 @@ def _render_corpus_tab(service: LocalCorpusService) -> None:
         format_func=lambda doc_id: document_labels.get(doc_id, str(doc_id)),
         key="corpus_document_filter",
     )
+    with st.expander("Advanced profile options"):
+        corpus_domain_profile = st.text_input(
+            "Domain profile",
+            value="engineering",
+            key="corpus_domain_profile",
+        )
+        corpus_domain_profile_file = st.text_input(
+            "Domain profile file (JSON/TOML)",
+            value="",
+            key="corpus_domain_profile_file",
+        )
+        corpus_domain_profile_overrides = st.text_input(
+            "Profile overrides (JSON object)",
+            value="",
+            key="corpus_domain_profile_overrides",
+        )
     run_clicked = st.button(
         "Run local discovery",
         key="corpus_run_button",
@@ -1933,10 +2040,13 @@ def _render_corpus_tab(service: LocalCorpusService) -> None:
             st.error("Enter a research question before running local discovery.")
         else:
             try:
+                overrides = parse_profile_overrides(corpus_domain_profile_overrides)
                 detail = service.run_discovery(
                     query,
                     document_ids=selected_doc_ids or None,
-                    domain_profile="engineering",
+                    domain_profile=corpus_domain_profile.strip() or "engineering",
+                    domain_profile_file=corpus_domain_profile_file.strip() or None,
+                    domain_profile_overrides=overrides,
                 )
                 st.session_state["corpus_selected_run_id"] = detail.run_id
                 st.success(

@@ -146,6 +146,9 @@ uv run synapse run --a "fish oil" --c "raynaud" \
 uv run synapse eval --output-dir ./data/evaluation --k 5
 uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
 
+# Optional offline pattern-detector benchmark (contradictions/gaps/transfers)
+uv run synapse eval --patterns --output-dir ./data/evaluation
+
 # Local corpus mode: upload/parse PDF, DOCX, Markdown, text (no PubMed)
 uv run synapse corpus add paper.pdf engineering-notes.md
 uv run synapse corpus add scan.pdf --no-process   # enqueue only
@@ -204,8 +207,10 @@ server with Ctrl+C in the shell.
   hypothesis, scores, causal chain, experimental protocol, bridge network,
   citations, verification reports, models/prompt/rubric versions, seed
   resolution/expansion provenance, persisted citation-graph edge/path summaries
-  and bounded discovery-path rows, Similar Work candidate evidence, and
-  JSON/Markdown dossier downloads. The **Citation Map** tab renders an
+  and bounded discovery-path rows, Similar Work candidate evidence, scoring and
+  validation provenance (validation template, scoring-profile hash, novelty
+  thresholds), universal-graph/bridge-path summaries, and JSON/Markdown dossier
+  downloads. The **Citation Map** tab renders an
   interactive timeline of stored citation edges, authors, and ranked bridges:
   publication year is the x-axis, node size reflects in-run citation counts,
   colors represent deterministic citation/bridge/author clusters, and optional
@@ -215,10 +220,11 @@ server with Ctrl+C in the shell.
   stored citation edges yet.
 - The **Corpus** tab uploads PDF/DOCX/Markdown/text files, processes the
   ingestion queue, lists documents with section/chunk/reference/concept/claim
-  counts, inspects chunks/references/concepts/claims, runs engineering local
-  discovery with optional document restriction, and displays/downloads the
-  grounded report JSON and Markdown including communities, bridge paths, and
-  detected contradictions, gaps, and cross-domain transfers.
+  counts, inspects chunks/references/concepts/claims, runs local discovery with
+  optional document restriction and advanced domain-profile file/override
+  inputs, and displays/downloads the grounded report JSON and Markdown
+  including local report provenance, communities, bridge paths, detected
+  contradictions/gaps/cross-domain transfers, and structured validation plans.
 
 ## Local Corpus Mode
 
@@ -299,6 +305,38 @@ the engineering relation vocabulary and chain roles (`cause`, `mechanism`,
 `effect`). Local corpus LLM calls are logged in `llm_calls` with `run_id=NULL`
 because they are separate from biomedical pipeline runs.
 
+## Universal Graph & Discovery
+
+Shared graph and discovery modules are reused across Stage 3 biomedical runs
+and local-corpus discovery:
+
+- **Universal graph + communities** (`core/universal_graph.py`,
+  `core/communities.py`): deterministic node/edge attribute merging, graph
+  summaries, greedy-modularity community detection, and connected-component
+  fallback. Citation-map clustering reuses the same community helper.
+- **Bounded bridge paths** (`core/bridge_paths.py`): deterministic simple-path
+  search with hop/frontier/node/edge/path caps, symmetric deduplication,
+  evidence/community/specificity/brevity scoring, and run-scoped persistence in
+  `bridge_paths`. Stage 3 builds a universal graph from run-corpus co-mentions
+  and stored claims, detects communities, persists ranked A/C anchor paths, and
+  records graph/community/anchor/truncation provenance under
+  `runs.manifest["bridge_scoring"]["bridge_paths"]`.
+- **Pattern detectors** (`core/patterns.py`): relation-polarity-aware
+  contradiction detection, unclaimed co-occurrence gaps, and cross-domain
+  transfer chains with deterministic IDs, scores, metadata, and grounded
+  evidence quotes. Local reports expose `patterns` and `pattern_version`.
+- **Structured validation plans** (`core/validation.py`): generic template-driven
+  plan verification for local hypotheses and profile validation sections, with
+  linked-step, PMID, and grounded document/chunk evidence checks.
+- **Local report fields**: `communities`, `bridge_paths`, `patterns`,
+  `semantic_edges`, `graph.community_count`, `pattern_version`,
+  `validation_plan_version`, and profile/validation/scoring provenance fields
+  are persisted in `local_runs.report` and `report.json`/`report.md`.
+- **Dashboard exposure**: the **Corpus** tab renders local report provenance,
+  graph metrics, communities, bridge paths, patterns, and structured plans; the
+  **Provenance** tab renders scoring/validation provenance and universal-graph
+  bridge-path summaries for pipeline runs.
+
 ## Evaluation & Swanson Benchmark
 
 `core`/`eval` provides golden cases for fish oil → Raynaud's (pre-1986),
@@ -314,6 +352,12 @@ cached completed runs when configs match) and writes
 - LLM call/token/cost totals plus evaluation-incremental cost;
 - metric definitions, case definitions, pipeline/prompt/rubric versions, and a
   reproducibility hash that ignores timestamps and other volatile fields.
+
+Optional offline pattern-detector benchmark cases (`synapse eval --patterns`)
+exercise contradictions, gaps, and cross-domain transfers against self-contained
+local fixtures. They write `pattern_evaluation_report.json` and
+`pattern_evaluation_report.md` with recall, precision, evidence coverage,
+per-case matched/missing/unexpected patterns, and a reproducibility hash.
 
 Default `uv run pytest` runs unit/integration tests only. Run the offline
 benchmark suite with `uv run pytest -m "eval and not live"`; optional live
@@ -648,7 +692,7 @@ Local corpus limits are configurable under `SYNAPSE_INGESTION__*`:
 `MAX_EVIDENCE_CHUNKS` (8), `SEMANTIC_RETRIEVAL_WEIGHT` (0.35),
 `SEMANTIC_MIN_SIMILARITY` (0.0), `SEMANTIC_EDGE_MIN_SIMILARITY` (0.5),
 `SEMANTIC_MAX_NEIGHBORS` (5), `SEMANTIC_MAX_CHARS` (6000), `MAX_BRIDGES` (10),
-`MAX_HYPOTHESES` (3), and `MAX_SYNTHESIS_CHARS` (5000).
+`MAX_PATTERNS` (30), `MAX_HYPOTHESES` (3), and `MAX_SYNTHESIS_CHARS` (5000).
 
 See `.env.example` for the full list.
 
@@ -713,6 +757,7 @@ src/synapse/
 │   └── llm.py         # LiteLLM structured-output client with budgets/logging
 ├── eval/
 │   ├── cases.py       # golden Swanson cases and negative control
+│   ├── pattern_cases.py # optional contradiction/gap/transfer benchmark cases
 │   ├── metrics.py     # recovery, citation, novelty, cost metrics/report schema
 │   ├── runner.py      # benchmark evaluation over PipelineRunner
 │   └── report.py      # JSON/Markdown report writer

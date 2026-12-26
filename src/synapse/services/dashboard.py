@@ -201,6 +201,8 @@ class RunDetail(_StrictModel):
     similar_work: dict[str, Any] = Field(default_factory=dict)
     similar_candidates: list[SimilarWorkCandidateView] = Field(default_factory=list)
     bridge_paths: list[BridgePath] = Field(default_factory=list)
+    bridge_paths_manifest: dict[str, Any] = Field(default_factory=dict)
+    scoring_provenance: dict[str, Any] = Field(default_factory=dict)
     retrieval_warnings: list[str] = Field(default_factory=list)
     domain_profile: str = "biomedical"
     domain_profile_version: str = "1"
@@ -730,6 +732,30 @@ class DashboardService:
                 for candidate in similar_candidate_models
             ]
             bridge_paths = BridgePathRepository(session).get_paths(run_id, limit=25)
+            raw_bridge_scoring = manifest.get("bridge_scoring")
+            bridge_paths_manifest: dict[str, Any] = {}
+            if isinstance(raw_bridge_scoring, dict):
+                raw_bridge_paths = raw_bridge_scoring.get("bridge_paths")
+                if isinstance(raw_bridge_paths, dict):
+                    bridge_paths_manifest = copy.deepcopy(raw_bridge_paths)
+            scoring_provenance: dict[str, Any] = {}
+            for key in (
+                "validation_template",
+                "scoring_profile_hash",
+                "scoring_thresholds",
+            ):
+                if key in dossier_manifest:
+                    scoring_provenance[key] = copy.deepcopy(dossier_manifest[key])
+            if dossier is not None:
+                scoring_provenance.setdefault(
+                    "validation_template", dossier.provenance.validation_template
+                )
+                scoring_provenance.setdefault(
+                    "scoring_profile_hash", dossier.provenance.scoring_profile_hash
+                )
+                scoring_provenance.setdefault(
+                    "scoring_thresholds", dict(dossier.provenance.scoring_thresholds)
+                )
             raw_warnings = manifest.get("retrieval_warnings")
             retrieval_warnings = (
                 [str(item) for item in raw_warnings if isinstance(item, str)]
@@ -757,6 +783,8 @@ class DashboardService:
                 similar_work=similar_work,
                 similar_candidates=similar_candidates,
                 bridge_paths=bridge_paths,
+                bridge_paths_manifest=bridge_paths_manifest,
+                scoring_provenance=scoring_provenance,
                 retrieval_warnings=retrieval_warnings,
                 domain_profile=summary.domain_profile,
                 domain_profile_version=profile_version,
