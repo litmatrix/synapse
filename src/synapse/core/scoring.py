@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from synapse.core.synthesis import ChainStep, CritiqueOutput
 from synapse.db.base import NoveltyStatus
-from synapse.domains.base import ScoringProfile
+from synapse.domains.base import (
+    ConfidenceScoringSpec,
+    NoveltyScoringSpec,
+    ScoringProfile,
+    ScoringThresholds,
+)
 
 CONFIDENCE_RUBRIC_VERSION: Literal["confidence-rubric-v1"] = "confidence-rubric-v1"
 NOVELTY_RUBRIC_VERSION: Literal["novelty-rubric-v1"] = "novelty-rubric-v1"
@@ -27,6 +32,9 @@ NOVELTY_WEIGHTS: dict[str, float] = {
 }
 _CRITIC_BASE: dict[str, float] = {"accept": 1.0, "revise": 0.5, "reject": 0.0}
 _ISSUE_PENALTIES: dict[str, float] = {"high": 0.25, "medium": 0.10, "low": 0.02}
+DEFAULT_CONFIDENCE_SPEC = ConfidenceScoringSpec()
+DEFAULT_NOVELTY_SPEC = NoveltyScoringSpec()
+DEFAULT_SCORING_THRESHOLDS = ScoringThresholds()
 
 
 class _StrictModel(BaseModel):
@@ -68,7 +76,7 @@ def _finalize(
     total = 0.0
     for name, raw_value, inputs, explanation in raw_components:
         value = _clamp01(raw_value)
-        weight = weights[name]
+        weight = weights.get(name, 0.0)
         contribution = weight * value * 100.0
         total += contribution
         components.append(
@@ -82,6 +90,29 @@ def _finalize(
             )
         )
     return components, round(min(100.0, max(0.0, total)), 1)
+
+
+def resolve_novelty_thresholds(
+    scoring_profile: ScoringProfile | None,
+    *,
+    novel_threshold: float | None = None,
+    semi_novel_threshold: float | None = None,
+) -> tuple[float, float]:
+    """Resolve explicit novelty thresholds with profile/default fallbacks."""
+    profile_thresholds = (
+        scoring_profile.thresholds if scoring_profile is not None else DEFAULT_SCORING_THRESHOLDS
+    )
+    resolved_novel = (
+        novel_threshold if novel_threshold is not None else profile_thresholds.novel_threshold
+    )
+    resolved_semi = (
+        semi_novel_threshold
+        if semi_novel_threshold is not None
+        else profile_thresholds.semi_novel_threshold
+    )
+    if resolved_semi > resolved_novel:
+        raise ValueError("semi_novel_threshold must not exceed novel_threshold")
+    return resolved_novel, resolved_semi
 
 
 def compute_confidence_score(
@@ -106,17 +137,20 @@ def compute_confidence_score(
         if scoring_profile is not None
         else CONFIDENCE_RUBRIC_VERSION
     )
+    spec = (
+        scoring_profile.confidence_spec if scoring_profile is not None else DEFAULT_CONFIDENCE_SPEC
+    )
     allowed_pmids: set[str] | None = set(verified_pmids) if verified_pmids is not None else None
 
     def _allowed(pmid: str) -> bool:
         return allowed_pmids is None or pmid in allowed_pmids
 
-    support_a = min(1.0, max(0, paper_count_a) / 3.0)
-    support_c = min(1.0, max(0, paper_count_c) / 3.0)
+    support_a = min(1.0, max(0, paper_count_a) / spec.support_cap)
+    support_c = min(1.0, max(0, paper_count_c) / spec.support_cap)
     evidence_support = (support_a + support_c) / 2.0
 
     cited_pmids = {pmid for step in chain for pmid in step.pmids if _allowed(pmid)}
-    citation_breadth = min(1.0, len(cited_pmids) / 4.0)
+    citation_breadth = min(1.0, len(cited_pmids) / spec.citation_breadth_cap)
     if chain:
         steps_with_valid_pmid = sum(
             1 for step in chain if any(_allowed(pmid) for pmid in step.pmids)
@@ -129,16 +163,25 @@ def compute_confidence_score(
 
     if chain:
         roles = {step.role for step in chain}
-        role_coverage = 1.0 if {"A_to_B", "B_to_C"} <= roles else 0.0
+        role_coverage = 1.0 if set(spec.required_roles) <= roles else 0.0
         direction_coverage = sum(1 for step in chain if step.direction != "unknown") / len(chain)
         quote_coverage = sum(1 for step in chain if step.evidence_quotes) / len(chain)
     else:
         role_coverage = 0.0
         direction_coverage = 0.0
         quote_coverage = 0.0
-    mechanistic_completeness = 0.4 * role_coverage + 0.3 * direction_coverage + 0.3 * quote_coverage
+    mechanistic_total = (
+        spec.mechanistic_role_weight
+        + spec.mechanistic_direction_weight
+        + spec.mechanistic_quote_weight
+    )
+    mechanistic_completeness = (
+        spec.mechanistic_role_weight * role_coverage
+        + spec.mechanistic_direction_weight * direction_coverage
+        + spec.mechanistic_quote_weight * quote_coverage
+    ) / mechanistic_total
 
-    base = _CRITIC_BASE.get(critic.verdict, 0.0)
+    base = spec.critic_verdict_scores.get(critic.verdict, 0.0)
     issue_counts = {
         "high": sum(1 for issue in critic.issues if issue.severity == "high"),
         "medium": sum(1 for issue in critic.issues if issue.severity == "medium"),
@@ -157,7 +200,8 @@ def compute_confidence_score(
                 "support_a": support_a,
                 "support_c": support_c,
             },
-            "Mean of min(1, a/3) and min(1, c/3) for the primary bridge.",
+            f"Mean of min(1, a/{spec.support_cap:g}) and min(1, c/{spec.support_cap:g}) "
+            "for the primary bridge.",
         ),
         (
             "chain_citation",
@@ -167,7 +211,8 @@ def compute_confidence_score(
                 "steps_with_valid_pmid": steps_with_valid_pmid,
                 "step_count": len(chain),
             },
-            "Half citation breadth (distinct PMIDs/4) plus half valid-step coverage.",
+            f"Half citation breadth (distinct PMIDs/{spec.citation_breadth_cap:g}) "
+            "plus half valid-step coverage.",
         ),
         (
             "verification",
@@ -215,8 +260,8 @@ def compute_novelty_score(
     citation_checked_count: int,
     citation_error: str | None,
     specificity_penalty: float,
-    novel_threshold: float = 70.0,
-    semi_novel_threshold: float = 40.0,
+    novel_threshold: float | None = None,
+    semi_novel_threshold: float | None = None,
     direct_cooccurrence_checked: bool = True,
     scoring_profile: ScoringProfile | None = None,
 ) -> NoveltyBreakdown:
@@ -227,23 +272,36 @@ def compute_novelty_score(
         if scoring_profile is not None
         else NOVELTY_RUBRIC_VERSION
     )
+    spec = scoring_profile.novelty_spec if scoring_profile is not None else DEFAULT_NOVELTY_SPEC
+    resolved_novel, resolved_semi = resolve_novelty_thresholds(
+        scoring_profile,
+        novel_threshold=novel_threshold,
+        semi_novel_threshold=semi_novel_threshold,
+    )
     if not direct_cooccurrence_checked:
         direct_absence = 0.0
     elif direct_cooccurrence_count == 0:
-        direct_absence = 1.0 if overlap_count == 0 else 0.75
+        direct_absence = (
+            spec.direct_absence_full if overlap_count == 0 else spec.direct_absence_overlap_penalty
+        )
     elif max_direct_overlap_ratio > 0 and direct_ratio <= max_direct_overlap_ratio:
-        direct_absence = max(0.0, 0.5 * (1.0 - direct_ratio / max_direct_overlap_ratio))
+        direct_absence = max(
+            0.0,
+            spec.direct_absence_tolerance_scale * (1.0 - direct_ratio / max_direct_overlap_ratio),
+        )
     else:
         direct_absence = 0.0
 
     if citation_error is not None:
         citation_absence = 0.0
     elif citation_cross_link_count == 0:
-        citation_absence = 1.0
+        citation_absence = spec.citation_absence_full
     else:
         citation_absence = max(
             0.0,
-            1.0 - min(1.0, citation_cross_link_count / max(1, citation_checked_count)),
+            spec.citation_absence_full
+            - spec.citation_absence_scale
+            * min(1.0, citation_cross_link_count / max(1, citation_checked_count)),
         )
     bridge_specificity = _clamp01(specificity_penalty)
 
@@ -280,14 +338,14 @@ def compute_novelty_score(
     components, score = _finalize(raw_components, weights)
 
     if (
-        score >= novel_threshold
+        score >= resolved_novel
         and direct_cooccurrence_checked
         and direct_cooccurrence_count == 0
         and citation_cross_link_count == 0
         and citation_error is None
     ):
         status = NoveltyStatus.NOVEL
-    elif score >= semi_novel_threshold:
+    elif score >= resolved_semi:
         status = NoveltyStatus.SEMI_NOVEL
     else:
         status = NoveltyStatus.KNOWN
@@ -298,7 +356,7 @@ def compute_novelty_score(
         rubric_version=rubric_version,
         components=components,
         thresholds={
-            "novel": novel_threshold,
-            "semi_novel": semi_novel_threshold,
+            "novel": resolved_novel,
+            "semi_novel": resolved_semi,
         },
     )

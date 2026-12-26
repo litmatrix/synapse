@@ -19,7 +19,12 @@ from synapse.core.synthesis import (
     EvidenceQuote,
 )
 from synapse.db.base import NoveltyStatus
-from synapse.domains.base import ScoringProfile
+from synapse.domains.base import (
+    ConfidenceScoringSpec,
+    NoveltyScoringSpec,
+    ScoringProfile,
+    ScoringThresholds,
+)
 
 
 def _step(
@@ -382,3 +387,176 @@ def test_scores_are_deterministic() -> None:
         compute_novelty_score(**novelty_kwargs).model_dump()
         == compute_novelty_score(**novelty_kwargs).model_dump()
     )
+
+
+def test_declarative_scoring_specs_and_thresholds_validate() -> None:
+    with pytest.raises(ValueError):
+        ConfidenceScoringSpec(support_cap=0)
+    with pytest.raises(ValueError):
+        ConfidenceScoringSpec(citation_breadth_cap=0)
+    with pytest.raises(ValueError):
+        ConfidenceScoringSpec(
+            mechanistic_role_weight=0.0,
+            mechanistic_direction_weight=0.0,
+            mechanistic_quote_weight=0.0,
+        )
+    with pytest.raises(ValueError):
+        ConfidenceScoringSpec(critic_verdict_scores={"accept": 1.5})
+    with pytest.raises(ValueError):
+        ConfidenceScoringSpec(critic_verdict_scores={})
+    with pytest.raises(ValueError):
+        ScoringThresholds(novel_threshold=40.0, semi_novel_threshold=70.0)
+    with pytest.raises(ValueError):
+        ScoringProfile(
+            confidence_rubric_version="v1",
+            confidence_weights={"evidence_support": 0.0},
+            novelty_rubric_version="v1",
+            novelty_weights={"direct_absence": 1.0},
+        )
+
+
+def test_custom_confidence_spec_changes_normalization_and_verdict_scores() -> None:
+    profile = ScoringProfile(
+        confidence_rubric_version="confidence-spec-v1",
+        confidence_weights={
+            "evidence_support": 0.20,
+            "chain_citation": 0.20,
+            "verification": 0.20,
+            "mechanistic_completeness": 0.20,
+            "critic_assessment": 0.20,
+        },
+        novelty_rubric_version="novelty-spec-v1",
+        novelty_weights={
+            "direct_absence": 0.50,
+            "citation_absence": 0.30,
+            "bridge_specificity": 0.20,
+        },
+        confidence_spec=ConfidenceScoringSpec(
+            support_cap=1.0,
+            citation_breadth_cap=1.0,
+            mechanistic_role_weight=1.0,
+            mechanistic_direction_weight=0.0,
+            mechanistic_quote_weight=0.0,
+            required_roles=("A_to_B",),
+            critic_verdict_scores={"accept": 0.8, "revise": 0.4, "reject": 0.0},
+        ),
+    )
+    chain = [
+        _step(1, "A_to_B", pmids=["101"], quote=False),
+        _step(2, "B_to_C", pmids=["201"], quote=False),
+    ]
+    critic = _critic("accept")
+
+    base = compute_confidence_score(
+        paper_count_a=1,
+        paper_count_c=1,
+        chain=chain,
+        verification_passed=True,
+        critic=critic,
+        verified_pmids={"101", "201"},
+    )
+    custom = compute_confidence_score(
+        paper_count_a=1,
+        paper_count_c=1,
+        chain=chain,
+        verification_passed=True,
+        critic=critic,
+        verified_pmids={"101", "201"},
+        scoring_profile=profile,
+    )
+
+    values = {component.name: component.value for component in custom.components}
+    assert values["evidence_support"] == pytest.approx(1.0)
+    assert values["chain_citation"] == pytest.approx(1.0)
+    assert values["mechanistic_completeness"] == pytest.approx(1.0)
+    assert values["critic_assessment"] == pytest.approx(0.8)
+    assert custom.score == pytest.approx(96.0)
+    assert custom.score != base.score
+
+
+def test_custom_novelty_spec_and_profile_thresholds_control_status() -> None:
+    profile = ScoringProfile(
+        confidence_rubric_version="confidence-spec-v1",
+        confidence_weights={
+            "evidence_support": 0.30,
+            "chain_citation": 0.20,
+            "verification": 0.15,
+            "mechanistic_completeness": 0.15,
+            "critic_assessment": 0.20,
+        },
+        novelty_rubric_version="novelty-spec-v1",
+        novelty_weights={
+            "direct_absence": 0.50,
+            "citation_absence": 0.30,
+            "bridge_specificity": 0.20,
+        },
+        novelty_spec=NoveltyScoringSpec(
+            direct_absence_full=0.8,
+            direct_absence_overlap_penalty=0.5,
+            direct_absence_tolerance_scale=0.4,
+            citation_absence_full=0.9,
+            citation_absence_scale=0.5,
+        ),
+        thresholds=ScoringThresholds(novel_threshold=80.0, semi_novel_threshold=50.0),
+    )
+
+    novel = compute_novelty_score(
+        direct_cooccurrence_count=0,
+        direct_ratio=0.0,
+        overlap_count=0,
+        max_direct_overlap_ratio=0.01,
+        citation_cross_link_count=0,
+        citation_checked_count=10,
+        citation_error=None,
+        specificity_penalty=1.0,
+        scoring_profile=profile,
+    )
+    assert novel.score == pytest.approx(87.0)
+    assert novel.status is NoveltyStatus.NOVEL
+    assert novel.thresholds == {"novel": 80.0, "semi_novel": 50.0}
+
+    semi = compute_novelty_score(
+        direct_cooccurrence_count=1,
+        direct_ratio=0.005,
+        overlap_count=0,
+        max_direct_overlap_ratio=0.01,
+        citation_cross_link_count=0,
+        citation_checked_count=10,
+        citation_error=None,
+        specificity_penalty=1.0,
+        scoring_profile=profile,
+    )
+    values = {component.name: component.value for component in semi.components}
+    assert values["direct_absence"] == pytest.approx(0.2)
+    assert values["citation_absence"] == pytest.approx(0.9)
+    assert semi.score == pytest.approx(57.0)
+    assert semi.status is NoveltyStatus.SEMI_NOVEL
+
+    explicit = compute_novelty_score(
+        direct_cooccurrence_count=0,
+        direct_ratio=0.0,
+        overlap_count=0,
+        max_direct_overlap_ratio=0.01,
+        citation_cross_link_count=0,
+        citation_checked_count=10,
+        citation_error=None,
+        specificity_penalty=1.0,
+        novel_threshold=90.0,
+        semi_novel_threshold=60.0,
+        scoring_profile=profile,
+    )
+    assert explicit.thresholds == {"novel": 90.0, "semi_novel": 60.0}
+    assert explicit.status is NoveltyStatus.SEMI_NOVEL
+    with pytest.raises(ValueError):
+        compute_novelty_score(
+            direct_cooccurrence_count=0,
+            direct_ratio=0.0,
+            overlap_count=0,
+            max_direct_overlap_ratio=0.01,
+            citation_cross_link_count=0,
+            citation_checked_count=10,
+            citation_error=None,
+            specificity_penalty=1.0,
+            novel_threshold=40.0,
+            semi_novel_threshold=60.0,
+        )
