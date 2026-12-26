@@ -1,7 +1,8 @@
 # Synapse Architecture
 
-Synapse supports two discovery modes: the default **biomedical 5-stage
-pipeline** over PubMed/PubTator3/Europe PMC, and **local corpus mode** over
+Synapse supports two discovery modes: the default **biomedical 6-stage
+pipeline** over PubMed/PubTator3/Europe PMC (with optional claim extraction
+disabled by default), and **local corpus mode** over
 uploaded PDF/DOCX/Markdown/text documents using the engineering domain profile
 without PubMed. Both share the CLI, Streamlit dashboard, LLM client, database,
 and domain-profile abstractions.
@@ -48,8 +49,9 @@ flowchart LR
    quote hashes, and section/page provenance; claims also store deterministic
    keys, polarity, qualifiers, and canonical subject/object fields. Verified
    items are aggregated into per-document concepts and deduplicated claims
-   (capped by `MAX_CLAIMS_PER_DOCUMENT`) and cached by profile/prompt version in
-   the job metadata marker.
+   (capped by `MAX_CLAIMS_PER_DOCUMENT`), with rejected-item warning counts and
+   content-hash/profile/prompt/schema cache fingerprints stored in the job
+   metadata marker.
 4. **Local discovery** — `run_discovery` selects completed documents, ensures
    extraction, and loads all local concepts/claims/chunks. `build_local_graph`
    creates document nodes, concept nodes, document-concept edges, and claim
@@ -208,6 +210,20 @@ domain profile's concept schema (or explicit overrides), upserts entities,
 aliases, and mentions, and rebuilds scope-keyed co-occurrence. Concept-schema
 metadata is recorded in the stage manifest.
 
+#### Optional claim extraction (`core/claims.py`)
+
+After entity extraction, the pipeline runs a `claim_extraction` stage that is
+disabled by default to avoid implicit LLM cost. When enabled
+(`--claim-extraction`), bounded abstract chunk batches call the LLM with the
+`ClaimKnowledge` v2 schema, verify every quote with `core/evidence.py`, persist
+claims/evidence to `document_claims`/`claim_evidence`, and record rejected-item
+warnings/counts in `runs.manifest["claim_extraction"]`. Limits
+(`--max-claims-per-document`, `--claim-max-batches-per-document`), profile
+version, prompt/schema version, and paper content hash form the
+`claim_extraction_cache` key; cache hits make no LLM calls. Disabled runs
+record an explicit `enabled: false` stage manifest and keep default config
+fingerprints unchanged.
+
 ### 5. Stage 3 — Bridge Scoring
 
 Builds A/C topic and paper-entity graphs. Candidate bridge entities are scored
@@ -265,7 +281,7 @@ citation counts, optional author/bridge overlays, and metadata fallback for
 graph-only PMIDs) rendered with Streamlit's bundled Vega-Lite chart.
 
 New runs execute as background jobs; the UI polls detailed progress built from
-runner events and persisted manifests: a live five-stage stepper, progress bar,
+runner events and persisted manifests: a live six-stage stepper, progress bar,
 elapsed time, per-stage timings/summaries/details, LLM calls/cost, warnings, and
 a timestamped event log. The pipeline runner also emits structured progress
 events (`run_created`, `stage_started`, `stage_completed`, failures,
@@ -290,6 +306,7 @@ persistence, bounded engineering-profile concept/claim extraction, local graph
 and BM25 retrieval, verified synthesis, and `local_runs` report artifacts under
 `SYNAPSE_REPORT_DIR/local/<run_id>/`. New tables (`ingestion_jobs`,
 `document_references`, `document_concepts`, `document_claims`, `local_runs`)
-are created by migration `0006`. Local LLM calls log to `llm_calls` with
+are created by migration `0006`; span evidence and claim metadata by migration
+`0009`, and the per-paper `claim_extraction_cache` by migration `0010`. Local LLM calls log to `llm_calls` with
 `run_id=NULL` so they remain separate from biomedical runs while preserving
 prompt/model provenance.

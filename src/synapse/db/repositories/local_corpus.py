@@ -13,6 +13,7 @@ from synapse.core.evidence import compute_claim_key, evidence_span_dedupe_key, q
 from synapse.db.base import utcnow
 from synapse.db.models import (
     ClaimEvidence,
+    ClaimExtractionCache,
     DocumentClaim,
     DocumentConcept,
     DocumentReference,
@@ -375,6 +376,66 @@ class LocalKnowledgeRepository:
             )
             for row in rows
         ]
+
+
+class ClaimExtractionCacheRepository:
+    """Persist per-paper claim extraction cache markers."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, paper_id: int, cache_key: str) -> ClaimExtractionCache | None:
+        stmt = select(ClaimExtractionCache).where(
+            ClaimExtractionCache.paper_id == paper_id,
+            ClaimExtractionCache.cache_key == cache_key,
+        )
+        return self.session.scalar(stmt)
+
+    def upsert(
+        self,
+        *,
+        paper_id: int,
+        cache_key: str,
+        content_hash: str,
+        domain_profile: str,
+        domain_profile_version: str,
+        prompt_template_version: str,
+        schema_version: str,
+        claim_count: int,
+        evidence_count: int,
+        rejected_count: int,
+        warnings: Sequence[str],
+    ) -> ClaimExtractionCache:
+        existing = self.get(paper_id, cache_key)
+        if existing is None:
+            existing = ClaimExtractionCache(
+                paper_id=paper_id,
+                cache_key=cache_key,
+                content_hash=content_hash,
+                domain_profile=domain_profile,
+                domain_profile_version=domain_profile_version,
+                prompt_template_version=prompt_template_version,
+                schema_version=schema_version,
+                claim_count=claim_count,
+                evidence_count=evidence_count,
+                rejected_count=rejected_count,
+                warnings=list(warnings),
+                created_at=utcnow(),
+            )
+            self.session.add(existing)
+        else:
+            existing.content_hash = content_hash
+            existing.domain_profile = domain_profile
+            existing.domain_profile_version = domain_profile_version
+            existing.prompt_template_version = prompt_template_version
+            existing.schema_version = schema_version
+            existing.claim_count = claim_count
+            existing.evidence_count = evidence_count
+            existing.rejected_count = rejected_count
+            existing.warnings = list(warnings)
+            existing.created_at = utcnow()
+        self.session.flush()
+        return existing
 
 
 class LocalRunRepository:

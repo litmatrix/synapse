@@ -12,6 +12,7 @@ from rich.console import Console
 from synapse import __version__
 from synapse.config import get_settings
 from synapse.core.bridges import BridgeConstraints
+from synapse.core.claims import ClaimExtractionConstraints
 from synapse.core.dossier import DossierConstraints
 from synapse.core.ingestion import IngestionError
 from synapse.core.queries import RetrievalConstraints
@@ -133,6 +134,9 @@ def _build_run_config(
     similar_co_citation_weight: float | None,
     similar_embedding_weight: float | None,
     similar_include_query_anchors: bool | None,
+    claim_extraction: bool | None,
+    max_claims_per_document: int | None,
+    claim_max_batches_per_document: int | None,
     a_synonyms: list[str] | None,
     c_synonyms: list[str] | None,
     before_year: int | None,
@@ -217,6 +221,14 @@ def _build_run_config(
     if similar_include_query_anchors is not None:
         similar_updates["include_query_hits_as_anchors"] = similar_include_query_anchors
     similar_work_constraints = SimilarWorkConstraints(**similar_updates)
+    claim_updates: dict[str, Any] = {}
+    if claim_extraction is not None:
+        claim_updates["enabled"] = claim_extraction
+    if max_claims_per_document is not None:
+        claim_updates["max_claims_per_document"] = max_claims_per_document
+    if claim_max_batches_per_document is not None:
+        claim_updates["max_batches_per_document"] = claim_max_batches_per_document
+    claim_constraints = ClaimExtractionConstraints(**claim_updates)
     retrieval = RetrievalConstraints(
         **_optional_updates(
             before_year=before_year,
@@ -259,6 +271,7 @@ def _build_run_config(
         seed_papers_c=tuple(SeedPaper.from_text(item) for item in (seed_c or ())),
         seed_expansion=seed_expansion_constraints,
         similar_work=similar_work_constraints,
+        claims=claim_constraints,
         a_synonyms=tuple(a_synonyms or ()),
         c_synonyms=tuple(c_synonyms or ()),
         retrieval=retrieval,
@@ -430,6 +443,26 @@ def run(
     no_similar_include_query_anchors: bool = typer.Option(
         False, "--no-similar-include-query-anchors"
     ),
+    claim_extraction: bool = typer.Option(
+        False,
+        "--claim-extraction",
+        help="Extract span-verified claims from biomedical abstracts with the LLM.",
+    ),
+    no_claim_extraction: bool = typer.Option(
+        False,
+        "--no-claim-extraction",
+        help="Disable biomedical claim extraction (default).",
+    ),
+    max_claims_per_document: int | None = typer.Option(
+        None,
+        "--max-claims-per-document",
+        help="Maximum extracted claims per biomedical document (default: 20).",
+    ),
+    claim_max_batches_per_document: int | None = typer.Option(
+        None,
+        "--claim-max-batches-per-document",
+        help="Maximum claim-extraction LLM batch calls per biomedical document (default: 4).",
+    ),
     before_year: int | None = typer.Option(
         None, "--before-year", help="Exclusive publication year cutoff."
     ),
@@ -492,6 +525,11 @@ def run(
             if similar_include_query_anchors
             else (False if no_similar_include_query_anchors else None)
         )
+        if claim_extraction and no_claim_extraction:
+            raise ValueError("--claim-extraction and --no-claim-extraction cannot be combined")
+        resolved_claim_extraction = (
+            True if claim_extraction else (False if no_claim_extraction else None)
+        )
         if resume is not None:
             has_new_config = (
                 any(
@@ -524,11 +562,14 @@ def run(
                         similar_bibliographic_weight,
                         similar_co_citation_weight,
                         similar_embedding_weight,
+                        max_claims_per_document,
+                        claim_max_batches_per_document,
                     )
                 )
                 or citation_chase_entity_roots
                 or resolved_similar_work is not None
                 or resolved_similar_include is not None
+                or resolved_claim_extraction is not None
             )
             if has_new_config:
                 has_seed_or_mode = any(
@@ -569,6 +610,9 @@ def run(
                     similar_co_citation_weight=similar_co_citation_weight,
                     similar_embedding_weight=similar_embedding_weight,
                     similar_include_query_anchors=resolved_similar_include,
+                    claim_extraction=resolved_claim_extraction,
+                    max_claims_per_document=max_claims_per_document,
+                    claim_max_batches_per_document=claim_max_batches_per_document,
                     a_synonyms=a_synonym,
                     c_synonyms=c_synonym,
                     before_year=before_year,
@@ -640,6 +684,9 @@ def run(
                 similar_co_citation_weight=similar_co_citation_weight,
                 similar_embedding_weight=similar_embedding_weight,
                 similar_include_query_anchors=resolved_similar_include,
+                claim_extraction=resolved_claim_extraction,
+                max_claims_per_document=max_claims_per_document,
+                claim_max_batches_per_document=claim_max_batches_per_document,
                 a_synonyms=a_synonym,
                 c_synonyms=c_synonym,
                 before_year=before_year,

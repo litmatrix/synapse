@@ -26,9 +26,9 @@ flowchart LR
     User["CLI · Dashboard"] --> Runner["Pipeline runner<br/>cache · resume · cancel"]
     Config["Settings + Run config"] --> Runner
 
-    subgraph Pipeline["5-stage pipeline"]
+    subgraph Pipeline["6-stage pipeline<br/>(claim extraction optional)"]
         direction LR
-        S1["Retrieve"] --> S2["Extract"] --> S3["Score bridges"] --> S4["Synthesize"] --> S5["Dossier"]
+        S1["Retrieve"] --> S2["Extract entities"] --> S2C["Extract claims<br/>optional"] --> S3["Score bridges"] --> S4["Synthesize"] --> S5["Dossier"]
     end
 
     Runner --> Pipeline
@@ -122,6 +122,10 @@ uv run synapse run --a "fish oil" --c "raynaud" \
 uv run synapse run --retrieval-mode seed-papers \
   --seed-a PMID:101 --seed-c PMID:201 --no-similar-work
 
+# Optional span-verified claim extraction from abstracts (disabled by default)
+uv run synapse run --a "fish oil" --c "raynaud" --claim-extraction \
+  --max-claims-per-document 20 --claim-max-batches-per-document 4
+
 # Run the Swanson benchmark evaluation (golden cases + negative control)
 uv run synapse eval --output-dir ./data/evaluation --k 5
 uv run synapse eval --case fish_oil_raynaud_1986 --max-cost-usd 1.0
@@ -167,12 +171,14 @@ server with Ctrl+C in the shell.
 - The **Run New** tab accepts a retrieval mode: entity pair, seed papers, or
   hybrid; optional publication-year cutoff and seed expansion settings; and
   advanced retrieval/LLM budget limits plus citation-chase depth, per-hop
-  breadth, global node/edge/path caps, and opt-in entity-root chasing. Seed text
+  breadth, global node/edge/path caps, opt-in entity-root chasing, and optional
+  span-verified biomedical claim extraction controls (disabled by default, with
+  max claims and max claim batches per document). Seed text
   areas accept one PMID or DOI per line. Submitting a configuration that
   already completed reuses the cached run without external calls; a fresh run
   requires the configured source and LLM providers.
 - Runs execute in a background job while the UI updates. The active-run panel
-  shows a live five-stage stepper, progress bar, elapsed time, LLM call/cost
+  shows a live six-stage stepper, progress bar, elapsed time, LLM call/cost
   usage, stage summaries/details, retrieval warnings, and a timestamped progress
   log. **Stop pipeline** requests cooperative cancellation, stops at the next
   safe pipeline boundary, marks the run `cancelled`, and preserves completed
@@ -233,7 +239,8 @@ local default).
   and ungrounded items are dropped with warnings, and per-document claim counts
   are capped by `MAX_CLAIMS_PER_DOCUMENT`. Aggregated concepts/claims persist in
   `document_concepts`/`document_claims`; successful extractions are cached per
-  content hash/profile/prompt version.
+  content hash/profile/prompt/schema version with rejected-item warning counts
+  recorded in the extraction marker.
 - **Local discovery**: builds a document-concept-claim NetworkX graph, ranks
   query-relevant concepts and cross-document bridge candidates using
   betweenness centrality, claim support, document spread, and lexical
@@ -425,6 +432,31 @@ alongside the existing `papers` table.
 - Precision spot-check results and caveats are documented in
   `docs/validation/entity-extraction-spotcheck.md`.
 
+## Claim Extraction (Optional Stage)
+
+`core/claims.py` adds span-verified claim extraction for biomedical paper
+abstracts and shares verification/aggregation logic with local corpus
+extraction. It is **disabled by default** because every enabled paper batch is
+an LLM call:
+
+- Enable with `--claim-extraction` (or dashboard Run New → Advanced limits) and
+  bound cost with `--max-claims-per-document` (default 20) and
+  `--claim-max-batches-per-document` (default 4); `--no-claim-extraction`
+  records explicit disablement. The global LLM call/token/cost budgets still
+  apply.
+- Extraction uses the `ClaimKnowledge` v2 schema (`claims-v2`,
+  `biomedical-claims-v2`) with multiple evidence spans, polarity, and
+  qualifiers. Every span is verified by `core/evidence.py` (exact match first,
+  normalized fallback) and persisted to `document_claims`/`claim_evidence`.
+- Per-paper cache markers in `claim_extraction_cache` are keyed by paper
+  content hash, domain profile/version, prompt/schema version, and extraction
+  limits, so unchanged papers reuse prior results without new LLM calls.
+- Rejected items (ungrounded quotes, invalid predicates, empty fields,
+  truncation) are preserved as warnings with per-code counts in
+  `runs.manifest["claim_extraction"]`. Disabled runs still record an explicit
+  completed stage manifest with `enabled: false`; default config fingerprints
+  remain unchanged.
+
 ## Bridge Scoring (Stage 3)
 
 `core/bridges.py` ranks candidate mediators shared by the run's A and C papers:
@@ -504,9 +536,10 @@ Key tables:
 - `document_sections` and `document_chunks` (generic source document structure
   and provenance-preserving chunks, including local PDF page provenance)
 - `ingestion_jobs`, `document_references`, `document_concepts`,
-  `document_claims`, `claim_evidence`, and `local_runs` (local corpus queue,
-  parsed references, grounded knowledge with verified evidence spans, and
-  discovery runs/reports)
+  `document_claims`, `claim_evidence`, `claim_extraction_cache`, and
+  `local_runs` (local corpus queue, parsed references, grounded knowledge with
+  verified evidence spans, per-paper extraction cache markers, and discovery
+  runs/reports)
 - `entities`, `entity_aliases`, and `mentions` (normalized Paper-to-entity links)
 - `citation_edges` and `discovery_paths` (run-scoped citation graph edges,
   expansion/cross-corpus discovery paths, and step provenance)
@@ -622,6 +655,7 @@ src/synapse/
 │   ├── citation_chase.py # bounded recursive references/citations chaser and paths
 │   ├── citation_map.py   # deterministic citation-map graph, clusters, timeline layout
 │   ├── evidence.py       # exact/normalized evidence-span verification and claim keys
+│   ├── claims.py         # shared claim verification/aggregation and biomedical claim stage
 │   ├── similar_work.py # co-citation, bibliographic-coupling, embedding candidates
 │   ├── documents.py   # domain-neutral sectioning and deterministic chunking
 │   ├── ingestion.py   # PDF/DOCX/Markdown/text parsing, OCR fallback, references

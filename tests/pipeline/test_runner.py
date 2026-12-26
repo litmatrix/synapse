@@ -18,6 +18,7 @@ from synapse.clients.models import (
     PubMedSearchResult,
 )
 from synapse.config import Settings
+from synapse.core.claims import ClaimKnowledge
 from synapse.core.dossier import (
     CellLineChoice,
     ControlArm,
@@ -347,8 +348,10 @@ class _FakeCompletion:
         if response_format in self.fail_once_formats:
             self.fail_once_formats.remove(response_format)
             raise RuntimeError("provider down")
-        if response_format is SynthesisOutput:
-            obj: Any = _valid_synthesis()
+        if response_format is ClaimKnowledge:
+            obj: Any = ClaimKnowledge(claims=[])
+        elif response_format is SynthesisOutput:
+            obj = _valid_synthesis()
         elif response_format is CritiqueOutput:
             obj = _valid_critique()
         elif response_format is ExperimentalProtocol:
@@ -430,6 +433,7 @@ def test_runner_full_run_and_cached_rerun(engine: Engine, tmp_path: Any) -> None
     assert result.stages == {
         "retrieval": "completed",
         "entity_extraction": "completed",
+        "claim_extraction": "completed",
         "bridge_scoring": "completed",
         "synthesis": "completed",
         "dossier": "completed",
@@ -459,6 +463,9 @@ def test_runner_full_run_and_cached_rerun(engine: Engine, tmp_path: Any) -> None
             assert run.manifest["pipeline"]["stages"][stage]["status"] == "completed"
             assert run.manifest["pipeline"]["stages"][stage]["attempts"] == 1
         assert run.manifest["dossier"]["status"] == "completed"
+        assert run.manifest["claim_extraction"]["status"] == "completed"
+        assert run.manifest["claim_extraction"]["enabled"] is False
+        assert run.manifest["claim_extraction"]["skip_reason"] == "disabled"
         hypotheses = HypothesisRepository(session).list_for_run(result.run_id)
         assert len(hypotheses) == 1
         assert hypotheses[0].confidence_score == result.confidence_score
@@ -547,6 +554,7 @@ def test_runner_resumes_failed_stage_and_skips_completed(engine: Engine, tmp_pat
         assert pipeline["status"] == "failed"
         assert pipeline["stages"]["retrieval"]["status"] == "completed"
         assert pipeline["stages"]["entity_extraction"]["status"] == "completed"
+        assert pipeline["stages"]["claim_extraction"]["status"] == "completed"
         assert pipeline["stages"]["bridge_scoring"]["status"] == "completed"
         assert pipeline["stages"]["synthesis"]["status"] == "failed"
         assert pipeline["stages"]["synthesis"]["attempts"] == 1
@@ -571,6 +579,7 @@ def test_runner_resumes_failed_stage_and_skips_completed(engine: Engine, tmp_pat
         assert pipeline["status"] == "completed"
         assert pipeline["stages"]["retrieval"]["attempts"] == 1
         assert pipeline["stages"]["entity_extraction"]["attempts"] == 1
+        assert pipeline["stages"]["claim_extraction"]["attempts"] == 1
         assert pipeline["stages"]["bridge_scoring"]["attempts"] == 1
         assert pipeline["stages"]["synthesis"]["attempts"] == 2
         assert pipeline["stages"]["synthesis"]["error"] is None
@@ -614,6 +623,7 @@ def test_runner_cancellation_marks_run_cancelled_and_resumes(engine: Engine, tmp
     assert resumed.stages == {
         "retrieval": "completed",
         "entity_extraction": "completed",
+        "claim_extraction": "completed",
         "bridge_scoring": "completed",
         "synthesis": "completed",
         "dossier": "completed",
@@ -700,7 +710,14 @@ def test_runner_emits_structured_progress_events(engine: Engine, tmp_path: Any) 
     assert events[0].message.startswith("Created run")
     started = [event.stage for event in events if event.kind == "stage_started"]
     completed = [event.stage for event in events if event.kind == "stage_completed"]
-    assert started == ["retrieval", "entity_extraction", "bridge_scoring", "synthesis", "dossier"]
+    assert started == [
+        "retrieval",
+        "entity_extraction",
+        "claim_extraction",
+        "bridge_scoring",
+        "synthesis",
+        "dossier",
+    ]
     assert completed == started
     assert all(
         event.data.get("duration_seconds") is not None

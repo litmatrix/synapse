@@ -29,6 +29,7 @@ from synapse.core.citation_map import (
     MapPaper,
     build_citation_map,
 )
+from synapse.core.claims import ClaimExtractionConstraints
 from synapse.core.dossier import Dossier, render_dossier_markdown
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import (
@@ -101,6 +102,9 @@ class RunRequest(_StrictModel):
     similar_co_citation_weight: float = Field(default=1.0, ge=0.0)
     similar_embedding_weight: float = Field(default=0.5, ge=0.0)
     similar_include_query_anchors: bool = True
+    claim_extraction: bool = False
+    max_claims_per_document: int = Field(default=20, ge=1)
+    claim_max_batches_per_document: int = Field(default=4, ge=1)
     before_year: int | None = None
     max_papers_per_side: int = Field(default=200, ge=1)
     max_llm_calls: int = Field(default=8, ge=1)
@@ -248,7 +252,7 @@ class RunProgress(_StrictModel):
     finished_at: str | None = None
     elapsed_seconds: float | None = None
     completed_stages: int = 0
-    total_stages: int = 5
+    total_stages: int = 6
     progress_ratio: float = 0.0
     stages: list[StageProgress] = Field(default_factory=list)
     events: list[RunEvent] = Field(default_factory=list)
@@ -480,6 +484,33 @@ def _stage_progress_summary(
         )
         details = dict(counts)
         details["annotated_papers"] = annotated_count
+        return summary, details
+
+    if stage == "claim_extraction":
+        section = manifest.get("claim_extraction")
+        if not isinstance(section, dict):
+            return None, {}
+        enabled = bool(section.get("enabled", False))
+        counts = section.get("counts")
+        counts = counts if isinstance(counts, dict) else {}
+        if not enabled:
+            return "disabled", {
+                "enabled": False,
+                "skip_reason": section.get("skip_reason"),
+            }
+        summary = (
+            f"{int(counts.get('claims_extracted') or 0)} claims · "
+            f"{int(counts.get('evidence_spans_extracted') or 0)} evidence spans · "
+            f"{int(counts.get('rejected_items') or 0)} rejected"
+        )
+        details = dict(counts)
+        details.update(
+            {
+                "enabled": True,
+                "papers_cached": counts.get("papers_cached"),
+                "rejected_counts": section.get("rejected_counts", {}),
+            }
+        )
         return summary, details
 
     if stage == "bridge_scoring":
@@ -899,6 +930,11 @@ class DashboardService:
             seed_papers_c=seeds_c,
             seed_expansion=expansion,
             similar_work=similar,
+            claims=ClaimExtractionConstraints(
+                enabled=request.claim_extraction,
+                max_claims_per_document=request.max_claims_per_document,
+                max_batches_per_document=request.claim_max_batches_per_document,
+            ),
             retrieval=retrieval,
             llm=LLMRunOverrides(
                 max_calls=request.max_llm_calls,

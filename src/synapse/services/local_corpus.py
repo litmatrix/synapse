@@ -16,6 +16,13 @@ from sqlalchemy.orm import Session
 
 from synapse.clients.llm import LLMClient, LLMError
 from synapse.config import Settings, ensure_runtime_dirs, get_settings
+from synapse.core.claims import (
+    CLAIM_SCHEMA_VERSION,
+    build_knowledge_batches,
+    rejected_count_from_warnings,
+    rejection_code_counts,
+    warning_code_counts,
+)
 from synapse.core.ingestion import (
     IngestionError,
     OcrFn,
@@ -30,7 +37,6 @@ from synapse.core.local_corpus import (
     LocalDiscoveryReport,
     LocalSourceDocument,
     aggregate_document_knowledge,
-    build_knowledge_batches,
     build_local_graph,
     knowledge_extraction_messages,
     normalize_entity_name,
@@ -135,6 +141,8 @@ class KnowledgeExtractionResult(_StrictModel):
     claim_count: int
     warnings: list[str] = Field(default_factory=list)
     cached: bool = False
+    evidence_span_count: int = 0
+    rejected_count: int = 0
 
 
 class LocalRunSummary(_StrictModel):
@@ -207,6 +215,7 @@ def _knowledge_marker(metadata: Mapping[str, Any]) -> dict[str, Any] | None:
 def _marker_matches_profile(
     marker: Mapping[str, Any] | None,
     *,
+    content_sha256: str,
     profile_name: str,
     profile_version: str,
 ) -> bool:
@@ -214,6 +223,8 @@ def _marker_matches_profile(
         return False
     return (
         marker.get("prompt_template_version") == LOCAL_KNOWLEDGE_PROMPT_VERSION
+        and marker.get("schema_version") == CLAIM_SCHEMA_VERSION
+        and marker.get("content_sha256") == content_sha256
         and marker.get("domain_profile") == profile_name
         and marker.get("domain_profile_version") == profile_version
     )
@@ -504,9 +515,11 @@ class LocalCorpusService:
             title = paper.title
             chunks = DocumentRepository(session).get_chunks(document_id)
             metadata = dict(job.parsed_metadata or {})
+            content_sha256 = job.content_sha256
         marker = _knowledge_marker(metadata)
         if not force and _marker_matches_profile(
             marker,
+            content_sha256=content_sha256,
             profile_name=profile.name,
             profile_version=profile.version,
         ):
@@ -520,6 +533,8 @@ class LocalCorpusService:
                 if isinstance(cached_warnings, list)
                 else [],
                 cached=True,
+                evidence_span_count=int(cached_marker.get("evidence_span_count", 0)),
+                rejected_count=int(cached_marker.get("rejected_count", 0)),
             )
         if not chunks:
             raise LocalCorpusError(f"document {document_id} has no chunks to extract")
@@ -572,13 +587,19 @@ class LocalCorpusService:
         if len(stored_claims) > max_claims:
             warnings.append(f"claims_truncated:{len(stored_claims)}->{max_claims}")
             stored_claims = stored_claims[:max_claims]
+        evidence_span_count = sum(len(claim.evidence) for claim in stored_claims)
         marker = {
             "prompt_template_version": LOCAL_KNOWLEDGE_PROMPT_VERSION,
+            "schema_version": CLAIM_SCHEMA_VERSION,
+            "content_sha256": content_sha256,
             "domain_profile": profile.name,
             "domain_profile_version": profile.version,
             "concept_count": len(stored_concepts),
             "claim_count": len(stored_claims),
-            "evidence_span_count": sum(len(claim.evidence) for claim in stored_claims),
+            "evidence_span_count": evidence_span_count,
+            "rejected_count": rejected_count_from_warnings(warnings),
+            "rejected_counts": rejection_code_counts(warnings),
+            "warning_counts": warning_code_counts(warnings),
             "warnings": list(warnings),
         }
         with session_scope(self._engine) as session:
@@ -597,6 +618,8 @@ class LocalCorpusService:
             claim_count=len(stored_claims),
             warnings=warnings,
             cached=False,
+            evidence_span_count=evidence_span_count,
+            rejected_count=rejected_count_from_warnings(warnings),
         )
 
     def list_local_runs(self, limit: int = 50) -> list[LocalRunSummary]:

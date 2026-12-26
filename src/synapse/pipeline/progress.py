@@ -25,6 +25,7 @@ ProgressEventKind = Literal[
 STAGE_LABELS: dict[str, str] = {
     "retrieval": "Retrieval",
     "entity_extraction": "Entity extraction",
+    "claim_extraction": "Claim extraction",
     "bridge_scoring": "Bridge scoring",
     "synthesis": "Grounded synthesis",
     "dossier": "Dossier",

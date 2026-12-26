@@ -1155,6 +1155,9 @@ def _render_run_form(service: DashboardService) -> None:
         similar_co_citation_weight = 1.0
         similar_embedding_weight = 0.5
         similar_include_query_anchors = True
+        claim_extraction = False
+        max_claims_per_document = 20
+        claim_max_batches_per_document = 4
         with st.expander("Advanced limits"):
             max_papers = st.number_input(
                 "Max papers per side",
@@ -1180,6 +1183,27 @@ def _render_run_form(service: DashboardService) -> None:
                 step=0.1,
                 format="%.2f",
                 key="new_max_cost_usd",
+            )
+            claim_extraction = st.checkbox(
+                "Extract span-verified claims from abstracts with the LLM",
+                value=False,
+                key="new_claim_extraction",
+            )
+            max_claims_per_document = st.number_input(
+                "Max claims per document",
+                min_value=1,
+                max_value=500,
+                value=20,
+                step=1,
+                key="new_max_claims_per_document",
+            )
+            claim_max_batches_per_document = st.number_input(
+                "Max claim-extraction batches per document",
+                min_value=1,
+                max_value=50,
+                value=4,
+                step=1,
+                key="new_claim_max_batches_per_document",
             )
             if retrieval_mode != "entity_pair":
                 seed_expansion = st.selectbox(
@@ -1406,6 +1430,9 @@ def _render_run_form(service: DashboardService) -> None:
             similar_co_citation_weight=float(similar_co_citation_weight),
             similar_embedding_weight=float(similar_embedding_weight),
             similar_include_query_anchors=bool(similar_include_query_anchors),
+            claim_extraction=bool(claim_extraction),
+            max_claims_per_document=int(max_claims_per_document),
+            claim_max_batches_per_document=int(claim_max_batches_per_document),
             before_year=int(before_year) if use_before_year else None,
             max_papers_per_side=int(max_papers),
             max_llm_calls=int(max_llm_calls),
