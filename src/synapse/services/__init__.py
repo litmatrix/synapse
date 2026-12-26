@@ -31,6 +31,7 @@ from synapse.services.local_corpus import (
     LocalRunDetail,
     LocalRunSummary,
     create_local_corpus_service,
+    parse_profile_overrides,
 )
 
 __all__ = [
@@ -60,4 +61,5 @@ __all__ = [
     "StageProgress",
     "create_dashboard_service",
     "create_local_corpus_service",
+    "parse_profile_overrides",
 ]

@@ -256,6 +256,16 @@ def test_run_detail_includes_persisted_bridge_paths(
 
     detail = service.get_run(outcome.run_id)
     assert [stored.model_dump() for stored in detail.bridge_paths] == [path.model_dump()]
+    assert detail.bridge_paths_manifest["version"] == "bridge-path-v1"
+    assert "paths_stored" in detail.bridge_paths_manifest["counts"]
+    assert detail.scoring_provenance["validation_template"] == (
+        "biomedical-experimental-protocol:protocol-v1"
+    )
+    assert len(detail.scoring_provenance["scoring_profile_hash"]) == 64
+    assert detail.scoring_provenance["scoring_thresholds"] == {
+        "novel": 70.0,
+        "semi_novel": 40.0,
+    }
 
 
 def test_similar_work_request_options_and_detail(
