@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 import networkx as nx
@@ -13,17 +15,26 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
+from synapse.core.bridge_paths import (
+    BRIDGE_PATH_VERSION,
+    BridgePath,
+    BridgePathConstraints,
+    find_bridge_paths,
+)
 from synapse.core.extraction import DEFAULT_ALLOWED_ENTITY_TYPES
+from synapse.core.universal_graph import UniversalGraph
 from synapse.db.base import EntityType, RunPaperSide, utcnow
 from synapse.db.engine import session_scope
 from synapse.db.models import Entity, Mention, Paper
 from synapse.db.repositories import (
+    BridgePathRepository,
     BridgeRecord,
     BridgeRepository,
     EntityRepository,
+    LocalKnowledgeRepository,
     RunRepository,
 )
-from synapse.domains.base import DomainProfile, resolve_concept_names
+from synapse.domains.base import DomainProfile, StoredClaim, resolve_concept_names
 
 SCORING_VERSION = "bridge-score-v1"
 PMI_CAP = 10.0
@@ -65,6 +76,7 @@ class BridgeResult:
     run_id: str
     stage_manifest: dict[str, Any]
     bridges: list[BridgeRecord]
+    paths: list[BridgePath] = field(default_factory=list)
 
 
 def compute_bridge_metrics(
@@ -235,6 +247,228 @@ class _BridgeContext:
     paper_ids_c: list[int]
     side_by_paper: dict[int, str]
     excluded_entity_ids: set[str]
+    query_entity_ids_a: set[str]
+    query_entity_ids_c: set[str]
+
+
+def _claim_key(claim: StoredClaim) -> str:
+    return (
+        claim.claim_key or f"{claim.subject_normalized}|{claim.predicate}|{claim.object_normalized}"
+    )
+
+
+def build_stage3_universal_graph(
+    *,
+    paper_mentions: Mapping[int, Mapping[str, int]],
+    pmid_by_paper_id: Mapping[int, str],
+    side_by_paper: Mapping[int, str],
+    entity_names: Mapping[str, str],
+    entity_types: Mapping[str, EntityType],
+    selected_ids: Sequence[str],
+    query_entity_ids_a: Sequence[str],
+    query_entity_ids_c: Sequence[str],
+    claims: Sequence[StoredClaim],
+    resolve_entity_ids: Callable[[str], Sequence[str]],
+    constraints: BridgePathConstraints,
+) -> tuple[UniversalGraph, list[str], list[str], list[str]]:
+    """Build a bounded universal graph of co-mentions, claims, and anchors."""
+    universal = UniversalGraph()
+    selected = set(selected_ids)
+    query_ids = set(query_entity_ids_a) | set(query_entity_ids_c)
+    mention_totals: Counter[str] = Counter()
+    a_counts: Counter[str] = Counter()
+    c_counts: Counter[str] = Counter()
+    entity_pmids: dict[str, set[str]] = defaultdict(set)
+    for paper_id in sorted(paper_mentions):
+        pmid = pmid_by_paper_id.get(paper_id, str(paper_id))
+        side = side_by_paper.get(paper_id)
+        for entity_id, count in sorted(paper_mentions[paper_id].items()):
+            mention_totals[entity_id] += int(count)
+            entity_pmids[entity_id].add(pmid)
+            if side == "A":
+                a_counts[entity_id] += 1
+            elif side == "C":
+                c_counts[entity_id] += 1
+
+    ordered_entities = sorted(
+        entity_names,
+        key=lambda entity_id: (
+            0 if entity_id in selected or entity_id in query_ids else 1,
+            -mention_totals.get(entity_id, 0),
+            entity_id,
+        ),
+    )
+    truncation_reasons: list[str] = []
+    chosen_entities: list[str] = []
+    for entity_id in ordered_entities:
+        if len(chosen_entities) >= constraints.max_nodes:
+            truncation_reasons.append("max_nodes")
+            break
+        chosen_entities.append(entity_id)
+    entity_node_set = set(chosen_entities)
+    for entity_id in chosen_entities:
+        entity_type = entity_types.get(entity_id)
+        universal.add_node(
+            entity_id,
+            kind="entity",
+            label=entity_names.get(entity_id, entity_id),
+            entity_id=entity_id,
+            entity_type=entity_type.value if entity_type is not None else "OTHER",
+            supporting_pmids=sorted(entity_pmids.get(entity_id, set())),
+        )
+
+    edge_limit_reached = False
+    for paper_id in sorted(paper_mentions):
+        if edge_limit_reached:
+            break
+        pmid = pmid_by_paper_id.get(paper_id, str(paper_id))
+        mentioned = sorted(
+            entity_id for entity_id in paper_mentions[paper_id] if entity_id in entity_node_set
+        )
+        for left, right in combinations(mentioned, 2):
+            if not universal.graph.has_edge(left, right) and (
+                universal.graph.number_of_edges() >= constraints.max_edges
+            ):
+                truncation_reasons.append("max_edges")
+                edge_limit_reached = True
+                break
+            universal.add_edge(
+                left,
+                right,
+                kind="co_mention",
+                weight=1.0,
+                supporting_pmids=[pmid],
+            )
+
+    def _claim_node_id(name: str, normalized: str) -> str:
+        candidates = sorted(
+            entity_id for entity_id in resolve_entity_ids(name) if entity_id in entity_node_set
+        )
+        if len(candidates) == 1:
+            return candidates[0]
+        return f"concept:{normalized}"
+
+    def _normalize_claim_name(value: str) -> str:
+        return " ".join(value.split()).strip().casefold()
+
+    ordered_claims = sorted(
+        claims,
+        key=lambda claim: (
+            claim.document_id,
+            claim.chunk_index,
+            _claim_key(claim),
+            claim.subject_normalized,
+            claim.predicate,
+            claim.object_normalized,
+        ),
+    )
+    for claim in ordered_claims:
+        if edge_limit_reached:
+            break
+        subject_norm = claim.subject_normalized or _normalize_claim_name(claim.subject)
+        object_norm = claim.object_normalized or _normalize_claim_name(claim.object)
+        if not subject_norm or not object_norm or subject_norm == object_norm:
+            continue
+        subject_node = _claim_node_id(claim.subject, subject_norm)
+        object_node = _claim_node_id(claim.object, object_norm)
+        if subject_node == object_node:
+            continue
+        pmid = pmid_by_paper_id.get(claim.document_id, str(claim.document_id))
+        claim_key = _claim_key(claim)
+        evidence = sorted(
+            {
+                quote
+                for quote in [
+                    claim.evidence_quote,
+                    *(span.quote for span in claim.evidence),
+                ]
+                if quote
+            }
+        )
+        missing_nodes = [
+            (node, label)
+            for node, label in (
+                (subject_node, claim.subject),
+                (object_node, claim.object),
+            )
+            if not universal.has_node(node)
+        ]
+        if universal.graph.number_of_nodes() + len(missing_nodes) > constraints.max_nodes:
+            truncation_reasons.append("max_nodes")
+            continue
+        for node, label in missing_nodes:
+            universal.add_node(
+                node,
+                kind="concept",
+                label=label,
+                concept_type="CLAIM",
+                supporting_pmids=[pmid],
+                supporting_claims=[claim_key],
+            )
+        for node in (subject_node, object_node):
+            if universal.has_node(node):
+                universal.add_node(
+                    node,
+                    kind=str(universal.graph.nodes[node].get("kind", "concept")),
+                    supporting_pmids=[pmid],
+                    supporting_claims=[claim_key],
+                )
+        if not universal.graph.has_edge(subject_node, object_node) and (
+            universal.graph.number_of_edges() >= constraints.max_edges
+        ):
+            truncation_reasons.append("max_edges")
+            edge_limit_reached = True
+            break
+        universal.add_edge(
+            subject_node,
+            object_node,
+            kind="claim",
+            weight=1.0 + max(0.0, min(1.0, float(claim.confidence))),
+            supporting_pmids=[pmid],
+            supporting_claims=[claim_key],
+            evidence=evidence,
+            predicate=claim.predicate,
+        )
+
+    def _fallback_anchors(
+        counts: Counter[str],
+        other_counts: Counter[str],
+    ) -> list[str]:
+        exclusive = Counter(
+            {
+                entity_id: count
+                for entity_id, count in counts.items()
+                if entity_id in universal.graph and other_counts.get(entity_id, 0) == 0
+            }
+        )
+        candidates = exclusive or Counter(
+            {
+                entity_id: count
+                for entity_id, count in counts.items()
+                if entity_id in universal.graph
+            }
+        )
+        ordered = sorted(
+            candidates,
+            key=lambda entity_id: (
+                -candidates[entity_id],
+                -mention_totals.get(entity_id, 0),
+                entity_id,
+            ),
+        )
+        return ordered[:10]
+
+    source_anchors = sorted(
+        entity_id for entity_id in query_entity_ids_a if universal.has_node(entity_id)
+    )
+    if not source_anchors:
+        source_anchors = _fallback_anchors(a_counts, c_counts)
+    target_anchors = sorted(
+        entity_id for entity_id in query_entity_ids_c if universal.has_node(entity_id)
+    )
+    if not target_anchors:
+        target_anchors = _fallback_anchors(c_counts, a_counts)
+    return universal, source_anchors, target_anchors, sorted(set(truncation_reasons))
 
 
 class BridgeScoringStage:
@@ -290,17 +524,23 @@ class BridgeScoringStage:
                 side_by_paper[paper_id] = "C"
 
             excluded_entity_ids: set[str] = set()
+            query_entity_ids_a: set[str] = set()
+            query_entity_ids_c: set[str] = set()
             if run.entity_a_id:
                 excluded_entity_ids.add(run.entity_a_id)
+                query_entity_ids_a.add(run.entity_a_id)
             if run.entity_c_id:
                 excluded_entity_ids.add(run.entity_c_id)
+                query_entity_ids_c.add(run.entity_c_id)
             entities = EntityRepository(session)
             if not run.entity_a_id:
                 matches_a = entities.resolve_alias(run.entity_a_text)
+                query_entity_ids_a.update(match.entity_id for match in matches_a)
                 if len(matches_a) == 1:
                     excluded_entity_ids.add(matches_a[0].entity_id)
             if not run.entity_c_id:
                 matches_c = entities.resolve_alias(run.entity_c_text)
+                query_entity_ids_c.update(match.entity_id for match in matches_c)
                 if len(matches_c) == 1:
                     excluded_entity_ids.add(matches_c[0].entity_id)
 
@@ -312,6 +552,8 @@ class BridgeScoringStage:
             paper_ids_c=paper_ids_c,
             side_by_paper=side_by_paper,
             excluded_entity_ids=excluded_entity_ids,
+            query_entity_ids_a=query_entity_ids_a,
+            query_entity_ids_c=query_entity_ids_c,
         )
 
     def _record_failure(self, run_id: str, error: str) -> None:
@@ -336,12 +578,14 @@ class BridgeScoringStage:
         run_id: str,
         *,
         constraints: BridgeConstraints | None = None,
+        path_constraints: BridgePathConstraints | None = None,
     ) -> BridgeResult:
         resolved = constraints or BridgeConstraints()
+        resolved_paths = path_constraints or BridgePathConstraints()
         context = self._load_context(run_id)
         try:
             self._check_cancelled()
-            return self._execute(run_id, context, resolved)
+            return self._execute(run_id, context, resolved, resolved_paths)
         except PipelineCancelledError:
             raise
         except Exception as exc:
@@ -353,6 +597,7 @@ class BridgeScoringStage:
         run_id: str,
         context: _BridgeContext,
         constraints: BridgeConstraints,
+        path_constraints: BridgePathConstraints,
     ) -> BridgeResult:
         self._check_cancelled()
         allowed_concept_types = resolve_concept_names(
@@ -370,6 +615,9 @@ class BridgeScoringStage:
             mention_count_a: dict[str, int] = {}
             mention_count_c: dict[str, int] = {}
             entity_types: dict[str, EntityType] = {}
+            entity_names: dict[str, str] = {}
+            paper_mentions: dict[int, dict[str, int]] = {}
+            pmid_by_paper_id: dict[int, str] = {}
 
             if paper_ids:
                 stmt = (
@@ -380,6 +628,7 @@ class BridgeScoringStage:
                         Paper.pmid,
                         Paper.source_id,
                         Entity.entity_type,
+                        Entity.name,
                     )
                     .join(Paper, Paper.id == Mention.paper_id)
                     .join(Entity, Entity.entity_id == Mention.entity_id)
@@ -393,7 +642,10 @@ class BridgeScoringStage:
                     if side is None:
                         continue
                     pmid = str(row.pmid or row.source_id)
+                    pmid_by_paper_id[paper_id] = pmid
                     entity_types.setdefault(entity_id, row.entity_type)
+                    entity_names.setdefault(entity_id, str(row.name or entity_id))
+                    paper_mentions.setdefault(paper_id, {})[entity_id] = int(row.mention_count)
                     if side == "A":
                         papers_a_by_entity.setdefault(entity_id, []).append((paper_id, pmid))
                         mention_count_a[entity_id] = mention_count_a.get(entity_id, 0) + int(
@@ -404,6 +656,16 @@ class BridgeScoringStage:
                         mention_count_c[entity_id] = mention_count_c.get(entity_id, 0) + int(
                             row.mention_count
                         )
+
+            if paper_ids:
+                missing_papers = sorted(set(paper_ids) - set(pmid_by_paper_id))
+                if missing_papers:
+                    paper_stmt = select(Paper.id, Paper.pmid, Paper.source_id).where(
+                        Paper.id.in_(missing_papers)
+                    )
+                    for paper_id, raw_pmid, source_id in session.execute(paper_stmt).all():
+                        pmid_by_paper_id[int(paper_id)] = str(raw_pmid or source_id)
+            claims = LocalKnowledgeRepository(session).get_claims(paper_ids) if paper_ids else []
 
             candidates: list[tuple[str, int, int]] = []
             for entity_id in sorted(entity_types):
@@ -501,6 +763,65 @@ class BridgeScoringStage:
                     )
                 )
 
+            entity_repo = EntityRepository(session)
+            alias_cache: dict[str, list[str]] = {}
+
+            def _resolve_entity_ids(alias: str) -> Sequence[str]:
+                key = " ".join(alias.split()).strip().casefold()
+                if key not in alias_cache:
+                    alias_cache[key] = sorted(
+                        match.entity_id for match in entity_repo.resolve_alias(alias)
+                    )
+                return alias_cache[key]
+
+            universal, source_anchors, target_anchors, graph_truncation = (
+                build_stage3_universal_graph(
+                    paper_mentions=paper_mentions,
+                    pmid_by_paper_id=pmid_by_paper_id,
+                    side_by_paper=context.side_by_paper,
+                    entity_names=entity_names,
+                    entity_types=entity_types,
+                    selected_ids=selected_ids,
+                    query_entity_ids_a=sorted(context.query_entity_ids_a),
+                    query_entity_ids_c=sorted(context.query_entity_ids_c),
+                    claims=claims,
+                    resolve_entity_ids=_resolve_entity_ids,
+                    constraints=path_constraints,
+                )
+            )
+            universal.detect_communities()
+            path_result = find_bridge_paths(
+                universal,
+                source_nodes=source_anchors,
+                target_nodes=target_anchors,
+                constraints=path_constraints,
+            )
+            paths = path_result.paths
+            graph_summary = universal.summary()
+            bridge_paths_manifest: dict[str, Any] = {
+                "version": BRIDGE_PATH_VERSION,
+                "graph_version": universal.version,
+                "constraints": path_constraints.model_dump(mode="json"),
+                "graph": graph_summary.model_dump(mode="json"),
+                "communities": [
+                    community.model_dump(mode="json") for community in path_result.communities
+                ],
+                "anchors": {
+                    "source": source_anchors,
+                    "target": target_anchors,
+                },
+                "counts": {
+                    "nodes": graph_summary.node_count,
+                    "edges": graph_summary.edge_count,
+                    "communities": len(path_result.communities),
+                    "candidates_evaluated": path_result.candidates_evaluated,
+                    "paths_stored": len(paths),
+                },
+                "truncated": bool(path_result.truncated or graph_truncation),
+                "truncation_reasons": sorted({*path_result.truncation_reasons, *graph_truncation}),
+                "paths": [path.model_dump(mode="json") for path in paths],
+            }
+
             constraints_payload = constraints.model_dump(mode="json", exclude_none=True)
             constraints_payload["allowed_entity_types"] = sorted(allowed_concept_types)
             stage_manifest: dict[str, Any] = {
@@ -530,12 +851,19 @@ class BridgeScoringStage:
                 },
                 "novelty": context.novelty,
                 "query_entity_ids_excluded": sorted(context.excluded_entity_ids),
+                "bridge_paths": bridge_paths_manifest,
                 "error": None,
             }
 
             BridgeRepository(session).replace_bridges(run_id, records)
+            BridgePathRepository(session).replace_paths(run_id, paths)
             manifest = dict(context.manifest)
             manifest["bridge_scoring"] = stage_manifest
             RunRepository(session).set_manifest(run_id, manifest)
 
-        return BridgeResult(run_id=run_id, stage_manifest=stage_manifest, bridges=records)
+        return BridgeResult(
+            run_id=run_id,
+            stage_manifest=stage_manifest,
+            bridges=records,
+            paths=paths,
+        )

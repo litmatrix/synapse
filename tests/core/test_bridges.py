@@ -11,12 +11,14 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
+from synapse.core.bridge_paths import BridgePathConstraints
 from synapse.core.bridges import (
     PMI_CAP,
     SCORING_VERSION,
     BridgeConstraints,
     BridgeScoringStage,
     build_paper_entity_graph,
+    build_stage3_universal_graph,
     build_topic_graph,
     compute_bridge_centrality,
     compute_bridge_metrics,
@@ -25,12 +27,15 @@ from synapse.db.base import EntityType, MentionSource, PaperSource, RunPaperSide
 from synapse.db.engine import session_scope
 from synapse.db.models import Run, RunBridge
 from synapse.db.repositories import (
+    BridgePathRepository,
     BridgeRepository,
     EntityRepository,
+    LocalKnowledgeRepository,
     MentionRepository,
     PaperRepository,
     RunRepository,
 )
+from synapse.domains.base import StoredClaim
 
 
 def _default_disjointness() -> dict[str, Any]:
@@ -50,6 +55,7 @@ def _seed_run(
     disjointness: dict[str, Any] | None = None,
     background: list[tuple[str, list[tuple[str, EntityType, int]]]] | None = None,
     aliases: list[tuple[str, str]] | None = None,
+    claims: dict[str, list[StoredClaim]] | None = None,
     scope_key: str = "corpus:testscope",
 ) -> str:
     with session_scope(engine) as session:
@@ -58,6 +64,7 @@ def _seed_run(
         mention_repo = MentionRepository(session)
         run_repo = RunRepository(session)
         run = run_repo.create_run("fish oil", "raynaud")
+        paper_by_pmid: dict[str, Any] = {}
 
         for pmid, side, entity_mentions in papers:
             paper = paper_repo.upsert(
@@ -67,6 +74,7 @@ def _seed_run(
                 title=f"Paper {pmid}",
                 abstract=f"Abstract {pmid}",
             )
+            paper_by_pmid[pmid] = paper
             run_repo.add_papers(run.id, [paper.id], RunPaperSide(side))
             for entity_id, entity_type, count in entity_mentions:
                 entity_repo.upsert(
@@ -84,6 +92,14 @@ def _seed_run(
                 )
         for entity_id, alias in aliases or []:
             entity_repo.add_alias(entity_id, alias, "manual")
+        if claims:
+            knowledge = LocalKnowledgeRepository(session)
+            for pmid, claim_list in claims.items():
+                paper = paper_by_pmid[pmid]
+                knowledge.replace_claims(
+                    paper.id,
+                    [claim.model_copy(update={"document_id": paper.id}) for claim in claim_list],
+                )
         for pmid, entity_mentions in background or []:
             paper = paper_repo.upsert(
                 source=PaperSource.PUBMED,
@@ -571,3 +587,161 @@ def test_failure_records_stage_error(engine: Engine, monkeypatch: pytest.MonkeyP
         assert bridge_manifest["status"] == "failed"
         assert "bridge db broke" in bridge_manifest["error"]
         assert session.scalar(select(func.count()).select_from(RunBridge)) == 0
+
+
+def _stored_claim(
+    subject: str,
+    predicate: str,
+    obj: str,
+    *,
+    confidence: float = 0.9,
+) -> StoredClaim:
+    return StoredClaim(
+        document_id=1,
+        subject=subject,
+        predicate=predicate,
+        object=obj,
+        subject_normalized=" ".join(subject.split()).casefold(),
+        object_normalized=" ".join(obj.split()).casefold(),
+        confidence=confidence,
+        chunk_index=0,
+        evidence_quote=f"{subject} {predicate} {obj}.",
+        claim_key=f"{subject.casefold()}|{predicate}|{obj.casefold()}",
+    )
+
+
+def test_stage_builds_and_persists_universal_bridge_paths(engine: Engine) -> None:
+    run_id = _seed_run(
+        engine,
+        [
+            (
+                "101",
+                "A",
+                [
+                    ("MESH:A0", EntityType.CHEMICAL, 1),
+                    ("MESH:B1", EntityType.CHEMICAL, 1),
+                ],
+            ),
+            (
+                "102",
+                "A",
+                [
+                    ("MESH:B1", EntityType.CHEMICAL, 1),
+                    ("MESH:B2", EntityType.CHEMICAL, 1),
+                ],
+            ),
+            (
+                "201",
+                "C",
+                [
+                    ("MESH:B1", EntityType.CHEMICAL, 1),
+                    ("MESH:C0", EntityType.DISEASE, 1),
+                ],
+            ),
+            (
+                "202",
+                "C",
+                [
+                    ("MESH:B2", EntityType.CHEMICAL, 1),
+                    ("MESH:C0", EntityType.DISEASE, 1),
+                ],
+            ),
+        ],
+        aliases=[
+            ("MESH:A0", "fish oil"),
+            ("MESH:C0", "raynaud"),
+            ("MESH:B1", "bridge molecule"),
+        ],
+        claims={
+            "101": [_stored_claim("fish oil", "affects", "bridge molecule")],
+            "201": [_stored_claim("bridge molecule", "inhibits", "raynaud")],
+        },
+    )
+
+    result = BridgeScoringStage(engine=engine).run(run_id)
+
+    path_manifest = result.stage_manifest["bridge_paths"]
+    assert path_manifest["anchors"] == {
+        "source": ["MESH:A0"],
+        "target": ["MESH:C0"],
+    }
+    assert path_manifest["counts"]["paths_stored"] == len(result.paths)
+    assert path_manifest["counts"]["communities"] >= 1
+    assert path_manifest["truncated"] is False
+    assert path_manifest["truncation_reasons"] == []
+    assert len(path_manifest["paths"]) == len(result.paths)
+    assert result.paths
+    top = result.paths[0]
+    assert top.rank == 1
+    assert top.nodes[0] == "MESH:A0"
+    assert top.nodes[-1] == "MESH:C0"
+    assert top.labels[0] == "Entity MESH:A0"
+    assert top.supporting_pmids
+    assert "101" in top.supporting_pmids
+    assert "201" in top.supporting_pmids
+    assert top.supporting_claims
+    assert top.score_components["edge_support"] > 0.0
+    assert [step.source for step in top.steps] == top.nodes[:-1]
+    two_hop = next(path for path in result.paths if path.nodes == ["MESH:A0", "MESH:B1", "MESH:C0"])
+    assert two_hop.hops == 2
+
+    with session_scope(engine) as session:
+        stored = BridgePathRepository(session).get_paths(run_id)
+        assert [path.model_dump() for path in stored] == [
+            path.model_dump() for path in result.paths
+        ]
+        assert BridgePathRepository(session).count_paths(run_id) == len(result.paths)
+
+    custom = BridgeScoringStage(engine=engine).run(
+        run_id,
+        path_constraints=BridgePathConstraints(max_hops=2, max_paths=2),
+    )
+    assert custom.stage_manifest["bridge_paths"]["constraints"]["max_hops"] == 2
+    assert len(custom.paths) <= 2
+    assert all(path.hops <= 2 for path in custom.paths)
+    assert any(path.nodes == ["MESH:A0", "MESH:B1", "MESH:C0"] for path in custom.paths)
+    with session_scope(engine) as session:
+        assert BridgePathRepository(session).count_paths(run_id) == len(custom.paths)
+
+
+def test_build_stage3_graph_maps_claims_to_entities_or_concept_nodes() -> None:
+    claim = _stored_claim("Unknown Thing", "causes", "Bridge Molecule", confidence=0.8)
+    universal, sources, targets, truncated = build_stage3_universal_graph(
+        paper_mentions={
+            1: {"E:A": 1, "E:B": 2},
+            2: {"E:B": 1, "E:C": 1},
+        },
+        pmid_by_paper_id={1: "101", 2: "201"},
+        side_by_paper={1: "A", 2: "C"},
+        entity_names={
+            "E:A": "Fish Oil",
+            "E:B": "Bridge Molecule",
+            "E:C": "Raynaud",
+        },
+        entity_types={
+            "E:A": EntityType.CHEMICAL,
+            "E:B": EntityType.CHEMICAL,
+            "E:C": EntityType.DISEASE,
+        },
+        selected_ids=["E:B"],
+        query_entity_ids_a=["E:A"],
+        query_entity_ids_c=["E:C"],
+        claims=[claim],
+        resolve_entity_ids=lambda name: ["E:B"] if name == "Bridge Molecule" else [],
+        constraints=BridgePathConstraints(),
+    )
+
+    assert sources == ["E:A"]
+    assert targets == ["E:C"]
+    assert truncated == []
+    assert universal.has_node("concept:unknown thing")
+    assert universal.graph.nodes["concept:unknown thing"]["kind"] == "concept"
+    assert universal.graph.nodes["E:B"]["supporting_pmids"] == ["101", "201"]
+    assert universal.graph.has_edge("E:A", "E:B")
+    assert universal.graph["E:A"]["E:B"]["kind"] == "co_mention"
+    claim_edge = universal.graph["concept:unknown thing"]["E:B"]
+    assert claim_edge["kind"] == "claim"
+    assert claim_edge["supporting_pmids"] == ["101"]
+    assert claim_edge["supporting_claims"] == [claim.claim_key]
+    assert claim_edge["evidence"] == [claim.evidence_quote]
+    assert claim_edge["weight"] == pytest.approx(1.8)

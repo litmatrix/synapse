@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from synapse import __version__
 from synapse.config import LLMSettings
+from synapse.core.bridge_paths import BRIDGE_PATH_VERSION, BridgePathConstraints
 from synapse.core.bridges import SCORING_VERSION, BridgeConstraints
 from synapse.core.claims import (
     BIOMEDICAL_CLAIM_PROMPT_VERSION,
@@ -79,6 +80,7 @@ class RunConfig(_StrictModel):
     extraction: ExtractionConstraints = Field(default_factory=ExtractionConstraints)
     claims: ClaimExtractionConstraints = Field(default_factory=ClaimExtractionConstraints)
     bridges: BridgeConstraints = Field(default_factory=BridgeConstraints)
+    bridge_paths: BridgePathConstraints = Field(default_factory=BridgePathConstraints)
     synthesis: SynthesisConstraints = Field(default_factory=SynthesisConstraints)
     dossier: DossierConstraints = Field(default_factory=DossierConstraints)
     llm: LLMRunOverrides = Field(default_factory=LLMRunOverrides)
@@ -220,6 +222,11 @@ class RunConfig(_StrictModel):
                 "constraints": _canonicalize(self.claims.model_dump(mode="json")),
                 "prompt_template_version": BIOMEDICAL_CLAIM_PROMPT_VERSION,
                 "schema_version": CLAIM_SCHEMA_VERSION,
+            }
+        if self.bridge_paths != BridgePathConstraints():
+            payload["bridge_paths"] = {
+                "constraints": _canonicalize(self.bridge_paths.model_dump(mode="json")),
+                "version": BRIDGE_PATH_VERSION,
             }
         return payload
 

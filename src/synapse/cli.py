@@ -11,6 +11,7 @@ from rich.console import Console
 
 from synapse import __version__
 from synapse.config import get_settings
+from synapse.core.bridge_paths import BridgePathConstraints
 from synapse.core.bridges import BridgeConstraints
 from synapse.core.claims import ClaimExtractionConstraints
 from synapse.core.dossier import DossierConstraints
@@ -149,6 +150,9 @@ def _build_run_config(
     max_direct_overlap_ratio: float | None,
     bridge_top_k: int | None,
     bridge_max_candidates: int | None,
+    bridge_path_max_hops: int | None,
+    bridge_path_max_paths: int | None,
+    bridge_path_max_paths_per_source: int | None,
     synthesis_max_evidence: int | None,
     synthesis_max_repairs: int | None,
     max_chain_steps: int | None,
@@ -247,6 +251,13 @@ def _build_run_config(
             max_candidates=bridge_max_candidates,
         )
     )
+    bridge_paths = BridgePathConstraints(
+        **_optional_updates(
+            max_hops=bridge_path_max_hops,
+            max_paths=bridge_path_max_paths,
+            max_paths_per_source=bridge_path_max_paths_per_source,
+        )
+    )
     synthesis = SynthesisConstraints(
         **_optional_updates(
             max_evidence_per_side=synthesis_max_evidence,
@@ -276,6 +287,7 @@ def _build_run_config(
         c_synonyms=tuple(c_synonyms or ()),
         retrieval=retrieval,
         bridges=bridges,
+        bridge_paths=bridge_paths,
         synthesis=synthesis,
         dossier=dossier,
         llm=LLMRunOverrides(
@@ -483,6 +495,11 @@ def run(
     max_direct_overlap_ratio: float | None = typer.Option(None, "--max-direct-overlap-ratio"),
     bridge_top_k: int | None = typer.Option(None, "--bridge-top-k"),
     bridge_max_candidates: int | None = typer.Option(None, "--bridge-max-candidates"),
+    bridge_path_max_hops: int | None = typer.Option(None, "--bridge-path-max-hops"),
+    bridge_path_max_paths: int | None = typer.Option(None, "--bridge-path-max-paths"),
+    bridge_path_max_paths_per_source: int | None = typer.Option(
+        None, "--bridge-path-max-paths-per-source"
+    ),
     synthesis_max_evidence: int | None = typer.Option(None, "--synthesis-max-evidence"),
     synthesis_max_repairs: int | None = typer.Option(None, "--synthesis-max-repairs"),
     max_chain_steps: int | None = typer.Option(None, "--max-chain-steps"),
@@ -564,6 +581,11 @@ def run(
                         similar_embedding_weight,
                         max_claims_per_document,
                         claim_max_batches_per_document,
+                        bridge_top_k,
+                        bridge_max_candidates,
+                        bridge_path_max_hops,
+                        bridge_path_max_paths,
+                        bridge_path_max_paths_per_source,
                     )
                 )
                 or citation_chase_entity_roots
@@ -625,6 +647,9 @@ def run(
                     max_direct_overlap_ratio=max_direct_overlap_ratio,
                     bridge_top_k=bridge_top_k,
                     bridge_max_candidates=bridge_max_candidates,
+                    bridge_path_max_hops=bridge_path_max_hops,
+                    bridge_path_max_paths=bridge_path_max_paths,
+                    bridge_path_max_paths_per_source=bridge_path_max_paths_per_source,
                     synthesis_max_evidence=synthesis_max_evidence,
                     synthesis_max_repairs=synthesis_max_repairs,
                     max_chain_steps=max_chain_steps,
@@ -699,6 +724,9 @@ def run(
                 max_direct_overlap_ratio=max_direct_overlap_ratio,
                 bridge_top_k=bridge_top_k,
                 bridge_max_candidates=bridge_max_candidates,
+                bridge_path_max_hops=bridge_path_max_hops,
+                bridge_path_max_paths=bridge_path_max_paths,
+                bridge_path_max_paths_per_source=bridge_path_max_paths_per_source,
                 synthesis_max_evidence=synthesis_max_evidence,
                 synthesis_max_repairs=synthesis_max_repairs,
                 max_chain_steps=max_chain_steps,
