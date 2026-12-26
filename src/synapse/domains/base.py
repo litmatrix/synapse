@@ -55,12 +55,16 @@ class ConceptSchema(_StrictModel):
         return name
 
 
+RelationPolarity = Literal["positive", "negative", "neutral"]
+
+
 class RelationSpec(_StrictModel):
     """One allowed claim relation in a domain."""
 
     name: str = Field(min_length=1)
     label: str = Field(min_length=1)
     directed: bool = True
+    polarity: RelationPolarity = "neutral"
     description: str = ""
 
 
@@ -84,6 +88,21 @@ class ClaimSchema(_StrictModel):
     @property
     def relation_names(self) -> frozenset[str]:
         return frozenset(spec.name for spec in self.relations)
+
+    def relation_spec(self, name: str) -> RelationSpec | None:
+        normalized = name.strip().casefold().replace(" ", "_")
+        for spec in self.relations:
+            if spec.name == normalized:
+                return spec
+        return None
+
+    def relation_polarity(self, name: str) -> RelationPolarity:
+        spec = self.relation_spec(name)
+        return spec.polarity if spec is not None else "neutral"
+
+    def relation_directed(self, name: str) -> bool:
+        spec = self.relation_spec(name)
+        return spec.directed if spec is not None else True
 
 
 class ValidationSectionSpec(_StrictModel):
