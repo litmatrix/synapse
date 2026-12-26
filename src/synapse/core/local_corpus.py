@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import networkx as nx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from synapse.core.bridge_paths import (
     BridgePath,
@@ -36,6 +36,12 @@ from synapse.core.embeddings import (
 from synapse.core.evidence import locate_evidence_span
 from synapse.core.patterns import PATTERN_VERSION, DiscoveryPattern
 from synapse.core.universal_graph import UniversalGraph
+from synapse.core.validation import (
+    VALIDATION_PLAN_VERSION,
+    StructuredValidationPlan,
+    flatten_validation_plan,
+    verify_validation_plan,
+)
 from synapse.domains.base import (
     DocumentChunk,
     DocumentKnowledge,
@@ -114,8 +120,15 @@ class LocalHypothesis(_StrictModel):
     confidence: float = Field(ge=0.0, le=1.0)
     assumptions: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
-    validation_plan: list[str] = Field(min_length=1)
+    validation_plan: list[str] = Field(default_factory=list)
+    structured_plan: StructuredValidationPlan | None = None
     evidence: list[LocalEvidenceReference] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_plan_present(self) -> LocalHypothesis:
+        if not self.validation_plan and self.structured_plan is None:
+            raise ValueError("hypothesis requires validation_plan or structured_plan")
+        return self
 
 
 class LocalDiscoveryDraft(_StrictModel):
@@ -190,6 +203,10 @@ class LocalDiscoveryReport(_StrictModel):
     warnings: list[str] = Field(default_factory=list)
     graph_version: str = LOCAL_GRAPH_VERSION
     pattern_version: str = PATTERN_VERSION
+    domain_profile_version: str = "1"
+    validation_template: str = ""
+    scoring_profile_hash: str = ""
+    validation_plan_version: str = VALIDATION_PLAN_VERSION
 
 
 def normalize_entity_name(name: str) -> str:
@@ -934,6 +951,7 @@ def synthesis_messages(
     patterns: Sequence[DiscoveryPattern] = (),
 ) -> list[dict[str, str]]:
     """Build grounded local discovery synthesis messages."""
+    section_list = ", ".join(f"{spec.name} ({spec.title})" for spec in profile.validation.sections)
     system = (
         f"You are a technical research scientist generating grounded discovery "
         f"hypotheses from a local {profile.display_name} document corpus. Treat document "
@@ -942,9 +960,14 @@ def synthesis_messages(
         "LocalDiscoveryDraft with a concise summary and up to "
         f"{max_hypotheses} hypotheses. Each hypothesis needs a statement, a mechanism "
         "chain of at least two supplied concept names, rationale, assumptions, "
-        "limitations, concrete validation-plan steps, and at least one evidence entry "
-        "with document_id, chunk_index, and an exact quote copied verbatim from that "
-        "supplied chunk. Do not invent document ids, chunk indices, or quotes."
+        "limitations, a structured_plan, and at least one evidence entry with "
+        "document_id, chunk_index, and an exact quote copied verbatim from that "
+        "supplied chunk. The structured_plan must contain an objective and sections "
+        f"using these exact template section names: {section_list}. Each section item "
+        "needs title, description, linked_steps (1-based indexes into the mechanism "
+        "chain), and evidence references with document_id, chunk_index, and an exact "
+        "quote copied verbatim from a supplied chunk. Concise validation_plan strings "
+        "may also be included. Do not invent document ids, chunk indices, or quotes."
     )
     bridge_lines = "\n".join(
         f"- {bridge.concept} [{bridge.concept_type}] score={bridge.score} "
@@ -1039,7 +1062,23 @@ def verify_synthesis_draft(
         if not valid_evidence:
             warnings.append(f"hypothesis_without_grounded_evidence:{index}")
             continue
-        verified.append(hypothesis.model_copy(update={"evidence": valid_evidence}))
+        update: dict[str, Any] = {"evidence": valid_evidence}
+        if hypothesis.structured_plan is not None:
+            plan_report = verify_validation_plan(
+                hypothesis.structured_plan,
+                template=profile.validation,
+                chain_length=len(hypothesis.mechanism_chain),
+                chunk_texts=chunk_texts,
+            )
+            if not plan_report.passed:
+                for error in plan_report.errors:
+                    warnings.append(
+                        f"invalid_validation_plan:hypothesis={index}:{error.code}:{error.message}"
+                    )
+                continue
+            if not hypothesis.validation_plan:
+                update["validation_plan"] = flatten_validation_plan(hypothesis.structured_plan)
+        verified.append(hypothesis.model_copy(update=update))
     if len(verified) > max_hypotheses:
         warnings.append(f"hypotheses_truncated:{len(verified)}->{max_hypotheses}")
         verified = verified[:max_hypotheses]
@@ -1087,7 +1126,30 @@ def render_local_report_markdown(report: LocalDiscoveryReport) -> str:
         lines.extend(["", "**Limitations**", ""])
         lines.extend(f"- {item}" for item in hypothesis.limitations or ["None."])
         lines.extend(["", "**Validation plan**", ""])
-        lines.extend(f"- {item}" for item in hypothesis.validation_plan)
+        if hypothesis.structured_plan is not None:
+            plan = hypothesis.structured_plan
+            lines.extend([f"- Objective: {plan.objective}", ""])
+            for section in plan.sections:
+                lines.extend([f"#### {section.title or section.name}", ""])
+                for item in section.items:
+                    details = f"- **{item.title}**: {item.description}"
+                    if item.linked_steps:
+                        details += (
+                            " (steps: " + ", ".join(str(step) for step in item.linked_steps) + ")"
+                        )
+                    lines.append(details)
+                    for reference in item.evidence:
+                        if reference.document_id is not None and reference.quote:
+                            lines.append(
+                                f"  - Document {reference.document_id}, "
+                                f"chunk {reference.chunk_index}: "
+                                f'"{reference.quote}"'
+                            )
+                        elif reference.pmid:
+                            lines.append(f"  - PMID {reference.pmid}")
+                lines.append("")
+        else:
+            lines.extend(f"- {item}" for item in hypothesis.validation_plan)
         lines.extend(["", "**Evidence**", ""])
         for evidence in hypothesis.evidence:
             lines.append(

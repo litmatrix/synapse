@@ -71,8 +71,9 @@ from synapse.domains.base import (
     SourceReference,
     StoredClaim,
     StoredConcept,
+    scoring_profile_hash,
 )
-from synapse.domains.registry import get_domain_profile
+from synapse.domains.registry import resolve_domain_profile
 from synapse.pipeline.logging import configure_logging
 
 
@@ -524,7 +525,7 @@ class LocalCorpusService:
         force: bool = False,
     ) -> KnowledgeExtractionResult:
         """Extract grounded concepts and claims from document chunks via bounded batches."""
-        profile = get_domain_profile(domain_profile)
+        profile = resolve_domain_profile(domain_profile)
         with session_scope(self._engine) as session:
             job = IngestionRepository(session).get_completed_by_document_id(document_id)
             if job is None:
@@ -697,13 +698,19 @@ class LocalCorpusService:
         *,
         document_ids: Sequence[int] | None = None,
         domain_profile: str = "engineering",
+        domain_profile_file: str | Path | None = None,
+        domain_profile_overrides: Mapping[str, Any] | None = None,
         force_extract: bool = False,
     ) -> LocalRunDetail:
         """Run grounded discovery over selected uploaded documents without PubMed."""
         cleaned_query = query.strip()
         if not cleaned_query:
             raise LocalCorpusError("discovery query must not be empty")
-        profile = get_domain_profile(domain_profile)
+        profile = resolve_domain_profile(
+            domain_profile,
+            path=domain_profile_file,
+            overrides=domain_profile_overrides,
+        )
         with session_scope(self._engine) as session:
             completed_jobs = IngestionRepository(session).list_completed_jobs()
         available_ids = sorted(
@@ -877,6 +884,9 @@ class LocalCorpusService:
                 patterns=patterns,
                 graph=graph_bundle.summary,
                 warnings=warnings,
+                domain_profile_version=profile.version,
+                validation_template=(f"{profile.validation.id}:{profile.validation.version}"),
+                scoring_profile_hash=scoring_profile_hash(profile.scoring),
             )
             report_dir = Path(self._settings.report_dir) / "local" / run_id
             json_path = (report_dir / "report.json").resolve()
