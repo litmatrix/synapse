@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-import subprocess
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -115,22 +115,78 @@ def build_case_run_config(
     )
 
 
-def _git_commit() -> str | None:
+_GIT_HASH_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+
+
+def _resolve_git_dir(repo_root: Path) -> Path | None:
+    dot_git = repo_root / ".git"
     try:
-        result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parents[3],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except Exception:
+        if dot_git.is_dir():
+            return dot_git
+        if dot_git.is_file():
+            content = dot_git.read_text(encoding="utf-8").strip()
+            if not content.startswith("gitdir:"):
+                return None
+            raw_path = content.split(":", 1)[1].strip()
+            if not raw_path:
+                return None
+            git_dir = Path(raw_path)
+            return git_dir if git_dir.is_absolute() else (repo_root / git_dir).resolve()
+    except OSError:
         return None
-    if result.returncode != 0:
+    return None
+
+
+def _read_git_ref(git_dir: Path, common_dir: Path, ref: str) -> str | None:
+    candidates = [git_dir / ref, common_dir / ref]
+    for path in candidates:
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    packed_refs = common_dir / "packed-refs"
+    try:
+        lines = packed_refs.read_text(encoding="utf-8").splitlines()
+    except OSError:
         return None
-    commit = result.stdout.strip()
-    return commit or None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "^")):
+            continue
+        parts = stripped.split()
+        if len(parts) == 2 and parts[1] == ref:
+            return parts[0]
+    return None
+
+
+def _git_commit(repo_root: Path | None = None) -> str | None:
+    root = repo_root or Path(__file__).resolve().parents[3]
+    git_dir = _resolve_git_dir(root)
+    if git_dir is None:
+        return None
+    common_dir = git_dir
+    commondir_file = git_dir / "commondir"
+    try:
+        if commondir_file.is_file():
+            raw_common = commondir_file.read_text(encoding="utf-8").strip()
+            if raw_common:
+                common_dir = (git_dir / raw_common).resolve()
+    except OSError:
+        return None
+    try:
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if head.startswith("ref:"):
+        ref = head.split(":", 1)[1].strip()
+        commit = _read_git_ref(git_dir, common_dir, ref)
+    else:
+        commit = head
+    if commit is None or not _GIT_HASH_RE.fullmatch(commit):
+        return None
+    return commit
 
 
 class EvaluationRunner:
