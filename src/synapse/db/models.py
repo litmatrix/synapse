@@ -522,6 +522,23 @@ class SimilarWorkCandidate(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class TextEmbedding(Base):
+    __tablename__ = "text_embeddings"
+    __table_args__ = (
+        UniqueConstraint("target_kind", "target_id", "model"),
+        Index("ix_text_embeddings_target_kind_model", "target_kind", "model"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    target_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_id: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    dimensions: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector: Mapped[list[float]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class PaperEmbedding(Base):
     __tablename__ = "paper_embeddings"
     __table_args__ = (

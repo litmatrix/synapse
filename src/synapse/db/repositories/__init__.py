@@ -10,6 +10,7 @@ from synapse.db.repositories.cache import (
 from synapse.db.repositories.citations import CitationRepository
 from synapse.db.repositories.cooccurrence import CooccurrenceRepository
 from synapse.db.repositories.documents import DocumentRepository
+from synapse.db.repositories.embeddings import EmbeddingRepository
 from synapse.db.repositories.entities import EntityRepository
 from synapse.db.repositories.hypotheses import HypothesisRepository
 from synapse.db.repositories.local_corpus import (
@@ -33,6 +34,7 @@ __all__ = [
     "ClaimExtractionCacheRepository",
     "CooccurrenceRepository",
     "DocumentRepository",
+    "EmbeddingRepository",
     "EntityRepository",
     "HttpCacheRepository",
     "HypothesisRepository",

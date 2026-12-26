@@ -23,6 +23,7 @@ from synapse.core.claims import (
     rejection_code_counts,
     warning_code_counts,
 )
+from synapse.core.embeddings import CachedEmbeddingService, create_embedding_service
 from synapse.core.ingestion import (
     IngestionError,
     OcrFn,
@@ -37,12 +38,13 @@ from synapse.core.local_corpus import (
     LocalDiscoveryReport,
     LocalSourceDocument,
     aggregate_document_knowledge,
+    build_document_semantic_edges,
     build_local_graph,
     knowledge_extraction_messages,
     normalize_entity_name,
     relevant_concepts_and_bridges,
     render_local_report_markdown,
-    retrieve_chunks,
+    retrieve_chunks_hybrid,
     synthesis_messages,
     verify_batch_knowledge,
     verify_synthesis_draft,
@@ -276,16 +278,28 @@ class LocalCorpusService:
         settings: Settings,
         llm: LLMClient | None = None,
         ocr_fn: OcrFn | None = None,
+        embedding_service: CachedEmbeddingService | None = None,
     ) -> None:
         self._engine = engine
         self._settings = settings
         self._llm = llm
         self._ocr_fn = ocr_fn
+        self._embedding_service = embedding_service
+        self._embedding_service_loaded = embedding_service is not None
 
     def _get_llm(self) -> LLMClient:
         if self._llm is None:
             self._llm = LLMClient(settings=self._settings.llm, engine=self._engine)
         return self._llm
+
+    def _get_embedding_service(self) -> CachedEmbeddingService | None:
+        if not self._embedding_service_loaded:
+            self._embedding_service_loaded = True
+            self._embedding_service = create_embedding_service(
+                settings=self._settings.llm,
+                engine=self._engine,
+            )
+        return self._embedding_service
 
     def close(self) -> None:
         """Dispose the service's database engine."""
@@ -743,12 +757,30 @@ class LocalCorpusService:
                 claims = knowledge_repo.get_claims(selected_ids)
             if not concepts:
                 raise LocalCorpusError("no concepts were extracted from the selected documents")
-            graph_bundle = build_local_graph(documents, concepts, claims)
             ingestion = self._settings.ingestion
-            evidence_chunks = retrieve_chunks(
+            embedding_service = self._get_embedding_service()
+            evidence_chunks, retrieval_warnings = retrieve_chunks_hybrid(
                 cleaned_query,
                 documents,
                 limit=ingestion.max_evidence_chunks,
+                embedding_service=embedding_service,
+                semantic_weight=ingestion.semantic_retrieval_weight,
+                min_semantic_score=ingestion.semantic_min_similarity,
+            )
+            warnings.extend(retrieval_warnings)
+            semantic_edges, semantic_warnings = build_document_semantic_edges(
+                documents,
+                embedding_service=embedding_service,
+                threshold=ingestion.semantic_edge_min_similarity,
+                max_neighbors=ingestion.semantic_max_neighbors,
+                max_chars=ingestion.semantic_max_chars,
+            )
+            warnings.extend(semantic_warnings)
+            graph_bundle = build_local_graph(
+                documents,
+                concepts,
+                claims,
+                semantic_edges=semantic_edges,
             )
             relevant_concepts, bridges = relevant_concepts_and_bridges(
                 cleaned_query,
@@ -812,6 +844,7 @@ class LocalCorpusService:
                 relevant_concepts=relevant_concepts,
                 bridges=bridges,
                 evidence_chunks=evidence_chunks,
+                semantic_edges=semantic_edges,
                 graph=graph_bundle.summary,
                 warnings=warnings,
             )

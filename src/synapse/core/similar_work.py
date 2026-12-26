@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
@@ -14,6 +13,11 @@ from synapse.clients.base import SourceError
 from synapse.clients.europepmc import EuropePMCClient
 from synapse.clients.models import CitationRecord
 from synapse.core.citation_chase import CitationDirection, CitationEdge, SideLabel
+from synapse.core.embeddings import (
+    CachedEmbeddingService,
+    EmbeddingTarget,
+    cosine_similarity,
+)
 
 SIMILAR_WORK_VERSION = "similar-work-v1"
 SimilarWorkMethod = Literal["bibliographic_coupling", "co_citation", "embedding"]
@@ -183,10 +187,12 @@ class SimilarWorkFinder:
         *,
         cancel_token: CancellationToken | None = None,
         embed_fn: EmbeddingFn | None = None,
+        embedding_service: CachedEmbeddingService | None = None,
     ) -> None:
         self._europepmc = europepmc
         self._cancel_token = cancel_token
         self._embed_fn = embed_fn
+        self._embedding_service = embedding_service
 
     def _check_cancelled(self) -> None:
         if self._cancel_token is not None:
@@ -520,9 +526,14 @@ class SimilarWorkFinder:
         anchors = sorted(
             {pmid for pmid in (_normalize_pmid(anchor) for anchor in anchor_texts) if pmid}
         )
+        embed_fn = self._embed_fn
+        embedding_service = self._embedding_service
+        embedding_available = embed_fn is not None or (
+            embedding_service is not None and embedding_service.available
+        )
         if (
             "embedding" not in constraints.methods
-            or self._embed_fn is None
+            or not embedding_available
             or not anchors
             or not candidate_texts
         ):
@@ -543,60 +554,77 @@ class SimilarWorkFinder:
         if not normalized_anchor_texts or not candidate_map:
             return SimilarWorkResult(side=side, anchors=anchors)
 
-        all_texts: list[str] = []
-        keys: list[str] = []
-        for pmid, text in sorted(normalized_anchor_texts.items()):
-            keys.append(f"a:{pmid}")
-            all_texts.append(text)
-        for pmid, text in sorted(candidate_map.items()):
-            keys.append(f"c:{pmid}")
-            all_texts.append(text)
         vectors: dict[str, list[float]] = {}
-        try:
-            for start in range(0, len(all_texts), constraints.embedding_batch_size):
-                batch = all_texts[start : start + constraints.embedding_batch_size]
-                batch_vectors = list(self._embed_fn(batch))
-                if len(batch_vectors) != len(batch):
-                    raise ValueError("embedding provider returned a mismatched number of vectors")
-                for offset, vector in enumerate(batch_vectors):
-                    vector_list = [float(value) for value in vector]
-                    if not vector_list:
-                        raise ValueError("embedding provider returned an empty vector")
-                    vectors[keys[start + offset]] = vector_list
-        except Exception as exc:
+        errors: list[str] = []
+        if embedding_service is not None and embedding_service.available:
+            targets: list[EmbeddingTarget] = []
+            for pmid, text in sorted(normalized_anchor_texts.items()):
+                targets.append(EmbeddingTarget(target_kind="paper", target_id=pmid, text=text))
+            for pmid, text in sorted(candidate_map.items()):
+                targets.append(EmbeddingTarget(target_kind="paper", target_id=pmid, text=text))
+            lookup = embedding_service.embed_targets(targets)
+            errors.extend(lookup.errors)
+            for (target_kind, target_id), vector in lookup.vectors.items():
+                if target_kind == "paper":
+                    vectors[target_id] = vector
+        elif embed_fn is not None:
+            all_texts: list[str] = []
+            keys: list[str] = []
+            for pmid, text in sorted(normalized_anchor_texts.items()):
+                keys.append(f"a:{pmid}")
+                all_texts.append(text)
+            for pmid, text in sorted(candidate_map.items()):
+                keys.append(f"c:{pmid}")
+                all_texts.append(text)
+            try:
+                for start in range(0, len(all_texts), constraints.embedding_batch_size):
+                    batch = all_texts[start : start + constraints.embedding_batch_size]
+                    batch_vectors = list(embed_fn(batch))
+                    if len(batch_vectors) != len(batch):
+                        raise ValueError(
+                            "embedding provider returned a mismatched number of vectors"
+                        )
+                    for offset, raw_vector in enumerate(batch_vectors):
+                        vector_list = [float(value) for value in raw_vector]
+                        if not vector_list:
+                            raise ValueError("embedding provider returned an empty vector")
+                        vectors[keys[start + offset][2:]] = vector_list
+            except Exception as exc:
+                return SimilarWorkResult(
+                    side=side,
+                    anchors=anchors,
+                    errors=[f"embedding:{exc}"],
+                    truncation_reasons=[],
+                    truncated=False,
+                )
+
+        if not vectors:
             return SimilarWorkResult(
                 side=side,
                 anchors=anchors,
-                errors=[f"embedding:{exc}"],
+                errors=errors or ["embedding:unavailable"],
                 truncation_reasons=[],
                 truncated=False,
             )
-
         candidate_dim = len(next(iter(vectors.values())))
         if any(len(vector) != candidate_dim for vector in vectors.values()):
             return SimilarWorkResult(
                 side=side,
                 anchors=anchors,
-                errors=["embedding:inconsistent vector dimensions"],
+                errors=sorted(set([*errors, "embedding:inconsistent vector dimensions"])),
             )
 
         best_rows: dict[str, tuple[float, str]] = {}
         anchors_by_candidate: dict[str, set[str]] = defaultdict(set)
         for anchor in sorted(normalized_anchor_texts):
-            anchor_vector = vectors[f"a:{anchor}"]
-            anchor_norm = math.sqrt(sum(value * value for value in anchor_vector))
-            if anchor_norm == 0.0:
+            anchor_vector = vectors.get(anchor)
+            if anchor_vector is None:
                 continue
             for candidate_pmid in sorted(candidate_map):
-                candidate_vector = vectors[f"c:{candidate_pmid}"]
-                candidate_norm = math.sqrt(sum(value * value for value in candidate_vector))
-                if candidate_norm == 0.0:
+                candidate_vector = vectors.get(candidate_pmid)
+                if candidate_vector is None:
                     continue
-                dot = sum(
-                    left * right
-                    for left, right in zip(anchor_vector, candidate_vector, strict=True)
-                )
-                score = max(0.0, dot / (anchor_norm * candidate_norm))
+                score = max(0.0, cosine_similarity(anchor_vector, candidate_vector))
                 if score < constraints.min_similarity_score:
                     continue
                 anchors_by_candidate[candidate_pmid].add(anchor)
@@ -643,6 +671,7 @@ class SimilarWorkFinder:
             side=side,
             anchors=anchors,
             candidates=candidates,
+            errors=sorted(set(errors)),
             embedding_used=True,
             truncation_reasons=truncation_reasons,
             truncated=bool(truncation_reasons),

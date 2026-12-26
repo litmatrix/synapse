@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy.engine import Engine
 
+from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.local_corpus import (
     LocalBridge,
     LocalChunkEvidence,
@@ -15,6 +17,7 @@ from synapse.core.local_corpus import (
     LocalHypothesis,
     LocalSourceDocument,
     aggregate_document_knowledge,
+    build_document_semantic_edges,
     build_knowledge_batches,
     build_local_graph,
     knowledge_extraction_messages,
@@ -23,6 +26,7 @@ from synapse.core.local_corpus import (
     relevant_concepts_and_bridges,
     render_local_report_markdown,
     retrieve_chunks,
+    retrieve_chunks_hybrid,
     synthesis_messages,
     tokenize,
     verify_batch_knowledge,
@@ -374,6 +378,130 @@ def test_retrieve_chunks_ranks_query_matches_and_falls_back_deterministically() 
         (2, 0),
     ]
     assert all(item.score == 0.0 for item in unrelated)
+
+
+def test_hybrid_retrieval_fuses_bm25_and_semantic_scores(engine: Engine) -> None:
+    documents = [
+        LocalSourceDocument(
+            document_id=1,
+            title="Routine",
+            chunks=[_chunk(0, "Unrelated maintenance notes for the facility.")],
+        ),
+        LocalSourceDocument(
+            document_id=2,
+            title="Linked",
+            chunks=[_chunk(0, "Semantically linked technical report.")],
+        ),
+    ]
+    vector_map = {
+        "discovery": [1.0, 0.0],
+        "Unrelated maintenance notes for the facility.": [0.0, 1.0],
+        "Semantically linked technical report.": [1.0, 0.0],
+    }
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        return [vector_map[text] for text in texts]
+
+    service = CachedEmbeddingService(
+        embedder=fake_embed,
+        engine=engine,
+        model="embed-local",
+    )
+    evidence, warnings = retrieve_chunks_hybrid(
+        "discovery",
+        documents,
+        limit=2,
+        embedding_service=service,
+        semantic_weight=0.4,
+    )
+
+    assert warnings == []
+    assert [item.document_id for item in evidence] == [2, 1]
+    assert evidence[0].lexical_score == 0.0
+    assert evidence[0].semantic_score == 1.0
+    assert evidence[0].score == pytest.approx(0.4)
+    assert evidence[0].embedding_model == "embed-local"
+    assert evidence[1].semantic_score == 0.0
+    assert evidence[1].score == 0.0
+
+    lexical, lexical_warnings = retrieve_chunks_hybrid("discovery", documents, limit=2)
+    assert lexical_warnings == []
+    assert [item.document_id for item in lexical] == [1, 2]
+    assert all(item.semantic_score is None for item in lexical)
+    assert [item.model_dump() for item in lexical] == [
+        item.model_dump() for item in retrieve_chunks("discovery", documents, limit=2)
+    ]
+
+    def failing_embed(texts: object) -> list[list[float]]:
+        raise RuntimeError("embedding down")
+
+    failing = CachedEmbeddingService(
+        embedder=failing_embed,
+        engine=engine,
+        model="embed-failing",
+    )
+    fallback, fallback_warnings = retrieve_chunks_hybrid(
+        "discovery",
+        documents,
+        limit=2,
+        embedding_service=failing,
+    )
+    assert [item.document_id for item in fallback] == [1, 2]
+    assert any("embedding down" in warning for warning in fallback_warnings)
+
+
+def test_build_document_semantic_edges_and_graph_edges(engine: Engine) -> None:
+    documents = [
+        LocalSourceDocument(
+            document_id=1,
+            title="Battery cooling",
+            chunks=[_chunk(0, "Coolant channels lower cell temperature.")],
+        ),
+        LocalSourceDocument(
+            document_id=2,
+            title="Thermal management",
+            chunks=[_chunk(0, "Cooling channels improve pack longevity.")],
+        ),
+        LocalSourceDocument(
+            document_id=3,
+            title="Legal notes",
+            chunks=[_chunk(0, "Contract terms and invoice schedule.")],
+        ),
+    ]
+    vector_map = {
+        "Battery cooling\nCoolant channels lower cell temperature.": [1.0, 0.0],
+        "Thermal management\nCooling channels improve pack longevity.": [0.9, 0.1],
+        "Legal notes\nContract terms and invoice schedule.": [0.0, 1.0],
+    }
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        return [vector_map[text] for text in texts]
+
+    service = CachedEmbeddingService(
+        embedder=fake_embed,
+        engine=engine,
+        model="embed-docs",
+    )
+    edges, warnings = build_document_semantic_edges(
+        documents,
+        embedding_service=service,
+        threshold=0.8,
+        max_neighbors=2,
+    )
+    assert warnings == []
+    assert len(edges) == 1
+    assert (edges[0].source_id, edges[0].target_id) == ("1", "2")
+    assert edges[0].score == pytest.approx(0.993884, abs=1e-5)
+    assert edges[0].model == "embed-docs"
+
+    concepts = [_concept(1, "Coolant", concept_type="PROCESS")]
+    claims: list[StoredClaim] = []
+    bundle = build_local_graph(documents, concepts, claims, semantic_edges=edges)
+    assert bundle.summary.semantic_edge_count == 1
+    semantic_edge = bundle.graph["document:1"]["document:2"]
+    assert semantic_edge["kind"] == "semantic_similarity"
+    assert semantic_edge["weight"] == pytest.approx(edges[0].score)
+    assert semantic_edge["model"] == "embed-docs"
 
 
 def test_relevant_concepts_and_bridges_rank_cross_document_evidence() -> None:

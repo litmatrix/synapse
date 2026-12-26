@@ -19,6 +19,7 @@ from synapse.config import Settings
 from synapse.core.bridges import BridgeScoringStage
 from synapse.core.claims import ClaimExtractionStage
 from synapse.core.dossier import Dossier, DossierStage, render_dossier_markdown
+from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.extraction import EntityExtractionStage
 from synapse.core.queries import QuerySpec
 from synapse.core.retrieval import RetrievalStage
@@ -585,13 +586,25 @@ class PipelineRunner:
         domain_profile = get_domain_profile(config.domain_profile)
         if stage == "retrieval":
             embedding_client = getattr(clients, "embedding", None)
+            embed_fn = getattr(embedding_client, "embed", None)
+            embedding_model = getattr(embedding_client, "model", None)
+            embedding_service = (
+                CachedEmbeddingService(
+                    embedder=embed_fn,
+                    engine=self._engine,
+                    model=embedding_model if isinstance(embedding_model, str) else None,
+                )
+                if callable(embed_fn) and isinstance(embedding_model, str)
+                else None
+            )
             RetrievalStage(
                 engine=self._engine,
                 pubmed=clients.pubmed,
                 europepmc=clients.europepmc,
                 pipeline_version=config.pipeline_version,
                 cancel_token=cancel_token,
-                embed_fn=embedding_client.embed if embedding_client is not None else None,
+                embed_fn=embed_fn if callable(embed_fn) else None,
+                embedding_service=embedding_service,
             ).run_in_run(
                 run_id,
                 config.entity_a_text,
