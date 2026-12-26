@@ -223,6 +223,36 @@ class RunBridge(Base):
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class BridgePathRow(Base):
+    __tablename__ = "bridge_paths"
+    __table_args__ = (
+        UniqueConstraint("run_id", "path_hash"),
+        Index("ix_bridge_paths_run_id", "run_id"),
+        Index("ix_bridge_paths_run_id_rank", "run_id", "rank"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
+    path_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    path_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    hops: Mapped[int] = mapped_column(Integer, nullable=False)
+    nodes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    labels: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    community_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    crosses_communities: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    score_components: Mapped[dict[str, float]] = mapped_column(JSON, nullable=False, default=dict)
+    source_anchors: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    target_anchors: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    supporting_pmids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    supporting_documents: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    supporting_claims: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    supporting_evidence: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class Hypothesis(Base):
     __tablename__ = "hypotheses"
     __table_args__ = (Index("ix_hypotheses_run_id", "run_id"),)

@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from synapse.config import LLMSettings
+from synapse.core.bridge_paths import BRIDGE_PATH_VERSION, BridgePathConstraints
 from synapse.core.claims import (
     BIOMEDICAL_CLAIM_PROMPT_VERSION,
     CLAIM_SCHEMA_VERSION,
@@ -151,6 +152,29 @@ def test_claim_extraction_options_affect_fingerprint_and_snapshot() -> None:
         claims=ClaimExtractionConstraints(max_claims_per_document=3),
     )
     assert limit_only.fingerprint() != base.fingerprint()
+
+
+def test_bridge_path_options_affect_fingerprint_and_snapshot() -> None:
+    base = RunConfig(entity_a_text="fish oil", entity_c_text="raynaud")
+    assert base.bridge_paths == BridgePathConstraints()
+    assert "bridge_paths" not in base._fingerprint_payload()
+
+    tuned = RunConfig(
+        entity_a_text="fish oil",
+        entity_c_text="raynaud",
+        bridge_paths=BridgePathConstraints(max_hops=2, max_paths=12),
+    )
+    assert tuned.fingerprint() != base.fingerprint()
+    payload = tuned._fingerprint_payload()
+    assert payload["bridge_paths"]["version"] == BRIDGE_PATH_VERSION
+    assert payload["bridge_paths"]["constraints"]["max_hops"] == 2
+    assert payload["bridge_paths"]["constraints"]["max_paths"] == 12
+
+    snapshot = tuned.to_snapshot()
+    assert snapshot["config_hash"] == tuned.fingerprint()
+    reloaded = RunConfig.model_validate(snapshot["config"])
+    assert reloaded.bridge_paths == tuned.bridge_paths
+    assert reloaded.fingerprint() == tuned.fingerprint()
 
 
 def test_snapshot_and_effective_llm_settings() -> None:

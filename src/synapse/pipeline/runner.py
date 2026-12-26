@@ -640,7 +640,11 @@ class PipelineRunner:
                 pipeline_version=config.pipeline_version,
                 cancel_token=cancel_token,
                 domain_profile=domain_profile,
-            ).run(run_id, constraints=config.bridges)
+            ).run(
+                run_id,
+                constraints=config.bridges,
+                path_constraints=config.bridge_paths,
+            )
         elif stage == "synthesis":
             SynthesisStage(
                 engine=self._engine,

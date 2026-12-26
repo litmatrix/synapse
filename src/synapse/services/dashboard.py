@@ -21,6 +21,7 @@ from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings, ensure_runtime_dirs, get_settings
+from synapse.core.bridge_paths import BridgePath
 from synapse.core.citation_map import (
     CitationMapView,
     ClusterMode,
@@ -47,6 +48,7 @@ from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.models import Hypothesis, Run
 from synapse.db.repositories import (
+    BridgePathRepository,
     BridgeRepository,
     CitationRepository,
     EntityRepository,
@@ -198,6 +200,7 @@ class RunDetail(_StrictModel):
     citation_paths: list[CitationPathView] = Field(default_factory=list)
     similar_work: dict[str, Any] = Field(default_factory=dict)
     similar_candidates: list[SimilarWorkCandidateView] = Field(default_factory=list)
+    bridge_paths: list[BridgePath] = Field(default_factory=list)
     retrieval_warnings: list[str] = Field(default_factory=list)
     domain_profile: str = "biomedical"
     domain_profile_version: str = "1"
@@ -523,10 +526,18 @@ def _stage_progress_summary(
         corpus = corpus if isinstance(corpus, dict) else {}
         stored = int(counts.get("bridges_stored") or 0)
         scored = int(counts.get("candidates_scored") or 0)
-        summary = f"{stored} bridges stored from {scored} candidates"
+        path_section = section.get("bridge_paths")
+        path_section = path_section if isinstance(path_section, dict) else {}
+        path_counts = path_section.get("counts")
+        path_counts = path_counts if isinstance(path_counts, dict) else {}
+        paths_stored = int(path_counts.get("paths_stored") or 0)
+        summary = f"{stored} bridges stored from {scored} candidates · {paths_stored} bridge paths"
         details = dict(counts)
         details.update(
             {
+                "paths_stored": paths_stored,
+                "communities": path_counts.get("communities", 0),
+                "paths_truncated": bool(path_section.get("truncated", False)),
                 "papers_a": corpus.get("papers_a"),
                 "papers_c": corpus.get("papers_c"),
                 "background_papers": corpus.get("background_papers"),
@@ -718,6 +729,7 @@ class DashboardService:
                 )
                 for candidate in similar_candidate_models
             ]
+            bridge_paths = BridgePathRepository(session).get_paths(run_id, limit=25)
             raw_warnings = manifest.get("retrieval_warnings")
             retrieval_warnings = (
                 [str(item) for item in raw_warnings if isinstance(item, str)]
@@ -744,6 +756,7 @@ class DashboardService:
                 citation_paths=citation_paths,
                 similar_work=similar_work,
                 similar_candidates=similar_candidates,
+                bridge_paths=bridge_paths,
                 retrieval_warnings=retrieval_warnings,
                 domain_profile=summary.domain_profile,
                 domain_profile_version=profile_version,

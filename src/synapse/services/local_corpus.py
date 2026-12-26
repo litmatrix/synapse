@@ -40,6 +40,7 @@ from synapse.core.local_corpus import (
     aggregate_document_knowledge,
     build_document_semantic_edges,
     build_local_graph,
+    find_local_bridge_paths,
     knowledge_extraction_messages,
     normalize_entity_name,
     relevant_concepts_and_bridges,
@@ -790,6 +791,15 @@ class LocalCorpusService:
                 graph_bundle=graph_bundle,
                 max_bridges=ingestion.max_bridges,
             )
+            path_result = find_local_bridge_paths(
+                graph_bundle,
+                relevant_concepts=relevant_concepts,
+                bridges=bridges,
+            )
+            if path_result.truncation_reasons:
+                warnings.append(
+                    "bridge_paths_truncated:" + ",".join(path_result.truncation_reasons)
+                )
             known_concepts = {concept.normalized_name for concept in concepts}
             known_concepts.update(normalize_entity_name(name) for name in relevant_concepts)
             known_concepts.update(bridge.normalized_name for bridge in bridges)
@@ -845,6 +855,8 @@ class LocalCorpusService:
                 bridges=bridges,
                 evidence_chunks=evidence_chunks,
                 semantic_edges=semantic_edges,
+                communities=graph_bundle.communities,
+                bridge_paths=path_result.paths,
                 graph=graph_bundle.summary,
                 warnings=warnings,
             )

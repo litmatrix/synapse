@@ -12,6 +12,8 @@ from typing import Any, Literal
 import networkx as nx
 from pydantic import BaseModel, Field
 
+from synapse.core.communities import greedy_community_groups
+
 CITATION_MAP_VERSION = "citation-map-v1"
 ClusterMode = Literal["citation", "bridge", "author"]
 NodeKind = Literal["paper", "author", "bridge"]
@@ -312,12 +314,7 @@ def _communities_from_graph(
 ) -> list[list[str]]:
     if graph.number_of_edges() == 0:
         return []
-    raw_communities = nx.algorithms.community.greedy_modularity_communities(graph, weight="weight")
-    groups = [sorted(str(node) for node in community) for community in raw_communities]
-    assigned = {pmid for group in groups for pmid in group}
-    for pmid in sorted(set(pmids) - assigned):
-        groups.append([pmid])
-    return [group for group in groups if group]
+    return greedy_community_groups(graph, node_ids=pmids, weight="weight")
 
 
 def _cluster_visible_papers(

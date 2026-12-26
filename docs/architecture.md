@@ -59,12 +59,17 @@ flowchart LR
    unset or the provider fails, lexical BM25 retrieval continues with explicit
    warnings. `build_local_graph` creates document nodes, concept nodes,
    document-concept edges, claim edges, and semantic document-similarity edges,
-   computing weighted betweenness centrality. `relevant_concepts_and_bridges`
-   ranks query-relevant concepts and cross-document bridges. `synthesis_messages` prompts for a typed
+   computing weighted betweenness centrality, wrapping the graph in
+   `core/universal_graph.py`, and detecting deterministic communities through
+   `core/communities.py`. `relevant_concepts_and_bridges` ranks query-relevant
+   concepts and cross-document bridges, and `find_local_bridge_paths` searches
+   bounded evidence-scored paths (via `core/bridge_paths.py`) between relevant
+   and bridge concept nodes. `synthesis_messages` prompts for a typed
    `LocalDiscoveryDraft`; `verify_synthesis_draft` enforces known concept
    chains (at least two distinct known concepts) and exact quote/chunk
    grounding, dropping invalid hypotheses/evidence. Results are written to
-   `local_runs` and `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`.
+   `local_runs` and `SYNAPSE_REPORT_DIR/local/<run_id>/report.json` + `report.md`
+   with `communities`, `bridge_paths`, and `graph.community_count` fields.
 
 ## Detailed architecture
 
@@ -100,7 +105,7 @@ flowchart TB
     end
 
     subgraph Storage["Persistence"]
-        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>similar_work_candidates · paper_embeddings · text_embeddings<br/>runs · run_papers · run_bridges<br/>hypotheses · http_cache · llm_calls")]
+        DB[("SQLite / PostgreSQL<br/>papers · document_sections/chunks<br/>entities · mentions · cooccurrence<br/>citation_edges · discovery_paths<br/>similar_work_candidates · paper_embeddings · text_embeddings<br/>runs · run_papers · run_bridges · bridge_paths<br/>hypotheses · http_cache · llm_calls")]
         ART["Report artifacts<br/>SYNAPSE_REPORT_DIR/run_id/<br/>dossier.json · dossier.md"]
         REPORT["Evaluation report<br/>evaluation_report.json/.md"]
     end
@@ -142,7 +147,7 @@ flowchart TB
 
     S1 -->|manifest · papers| DB
     S2 -->|manifest · entities/mentions| DB
-    S3 -->|manifest · bridges| DB
+    S3 -->|manifest · bridges · bridge paths| DB
     S4 -->|hypothesis| DB
     S5 -->|final dossier| DB
     RUN -->|run + stage status| DB
@@ -234,7 +239,11 @@ Builds A/C topic and paper-entity graphs. Candidate bridge entities are scored
 using frequency, background-aware PMI, specificity penalty, and graph
 centrality. Candidates are filtered and ranked deterministically; top-K bridges
 are stored in `run_bridges` with supporting PMIDs, and novelty flags are derived
-from Stage 1 disjointness.
+from Stage 1 disjointness. A bounded universal graph (`core/universal_graph.py`)
+is also built from run-corpus co-mentions and stored claims, deterministic
+communities are detected (`core/communities.py`), and bounded evidence-scored
+bridge paths between A/C anchors (`core/bridge_paths.py`) are persisted to
+`bridge_paths` and summarized in `runs.manifest["bridge_scoring"]["bridge_paths"]`.
 
 ### 6. Stage 4 — Grounded Synthesis
 
@@ -278,7 +287,7 @@ while non-default profiles are included in fingerprints and run manifests.
 `DashboardService` owns all database reads, dossier validation, config
 construction, and pipeline launching. Viewing existing dossiers requires no
 API keys or network. The **Citation Map** tab reads stored `papers`,
-`run_papers`, `citation_edges`, `run_bridges`, and `entities` through
+`run_papers`, `citation_edges`, `run_bridges`, `bridge_paths`, and `entities` through
 `DashboardService.get_citation_map()`; `core/citation_map.py` assembles a
 deterministic timeline graph (publication year x-axis, cluster lanes, in-run
 citation counts, optional author/bridge overlays, and metadata fallback for
@@ -306,8 +315,9 @@ positives, and cost, then writes `evaluation_report.json` and
 `synapse corpus` and the dashboard **Corpus** tab bypass the PubMed stages
 entirely. `LocalCorpusService` owns upload validation/deduplication, the
 `ingestion_jobs` queue, parser/OCR execution, paper/document/reference
-persistence, bounded engineering-profile concept/claim extraction, local graph
-and BM25 retrieval, verified synthesis, and `local_runs` report artifacts under
+persistence, bounded engineering-profile concept/claim extraction, universal
+graph communities and bounded bridge paths, local graph and BM25 retrieval,
+verified synthesis, and `local_runs` report artifacts under
 `SYNAPSE_REPORT_DIR/local/<run_id>/`. New tables (`ingestion_jobs`,
 `document_references`, `document_concepts`, `document_claims`, `local_runs`)
 are created by migration `0006`; span evidence and claim metadata by migration
