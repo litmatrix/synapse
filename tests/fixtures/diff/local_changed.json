@@ -1,0 +1,118 @@
+{
+  "artifacts": {
+    "local_report_json": {
+      "bytes": 200,
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "config_fingerprint": "6666666666666666666666666666666666666666666666666666666666666666",
+  "corpus_hash": "7777777777777777777777777777777777777777777777777777777777777777",
+  "label": "How does coolant flow affect thermal stability?",
+  "sections": {
+    "bridge_paths": {},
+    "bridges": {
+      "coolant flow": {
+        "concept": "Coolant Flow",
+        "document_count": 1,
+        "score": 0.85,
+        "supporting_claims": {}
+      }
+    },
+    "claims": {},
+    "communities": {
+      "C1": {
+        "label": "Community C1",
+        "members": [
+          "concept:coolant flow"
+        ]
+      }
+    },
+    "config": {
+      "query": "How does coolant flow affect thermal stability?"
+    },
+    "corpus": {
+      "corpus_hash": "7777777777777777777777777777777777777777777777777777777777777777",
+      "scope_key": "local-documents:abc"
+    },
+    "documents": {
+      "document:1": {
+        "content_hash": "9999999999999999999999999999999999999999999999999999999999999999",
+        "document_id": 1,
+        "filename": "battery.md"
+      }
+    },
+    "evidence": {
+      "refs": {}
+    },
+    "graph": {
+      "relevant_concepts": [],
+      "summary": {
+        "concept_count": 2,
+        "document_count": 1
+      }
+    },
+    "hypotheses": {
+      "1": {
+        "confidence": 0.8,
+        "mechanism_chain": [
+          "Coolant Flow",
+          "Thermal Runaway"
+        ],
+        "rationale": "Grounded in documents.",
+        "statement": "Coolant flow may reduce thermal runaway risk."
+      }
+    },
+    "patterns": {
+      "contradiction:abc": {
+        "confidence": 0.7,
+        "evidence": {},
+        "kind": "contradiction",
+        "object": "Thermal Stability",
+        "pattern_id": "contradiction:abc",
+        "score": 0.75,
+        "subject": "Coolant Flow"
+      }
+    },
+    "plans": {
+      "hypothesis:1": {
+        "objective": "Validate mechanism.",
+        "sections": {
+          "experiment": {
+            "items": {
+              "Thermal test": {
+                "description": "Run longer pack test.",
+                "evidence": {},
+                "linked_steps": [
+                  1
+                ],
+                "pmids": [],
+                "title": "Thermal test"
+              }
+            },
+            "name": "experiment",
+            "title": "Experiment"
+          }
+        }
+      }
+    },
+    "profile": {
+      "domain_profile": "engineering",
+      "domain_profile_version": "1",
+      "graph_version": "local-graph-v1",
+      "pattern_version": "pattern-v1",
+      "scoring_profile_hash": "8888888888888888888888888888888888888888888888888888888888888888",
+      "validation_plan_version": "validation-plan-v1",
+      "validation_template": "engineering-validation-plan:engineering-validation-v1"
+    },
+    "summary": {
+      "text": "Updated summary text."
+    },
+    "warnings": {
+      "items": []
+    }
+  },
+  "status": "completed",
+  "subject_id": "local-right",
+  "subject_kind": "local_run",
+  "warnings": []
+}

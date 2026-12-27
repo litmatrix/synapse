@@ -1,0 +1,241 @@
+{
+  "artifacts": {
+    "dossier_json": {
+      "bytes": 100,
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "dossier_markdown": {
+      "bytes": 50,
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  },
+  "config_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "corpus_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "label": "fish oil -> raynaud",
+  "sections": {
+    "bridge_paths": {
+      "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp": {
+        "community_ids": [
+          "C01",
+          "C02",
+          "C02"
+        ],
+        "crosses_communities": true,
+        "hops": 2,
+        "labels": [
+          "fish oil",
+          "Bridge Molecule",
+          "raynaud"
+        ],
+        "nodes": [
+          "MESH:A0",
+          "MESH:B1",
+          "MESH:C0"
+        ],
+        "path_hash": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+        "rank": 1,
+        "score": 0.77
+      }
+    },
+    "bridges": {
+      "MESH:B1": {
+        "details": {
+          "pmids_a": [
+            "101"
+          ],
+          "pmids_c": [
+            "201"
+          ]
+        },
+        "entity_type": "CHEMICAL",
+        "name": "Bridge Molecule",
+        "novelty_flag": true,
+        "paper_count_a": 1,
+        "paper_count_c": 1,
+        "rank": 1,
+        "score": 0.9
+      }
+    },
+    "citations": {
+      "101": {
+        "pmid": "101",
+        "side": "A",
+        "title": "Paper 101",
+        "used_in": [
+          "chain"
+        ]
+      },
+      "201": {
+        "pmid": "201",
+        "side": "C",
+        "title": "Paper 201",
+        "used_in": [
+          "chain"
+        ]
+      }
+    },
+    "claims": {},
+    "communities": {
+      "C01": {
+        "label": "Community C01",
+        "members": [
+          "MESH:A0"
+        ]
+      },
+      "C02": {
+        "label": "Community C02",
+        "members": [
+          "MESH:B1",
+          "MESH:C0"
+        ]
+      }
+    },
+    "config": {
+      "domain_profile_overrides": {},
+      "entity_a_text": "fish oil",
+      "entity_c_text": "raynaud",
+      "llm": {
+        "model": "fake-model"
+      },
+      "retrieval": {
+        "before_year": 1986
+      }
+    },
+    "corpus": {
+      "corpus_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "scope_key": "scope-1"
+    },
+    "evidence": {
+      "refs": {
+        "chain_quote:hypothesis.chain[0].evidence_quotes[0]": {
+          "detail": {
+            "role": "A_to_B",
+            "step": 1
+          },
+          "kind": "chain_quote",
+          "locator": "hypothesis.chain[0].evidence_quotes[0]",
+          "quote_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "source": "pmid:101",
+          "verified": true
+        }
+      }
+    },
+    "hypotheses": {
+      "assumptions": [
+        "Bridge is causal."
+      ],
+      "chain": {
+        "1": {
+          "confidence": 0.7,
+          "confidence_rationale": "Grounded in 101.",
+          "direction": "decreases",
+          "from_entity": "fish oil",
+          "mechanism": "Fish oil reduces Bridge Molecule.",
+          "pmids": [
+            "101"
+          ],
+          "role": "A_to_B",
+          "to_entity": "Bridge Molecule"
+        }
+      },
+      "limitations": [
+        "Small corpus."
+      ],
+      "rationale": "Grounded chain.",
+      "statement": "Fish oil may improve Raynaud disease."
+    },
+    "papers": {
+      "A:101": {
+        "content_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "pmid": "101",
+        "side": "A",
+        "title": "Paper 101"
+      },
+      "C:201": {
+        "content_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "pmid": "201",
+        "side": "C",
+        "title": "Paper 201"
+      }
+    },
+    "profile": {
+      "domain_profile": "biomedical",
+      "domain_profile_version": "1",
+      "models": {
+        "synthesis": "fake-model"
+      },
+      "prompt_versions": {
+        "synthesis": "synthesis-v1"
+      },
+      "rubrics": {
+        "confidence": "confidence-rubric-v1",
+        "novelty": "novelty-rubric-v1"
+      },
+      "scoring_profile_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "scoring_thresholds": {
+        "novel": 70.0,
+        "semi_novel": 40.0
+      },
+      "validation_template": "biomedical-experimental-protocol:protocol-v1"
+    },
+    "protocol": {
+      "models": {
+        "Mouse model": {
+          "kind": "in_vivo",
+          "name": "Mouse model",
+          "rationale": "Test."
+        }
+      },
+      "objective": "Test the chain.",
+      "readouts": {
+        "Bridge level": {
+          "method": "ELISA",
+          "name": "Bridge level"
+        }
+      }
+    },
+    "scores": {
+      "confidence": {
+        "components": {
+          "evidence_support": {
+            "contribution": 24.0,
+            "explanation": "A-side support",
+            "inputs": {
+              "papers_a": 1
+            },
+            "value": 0.8,
+            "weight": 0.3
+          }
+        },
+        "rubric_version": "confidence-rubric-v1",
+        "score": 82.0
+      },
+      "novelty": {
+        "components": {},
+        "rubric_version": "novelty-rubric-v1",
+        "score": 91.0,
+        "status": "novel",
+        "thresholds": {
+          "novel": 70.0,
+          "semi_novel": 40.0
+        }
+      }
+    },
+    "verification": {
+      "synthesis": {
+        "checked_pmids": [
+          "101"
+        ],
+        "errors": [],
+        "passed": true
+      }
+    },
+    "warnings": {
+      "items": []
+    }
+  },
+  "status": "completed",
+  "subject_id": "run-left",
+  "subject_kind": "pipeline_run",
+  "warnings": []
+}
