@@ -7,6 +7,11 @@ from synapse.core.citation_map import (
     CitationMapView,
 )
 from synapse.db.base import CollectionKind
+from synapse.services.audit import (
+    AuditExportResult,
+    AuditService,
+    create_audit_service,
+)
 from synapse.services.dashboard import (
     CitationPathView,
     DashboardService,
@@ -52,6 +57,8 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "AuditExportResult",
+    "AuditService",
     "CitationMapCluster",
     "CitationMapEdge",
     "CitationMapNode",
@@ -90,6 +97,7 @@ __all__ = [
     "StageProgress",
     "TagCreate",
     "TagSummary",
+    "create_audit_service",
     "create_dashboard_service",
     "create_library_service",
     "create_local_corpus_service",

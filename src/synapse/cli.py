@@ -13,6 +13,11 @@ from rich.console import Console
 
 from synapse import __version__
 from synapse.config import get_settings
+from synapse.core.audit import (
+    AuditBundleError,
+    AuditVerificationReport,
+    verify_audit_bundle_file,
+)
 from synapse.core.bridge_paths import BridgePathConstraints
 from synapse.core.bridges import BridgeConstraints
 from synapse.core.claims import ClaimExtractionConstraints
@@ -51,6 +56,7 @@ from synapse.services import (
     NoteCreate,
     NoteUpdate,
     TagCreate,
+    create_audit_service,
     create_library_service,
     create_local_corpus_service,
 )
@@ -75,6 +81,12 @@ library_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(library_app, name="collections")
+audit_app = typer.Typer(
+    name="audit",
+    help="Export and verify canonical checksummed audit bundles.",
+    no_args_is_help=True,
+)
+app.add_typer(audit_app, name="audit")
 
 
 @app.callback(invoke_without_command=True)
@@ -1655,6 +1667,125 @@ def library_unlink_run(
         )
         summary_console.print(f"Unlinked run {run_id} from {collection_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+def _print_audit_verification(
+    report: AuditVerificationReport,
+    *,
+    subject_label: str | None = None,
+) -> None:
+    label = f" for {subject_label}" if subject_label else ""
+    if report.verified:
+        summary_console.print(f"Audit bundle verified{label}.")
+        if report.bundle_hash:
+            summary_console.print(f"Bundle hash: {report.bundle_hash}")
+        if report.checks:
+            summary_console.print("Checks: " + ", ".join(report.checks))
+        return
+    summary_console.print(f"Audit verification failed{label}.")
+    for error in report.errors:
+        location = f" ({error.location})" if error.location else ""
+        summary_console.print(f"- {error.code}{location}: {error.message}")
+
+
+@audit_app.command("export")
+def audit_export(
+    run_id: str = typer.Argument(..., help="Completed pipeline or local run id."),
+    local: bool = typer.Option(False, "--local", help="Export a local corpus run instead."),
+    output: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--output",
+        help="Optional bundle output path (defaults to audit_bundle.json beside artifacts).",
+    ),
+) -> None:
+    """Build and write a canonical audit bundle for a completed run."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = None
+    try:
+        service = create_audit_service(settings)
+        result = (
+            service.export_local_bundle(run_id, output_path=output)
+            if local
+            else service.export_pipeline_bundle(run_id, output_path=output)
+        )
+        summary_console.print(f"Exported {result.subject_kind} audit bundle: {result.bundle_path}")
+        summary_console.print(f"Bundle hash: {result.bundle_hash}")
+    except AuditBundleError as exc:
+        summary_console.print(f"Error [{exc.code}]: {exc}")
+        raise typer.Exit(code=1) from exc
+    except (LookupError, OSError, ValueError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if service is not None:
+            service.close()
+
+
+@audit_app.command("verify")
+def audit_verify(
+    run_id: str = typer.Argument(..., help="Completed pipeline or local run id."),
+    local: bool = typer.Option(False, "--local", help="Verify a local corpus run instead."),
+    expected_bundle_hash: str | None = typer.Option(
+        None,
+        "--expected-bundle-hash",
+        help="Optional externally anchored expected bundle SHA-256 hex digest.",
+    ),
+) -> None:
+    """Verify a persisted run audit bundle and its artifacts."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = None
+    try:
+        service = create_audit_service(settings)
+        report = (
+            service.verify_local_run(run_id, expected_bundle_hash=expected_bundle_hash)
+            if local
+            else service.verify_pipeline_run(
+                run_id,
+                expected_bundle_hash=expected_bundle_hash,
+            )
+        )
+        _print_audit_verification(report, subject_label=run_id)
+        if not report.verified:
+            raise typer.Exit(code=1)
+    except (LookupError, OSError, ValueError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        if service is not None:
+            service.close()
+
+
+@audit_app.command("verify-bundle")
+def audit_verify_bundle(
+    bundle_path: Path = typer.Argument(  # noqa: B008
+        ..., help="Path to an audit_bundle.json file."
+    ),
+    artifact_root: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--artifact-root",
+        help="Directory containing referenced artifacts (defaults to bundle directory).",
+    ),
+    expected_bundle_hash: str | None = typer.Option(
+        None,
+        "--expected-bundle-hash",
+        help="Optional externally anchored expected bundle SHA-256 hex digest.",
+    ),
+) -> None:
+    """Verify a standalone audit bundle and its artifacts without database access."""
+    try:
+        report = verify_audit_bundle_file(
+            bundle_path,
+            artifact_root=artifact_root,
+            expected_bundle_hash=expected_bundle_hash,
+        )
+        _print_audit_verification(report)
+        if not report.verified:
+            raise typer.Exit(code=1)
+    except (LookupError, OSError, ValueError) as exc:
         summary_console.print(f"Error: {exc}")
         raise typer.Exit(code=1) from exc
 

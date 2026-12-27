@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +19,12 @@ from synapse.clients.models import (
     PubMedSearchResult,
 )
 from synapse.config import Settings
+from synapse.core.audit import (
+    AUDIT_BUNDLE_FILENAME,
+    load_audit_bundle,
+    verify_audit_bundle_file,
+    verify_pipeline_run_audit,
+)
 from synapse.core.claims import ClaimKnowledge
 from synapse.core.dossier import (
     CellLineChoice,
@@ -503,6 +510,120 @@ def test_runner_full_run_and_cached_rerun(engine: Engine, tmp_path: Any) -> None
     assert relocated.markdown_path.read_bytes() == markdown_bytes
     assert tracker.client_builds == builds
     assert len(completion.calls) == completion_calls
+
+
+def test_runner_writes_and_verifies_audit_bundle_for_fresh_cached_and_relocated_runs(
+    engine: Engine, tmp_path: Any
+) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    config = _config(tmp_path)
+    runner = _runner(engine, completion, tracker)
+
+    result = runner.run(config)
+
+    bundle_path = tmp_path / "reports" / result.run_id / AUDIT_BUNDLE_FILENAME
+    assert bundle_path.is_file()
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        assert run.audit_bundle_path == str(bundle_path.resolve())
+        assert run.audit_bundle_hash is not None and len(run.audit_bundle_hash) == 64
+        assert run.audit_bundle_schema_version == "audit-bundle-v1"
+    bundle = load_audit_bundle(bundle_path)
+    assert bundle.subject.id == result.run_id
+    assert bundle.subject.status == "completed"
+    assert bundle.config.hash_source == "pipeline_run_fingerprint"
+    assert bundle.config.config_hash == config.fingerprint()
+    assert bundle.config.sanitized_config["entity_a_text"] == "fish oil"
+    assert "output_dir" not in bundle.config.sanitized_config
+    assert bundle.evidence.by_kind["chain_quote"] == 2
+    assert bundle.evidence.by_kind["protocol_pmid"] == 4
+    assert bundle.evidence.by_kind["citation"] == 2
+    assert bundle.inputs.items
+    assert all(item.kind == "paper" for item in bundle.inputs.items)
+    report = verify_pipeline_run_audit(engine, result.run_id)
+    assert report.verified is True
+    assert "db_consistency" in report.checks
+
+    original_bytes = bundle_path.read_bytes()
+    cached = runner.run(config)
+    assert cached.cached is True
+    assert bundle_path.read_bytes() == original_bytes
+
+    other_config = _config(tmp_path / "other")
+    relocated = runner.run(other_config)
+    assert relocated.cached is True
+    relocated_bundle_path = tmp_path / "other" / "reports" / result.run_id / AUDIT_BUNDLE_FILENAME
+    assert relocated_bundle_path.read_bytes() == original_bytes
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        assert run.audit_bundle_path == str(relocated_bundle_path.resolve())
+    report = verify_pipeline_run_audit(engine, result.run_id)
+    assert report.verified is True
+
+    # Tampering with a dossier artifact fails; a cached rerun rematerializes and repairs it.
+    markdown_path = relocated_bundle_path.parent / "dossier.md"
+    original_markdown = markdown_path.read_bytes()
+    markdown_path.write_bytes(original_markdown.replace(b"Fish oil", b"Tamper!"))
+    tampered = verify_audit_bundle_file(
+        relocated_bundle_path,
+        artifact_root=relocated_bundle_path.parent,
+        engine=engine,
+    )
+    assert tampered.verified is False
+    assert "artifact_hash_mismatch" in tampered.error_codes
+
+    repaired = runner.run(other_config)
+    assert repaired.cached is True
+    assert markdown_path.read_bytes() == original_markdown
+    assert verify_pipeline_run_audit(engine, result.run_id).verified is True
+
+
+def test_audit_db_consistency_detects_config_manifest_and_metadata_tamper(
+    engine: Engine, tmp_path: Any
+) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    config = _config(tmp_path)
+    runner = _runner(engine, completion, tracker)
+    result = runner.run(config)
+    bundle_path = tmp_path / "reports" / result.run_id / AUDIT_BUNDLE_FILENAME
+    original_bundle_bytes = bundle_path.read_bytes()
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        original_config_hash = run.config_hash
+        original_manifest = run.manifest
+        original_audit_hash = run.audit_bundle_hash
+
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        run.config_hash = "0" * 64
+    report = verify_pipeline_run_audit(engine, result.run_id)
+    assert "config_hash_mismatch" in report.error_codes
+
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        run.config_hash = original_config_hash
+        manifest = copy.deepcopy(original_manifest)
+        manifest["dossier"]["artifacts"]["json_sha256"] = "0" * 64
+        run.manifest = manifest
+    report = verify_pipeline_run_audit(engine, result.run_id)
+    assert "db_manifest_hash_mismatch" in report.error_codes
+
+    with session_scope(engine) as session:
+        run = RunRepository(session).get(result.run_id)
+        assert run is not None
+        run.manifest = copy.deepcopy(original_manifest)
+        run.audit_bundle_hash = "0" * 64
+    report = verify_pipeline_run_audit(engine, result.run_id)
+    assert "db_bundle_metadata_mismatch" in report.error_codes
+    assert bundle_path.read_bytes() == original_bundle_bytes
+    assert original_audit_hash is not None
 
 
 def test_runner_rematerializes_missing_artifacts_without_llm(engine: Engine, tmp_path: Any) -> None:

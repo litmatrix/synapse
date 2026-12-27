@@ -129,6 +129,36 @@ communities, bridge paths, patterns, and structured plans. The **Provenance**
 tab renders scoring/validation provenance plus universal-graph and bridge-path
 summaries for pipeline runs.
 
+## Canonical audit bundles and verification
+
+`core/audit.py` provides a deterministic `audit-bundle-v1` artifact shared by
+both discovery modes. Completed pipeline runs write
+`SYNAPSE_REPORT_DIR/<run_id>/audit_bundle.json`; completed local runs write
+`SYNAPSE_REPORT_DIR/local/<run_id>/audit_bundle.json`. The bundle contains
+subject identity/status and fixed run timestamps, package/pipeline/profile
+provenance, sanitized config with volatile paths removed and secret-like keys
+redacted, deterministic corpus/document inputs with content hashes, a compact
+summary, relative-filename artifact hashes/sizes, and deterministic
+evidence-reference digests built from artifact quote locators/hashes. Hashed
+content never includes export timestamps or machine paths:
+`bundle_hash = sha256(canonical_json(bundle without bundle_hash))`.
+
+Verification is LLM-free and network-free, available through
+`synapse audit export|verify|verify-bundle` and `services.audit.AuditService`.
+It checks schema version, canonical bundle hash, completed subject, required
+artifacts and sizes/hashes, evidence digest and quote hashes, summary and
+provenance consistency recomputed from the JSON artifact, local config hash,
+and optional database consistency (run config hash, dossier manifest artifact
+hashes, persisted audit bundle path/hash/schema metadata). Pipeline generation
+hooks run after dossier materialization for fresh, resumed, cached, and
+rematerialized runs; local generation hooks run after report writing. Failures
+surface specific codes such as `artifact_hash_mismatch`,
+`bundle_hash_mismatch`, `evidence_digest_mismatch`,
+`db_manifest_hash_mismatch`, and `db_bundle_metadata_mismatch`. Migration `0014`
+adds nullable audit metadata columns to `runs` and `local_runs` without
+changing existing dossier/local report schemas or config fingerprints; legacy
+completed runs can be exported explicitly with `synapse audit export`.
+
 ## Detailed architecture
 
 ```mermaid
@@ -398,4 +428,6 @@ plans, and `local_runs` report artifacts under
 are created by migration `0006`; span evidence and claim metadata by migration
 `0009`, and the per-paper `claim_extraction_cache` by migration `0010`. Local LLM calls log to `llm_calls` with
 `run_id=NULL` so they remain separate from biomedical runs while preserving
-prompt/model provenance.
+prompt/model provenance. Migration `0014` adds nullable audit bundle metadata
+columns to `runs` and `local_runs`; local report and pipeline dossier schemas
+are unchanged.

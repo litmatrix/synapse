@@ -17,6 +17,13 @@ from sqlalchemy.orm import Session
 
 from synapse.clients.llm import LLMClient, LLMError
 from synapse.config import Settings, ensure_runtime_dirs, get_settings
+from synapse.core.audit import (
+    AUDIT_BUNDLE_FILENAME,
+    build_local_audit_bundle_from_db,
+    persist_local_audit_metadata,
+    verify_audit_bundle_file,
+    write_audit_bundle,
+)
 from synapse.core.claims import (
     CLAIM_SCHEMA_VERSION,
     build_knowledge_batches,
@@ -180,6 +187,9 @@ class LocalRunSummary(_StrictModel):
     finished_at: str | None = None
     report_json_path: str | None = None
     report_markdown_path: str | None = None
+    audit_bundle_path: str | None = None
+    audit_bundle_hash: str | None = None
+    audit_bundle_schema_version: str | None = None
     error: str | None = None
 
 
@@ -270,6 +280,9 @@ def _run_summary(run: LocalRun) -> LocalRunSummary:
         finished_at=_iso(run.finished_at),
         report_json_path=run.report_json_path,
         report_markdown_path=run.report_markdown_path,
+        audit_bundle_path=run.audit_bundle_path,
+        audit_bundle_hash=run.audit_bundle_hash,
+        audit_bundle_schema_version=run.audit_bundle_schema_version,
         error=run.error,
     )
 
@@ -907,6 +920,36 @@ class LocalCorpusService:
             markdown_path = (report_dir / "report.md").resolve()
             _atomic_write_text(json_path, report.model_dump_json(indent=2) + "\n")
             _atomic_write_text(markdown_path, render_local_report_markdown(report))
+            finished_at = utcnow()
+            try:
+                bundle = build_local_audit_bundle_from_db(
+                    self._engine,
+                    run_id,
+                    settings=self._settings,
+                    default_report_dir=Path(self._settings.report_dir),
+                    finished_at=finished_at.isoformat(),
+                    subject_status="completed",
+                    require_completed=False,
+                )
+                bundle_path = json_path.parent / AUDIT_BUNDLE_FILENAME
+                write_audit_bundle(bundle_path, bundle)
+                verification = verify_audit_bundle_file(
+                    bundle_path,
+                    artifact_root=json_path.parent,
+                )
+                if not verification.verified:
+                    codes = ", ".join(verification.error_codes)
+                    raise LocalCorpusError(f"local audit bundle failed verification: {codes}")
+                persist_local_audit_metadata(
+                    self._engine,
+                    run_id,
+                    bundle_path=bundle_path,
+                    bundle=bundle,
+                )
+            except LocalCorpusError:
+                raise
+            except Exception as exc:
+                raise LocalCorpusError(f"local audit bundle failed: {exc}") from exc
             with session_scope(self._engine) as session:
                 LocalRunRepository(session).mark_completed(
                     run_id,
@@ -914,6 +957,7 @@ class LocalCorpusService:
                     report_json_path=str(json_path),
                     report_markdown_path=str(markdown_path),
                     warnings=warnings,
+                    finished_at=finished_at,
                 )
             return self.get_local_run(run_id)
         except Exception as exc:

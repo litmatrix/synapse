@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, cast
 from uuid import uuid4
 
@@ -487,6 +488,7 @@ class LocalRunRepository:
         report_json_path: str,
         report_markdown_path: str,
         warnings: Sequence[str],
+        finished_at: datetime | None = None,
     ) -> LocalRun:
         run = self.get(run_id)
         if run is None:
@@ -497,7 +499,24 @@ class LocalRunRepository:
         run.report_markdown_path = report_markdown_path
         run.warnings = list(warnings)
         run.error = None
-        run.finished_at = utcnow()
+        run.finished_at = finished_at or utcnow()
+        self.session.flush()
+        return run
+
+    def set_audit_bundle(
+        self,
+        run_id: str,
+        *,
+        path: str,
+        bundle_hash: str,
+        schema_version: str,
+    ) -> LocalRun:
+        run = self.get(run_id)
+        if run is None:
+            raise LookupError(f"local run not found: {run_id}")
+        run.audit_bundle_path = path
+        run.audit_bundle_hash = bundle_hash
+        run.audit_bundle_schema_version = schema_version
         self.session.flush()
         return run
 
