@@ -15,6 +15,8 @@ from synapse.services import (
     CollectionCreate,
     CollectionKind,
     DashboardService,
+    DiffQuery,
+    DiffReport,
     EvidenceTrailQuery,
     EvidenceTrailView,
     LibraryService,
@@ -850,6 +852,192 @@ def _render_evidence_trail(detail: RunDetail, service: DashboardService) -> None
         st.error(f"Could not build evidence trail: {exc}")
         return
     _render_evidence_trail_view(view)
+
+
+def _format_diff_cell(value: object, *, truncated: bool = False) -> str:
+    if value is None:
+        return "-"
+    text = _safe_evidence_text(str(value), limit=220)
+    return text + (" (truncated)" if truncated else "")
+
+
+def _render_diff_changes_table(entries: list) -> None:
+    if not entries:
+        st.caption("No changes.")
+        return
+    st.dataframe(
+        [
+            {
+                "Change": entry.change,
+                "Section": entry.section,
+                "Path": entry.path,
+                "Before": _format_diff_cell(entry.before, truncated=entry.before_truncated),
+                "After": _format_diff_cell(entry.after, truncated=entry.after_truncated),
+                "Deterministic": entry.deterministic,
+                "Truncated": entry.before_truncated or entry.after_truncated,
+            }
+            for entry in entries
+        ],
+        hide_index=True,
+    )
+
+
+def _render_diff_report(report: DiffReport) -> None:
+    assessment = report.reproducibility
+    st.markdown(
+        f"#### {report.left.label or report.left.id} → {report.right.label or report.right.id}"
+    )
+    st.caption(
+        f"Schema `{report.schema_version}` · status `{assessment.status}` · "
+        f"expected_differences={assessment.expected_differences} · "
+        f"deterministically_reproducible={assessment.deterministically_reproducible} · "
+        f"config_changed={assessment.config_changed} · "
+        f"evidence_changed={assessment.evidence_changed} · "
+        f"deterministic_output_changed={assessment.deterministic_output_changed} · "
+        f"model_output_changed={assessment.model_output_changed}"
+    )
+    metric_cols = st.columns(4)
+    metric_cols[0].metric("Changes", report.counts.total)
+    metric_cols[1].metric("Config", report.counts.config)
+    metric_cols[2].metric("Evidence", report.counts.evidence)
+    metric_cols[3].metric("Model output", report.counts.model_output)
+    st.markdown(
+        "**Digests:** "
+        f"config `{report.hashes.left.config_fingerprint}` → "
+        f"`{report.hashes.right.config_fingerprint}` · "
+        f"corpus `{report.hashes.left.corpus_hash}` → "
+        f"`{report.hashes.right.corpus_hash}` · "
+        f"evidence `{report.hashes.left.evidence_digest[:12]}` → "
+        f"`{report.hashes.right.evidence_digest[:12]}` · "
+        f"deterministic `{report.hashes.left.deterministic_output_digest[:12]}` → "
+        f"`{report.hashes.right.deterministic_output_digest[:12]}` · "
+        f"model `{report.hashes.left.model_output_digest[:12]}` → "
+        f"`{report.hashes.right.model_output_digest[:12]}`"
+    )
+    if report.truncated:
+        st.warning("Diff truncated: " + ", ".join(report.truncation_reasons or ["bounds"]))
+    for note in assessment.notes:
+        st.info(note)
+    for warning in report.warnings:
+        st.warning(warning)
+    for label, entries in (
+        ("Config changes", report.config_changes),
+        ("Evidence changes", report.evidence_changes),
+        ("Model output changes", report.model_output_changes),
+    ):
+        with st.expander(f"{label} ({len(entries)})"):
+            _render_diff_changes_table(entries)
+    if report.artifact_changes:
+        with st.expander(f"Informational artifact changes ({len(report.artifact_changes)})"):
+            st.dataframe(
+                [
+                    {
+                        "Role": artifact.role,
+                        "Change": artifact.change,
+                        "Left SHA-256": artifact.left_sha256,
+                        "Right SHA-256": artifact.right_sha256,
+                        "Left bytes": artifact.left_bytes,
+                        "Right bytes": artifact.right_bytes,
+                    }
+                    for artifact in report.artifact_changes
+                ],
+                hide_index=True,
+            )
+    if (
+        not report.config_changes
+        and not report.evidence_changes
+        and not report.model_output_changes
+        and not report.artifact_changes
+    ):
+        st.success("Runs are identical for all compared sections.")
+
+
+def _render_compare_tab(
+    service: DashboardService,
+    current_run_id: str | None,
+) -> None:
+    st.header("Compare runs")
+    st.caption(
+        "Deterministic config, evidence, and model-output diffs with explicit "
+        "reproducibility assessment."
+    )
+    mode = st.radio(
+        "Run kind",
+        options=["Pipeline runs", "Local runs"],
+        horizontal=True,
+        key="diff_run_kind",
+    )
+    query = DiffQuery()
+    if mode == "Pipeline runs":
+        items = service.list_runs(limit=100)
+        if len(items) < 2:
+            st.info("At least two completed pipeline runs are needed to compare.")
+            return
+        run_ids = [item.run_id for item in items]
+        labels = {item.run_id: _run_label(item) for item in items}
+        default_left = current_run_id if current_run_id in run_ids else run_ids[0]
+        default_right = next(run_id for run_id in run_ids if run_id != default_left)
+        left_id = st.selectbox(
+            "Left pipeline run",
+            options=run_ids,
+            index=run_ids.index(default_left),
+            format_func=lambda run_id: labels.get(run_id, run_id),
+            key="diff_left_pipeline_run",
+        )
+        right_id = st.selectbox(
+            "Right pipeline run",
+            options=run_ids,
+            index=run_ids.index(default_right),
+            format_func=lambda run_id: labels.get(run_id, run_id),
+            key="diff_right_pipeline_run",
+        )
+        try:
+            report = service.diff_runs(left_id, right_id, query=query)
+        except Exception as exc:
+            st.error(f"Could not compare pipeline runs: {exc}")
+            return
+        _render_diff_report(report)
+        return
+
+    local_service: LocalCorpusService | None = None
+    try:
+        local_service = create_local_corpus_service()
+        local_runs = local_service.list_local_runs(limit=100)
+        if len(local_runs) < 2:
+            st.info("At least two completed local runs are needed to compare.")
+            return
+        run_ids = [run.run_id for run in local_runs]
+        labels = {
+            run.run_id: f"{run.status} · {run.query[:70]} · {run.run_id[:8]}" for run in local_runs
+        }
+        selected_local = st.session_state.get("corpus_selected_run_id")
+        default_left = selected_local if selected_local in run_ids else run_ids[0]
+        default_right = next(run_id for run_id in run_ids if run_id != default_left)
+        left_id = st.selectbox(
+            "Left local run",
+            options=run_ids,
+            index=run_ids.index(default_left),
+            format_func=lambda run_id: labels.get(run_id, run_id),
+            key="diff_left_local_run",
+        )
+        right_id = st.selectbox(
+            "Right local run",
+            options=run_ids,
+            index=run_ids.index(default_right),
+            format_func=lambda run_id: labels.get(run_id, run_id),
+            key="diff_right_local_run",
+        )
+        try:
+            report = local_service.diff_runs(left_id, right_id, query=query)
+        except Exception as exc:
+            st.error(f"Could not compare local runs: {exc}")
+            return
+        _render_diff_report(report)
+    except Exception as exc:
+        st.error(f"Could not initialize local comparison: {exc}")
+    finally:
+        if local_service is not None:
+            local_service.close()
 
 
 def _render_bridges(detail: RunDetail) -> None:
@@ -2817,6 +3005,7 @@ except Exception as exc:
     citation_map_tab,
     bridges_tab,
     provenance_tab,
+    compare_tab,
     corpus_tab,
     library_tab,
 ) = st.tabs(
@@ -2827,6 +3016,7 @@ except Exception as exc:
         "Citation Map",
         "Bridges",
         "Provenance",
+        "Compare",
         "Corpus",
         "Library",
     ]
@@ -2871,6 +3061,9 @@ with provenance_tab:
         st.info("No run selected.")
     else:
         _render_provenance(detail, service, library_service)
+
+with compare_tab:
+    _render_compare_tab(service, selected_run_id)
 
 with corpus_tab:
     try:
