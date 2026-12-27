@@ -16,28 +16,50 @@ from streamlit.testing.v1 import AppTest
 import synapse.services as services_module
 from synapse.clients.llm import LLMClient
 from synapse.config import Settings, get_settings
+from synapse.core.bridge_paths import (
+    BridgePath,
+    BridgePathStep,
+    compute_bridge_path_hash,
+)
 from synapse.core.citation_chase import (
     CitationEdge,
     CitationStep,
     DiscoveryPath,
     compute_path_hash,
 )
+from synapse.core.evidence import quote_hash
 from synapse.core.local_corpus import (
     LocalDiscoveryDraft,
     LocalEvidenceReference,
     LocalHypothesis,
 )
 from synapse.core.similar_work import SimilarWorkCandidate
-from synapse.db.base import PaperSource
+from synapse.core.validation import (
+    StructuredValidationPlan,
+    ValidationEvidenceReference,
+    ValidationPlanItem,
+    ValidationPlanSection,
+)
+from synapse.db.base import PaperSource, RunPaperSide
 from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.repositories import (
+    BridgePathRepository,
     CitationRepository,
+    LocalKnowledgeRepository,
+    LocalRunRepository,
     PaperRepository,
     RunRepository,
     SimilarWorkRepository,
 )
-from synapse.domains.base import DocumentKnowledge, ExtractedClaim, ExtractedConcept
+from synapse.domains.base import (
+    DocumentKnowledge,
+    EvidenceSpan,
+    ExtractedClaim,
+    ExtractedConcept,
+    StoredClaim,
+)
+from synapse.domains.registry import get_domain_profile
 from synapse.pipeline import runner as runner_module
 from synapse.services import DashboardService, LocalCorpusService, RunRequest
 
@@ -790,6 +812,385 @@ def test_dashboard_citation_map_tab_renders_timeline_and_details(
     assert at.checkbox(key="citation_map_show_authors").value is True
     metrics = {(metric.label, metric.value) for metric in at.metric}
     assert ("Authors", "1") in metrics
+
+
+def test_dashboard_evidence_trail_drills_down_bridge_path_claim_and_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    run_id, _ = _seed_completed(tmp_path, monkeypatch, pipeline_fakes, before_year=1986)
+    settings = get_settings()
+    quote = "This study measured the bridge."
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            paper_rows = RunRepository(session).get_papers(run_id)
+            paper_row = next(row for row in paper_rows if row.side is RunPaperSide.A)
+            paper = PaperRepository(session).get(paper_row.paper_id)
+            assert paper is not None
+            claim_key = "claim-dashboard-bridge"
+            claim = StoredClaim(
+                document_id=paper.id,
+                subject="Thromboxane",
+                predicate="associated_with",
+                object="Raynaud disease",
+                subject_normalized="thromboxane",
+                object_normalized="raynaud disease",
+                confidence=0.8,
+                chunk_index=0,
+                evidence_quote=quote,
+                claim_key=claim_key,
+                polarity="positive",
+                qualifiers=[],
+                evidence=[
+                    EvidenceSpan(
+                        document_id=paper.id,
+                        chunk_index=0,
+                        quote=quote,
+                        quote_hash=quote_hash(quote),
+                        start_char=0,
+                        end_char=len(quote),
+                        verification_method="exact",
+                        verified=True,
+                    )
+                ],
+            )
+            LocalKnowledgeRepository(session).replace_claims(paper.id, [claim])
+            nodes = ["MESH:A0", "MESH:D013931", "MESH:C0"]
+            path = BridgePath(
+                path_hash=compute_bridge_path_hash(nodes),
+                path_kind="multi_hop",
+                rank=1,
+                nodes=nodes,
+                labels=["fish oil", "Thromboxane", "raynaud"],
+                community_ids=["C01", "C02", "C02"],
+                crosses_communities=True,
+                hops=2,
+                score=0.81,
+                source_anchors=["MESH:A0"],
+                target_anchors=["MESH:C0"],
+                steps=[
+                    BridgePathStep(
+                        source="MESH:A0",
+                        target="MESH:D013931",
+                        kind="claim",
+                        weight=1.5,
+                        evidence=[quote],
+                    )
+                ],
+                supporting_pmids=["101", "201"],
+                supporting_documents=[str(paper.id)],
+                supporting_claims=[claim_key],
+                supporting_evidence=[quote],
+            )
+            BridgePathRepository(session).replace_paths(run_id, [path])
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    assert "Evidence Trail" in [getattr(tab, "label", str(tab)) for tab in at.tabs]
+    assert at.selectbox(key="evidence_focus_selector").value == "all"
+    assert at.checkbox(key="evidence_include_unverified").value is True
+    marks = _markdown_text(at)
+    assert "This study measured the bridge." in marks
+    assert "Paper 101" in marks
+    assert "Thromboxane" in marks
+    assert "Location: locator=" in marks
+    assert "verified_exact" in marks or "verified_normalized" in marks
+
+    at.selectbox(key="evidence_focus_selector").select("bridge_path").run()
+    assert not at.exception
+    assert at.selectbox(key="evidence_focus_selector").value == "bridge_path"
+    marks = _markdown_text(at)
+    assert "This study measured the bridge." in marks
+    assert "Paper 201" in marks
+    assert "communities: C01, C02" in marks
+    assert "step=0" in marks
+    assert "path_claim" in marks
+    expander_labels = [expander.label for expander in at.expander]
+    assert any(
+        "Bridge Path" in label
+        and "Path 1: fish oil → Thromboxane → raynaud" in label
+        and "verified" in label
+        for label in expander_labels
+    )
+
+
+def _dashboard_local_evidence_knowledge(content: str) -> DocumentKnowledge:
+    if "Pump forces" in content:
+        return DocumentKnowledge(
+            concepts=[
+                ExtractedConcept(
+                    name="Pump",
+                    concept_type="COMPONENT",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                ),
+                ExtractedConcept(
+                    name="Coolant Flow",
+                    concept_type="PROCESS",
+                    confidence=0.95,
+                    chunk_index=0,
+                    evidence_quote="coolant flow",
+                ),
+                ExtractedConcept(
+                    name="Thermal Stability",
+                    concept_type="METRIC",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="thermal stability",
+                ),
+            ],
+            claims=[
+                ExtractedClaim(
+                    subject="Pump",
+                    predicate="causes",
+                    object="Coolant Flow",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Pump forces coolant flow",
+                ),
+                ExtractedClaim(
+                    subject="Coolant Flow",
+                    predicate="improves",
+                    object="Thermal Stability",
+                    confidence=0.9,
+                    chunk_index=0,
+                    evidence_quote="Coolant flow improves thermal stability",
+                ),
+            ],
+        )
+    return DocumentKnowledge(
+        concepts=[
+            ExtractedConcept(
+                name="Coolant Flow",
+                concept_type="PROCESS",
+                confidence=0.95,
+                chunk_index=0,
+                evidence_quote="Coolant flow degrades thermal stability",
+            ),
+            ExtractedConcept(
+                name="Thermal Stability",
+                concept_type="METRIC",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="thermal stability",
+            ),
+            ExtractedConcept(
+                name="Thermal Runaway",
+                concept_type="FAILURE_MODE",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="thermal runaway",
+            ),
+        ],
+        claims=[
+            ExtractedClaim(
+                subject="Coolant Flow",
+                predicate="degrades",
+                object="Thermal Stability",
+                confidence=0.88,
+                chunk_index=0,
+                evidence_quote="Coolant flow degrades thermal stability",
+            ),
+            ExtractedClaim(
+                subject="Coolant Flow",
+                predicate="prevents",
+                object="Thermal Runaway",
+                confidence=0.92,
+                chunk_index=0,
+                evidence_quote="Coolant flow prevents thermal runaway",
+            ),
+        ],
+    )
+
+
+def _dashboard_local_evidence_draft() -> LocalDiscoveryDraft:
+    template = get_domain_profile("engineering").validation
+    plan = StructuredValidationPlan(
+        objective="Validate coolant flow effects on pack safety.",
+        sections=[
+            ValidationPlanSection(
+                name=spec.name,
+                title=spec.title,
+                items=[
+                    ValidationPlanItem(
+                        title=f"{spec.title} test",
+                        description="Measure the predicted effect with controlled inputs.",
+                        linked_steps=[1, 2],
+                        evidence=[
+                            ValidationEvidenceReference(
+                                document_id=1,
+                                chunk_index=0,
+                                quote="Pump forces coolant flow.",
+                            ),
+                            ValidationEvidenceReference(
+                                document_id=2,
+                                chunk_index=0,
+                                quote="Coolant flow prevents thermal runaway.",
+                            ),
+                        ],
+                    )
+                ],
+            )
+            for spec in template.sections
+            if spec.required
+        ],
+    )
+    return LocalDiscoveryDraft(
+        summary="Coolant flow evidence supports a traceable mechanism.",
+        hypotheses=[
+            LocalHypothesis(
+                statement="Coolant flow may prevent thermal runaway.",
+                mechanism_chain=["Pump", "Coolant Flow", "Thermal Runaway"],
+                rationale="Grounded in both uploaded reports.",
+                confidence=0.8,
+                structured_plan=plan,
+                evidence=[
+                    LocalEvidenceReference(
+                        document_id=1,
+                        chunk_index=0,
+                        quote="Pump forces coolant flow.",
+                    ),
+                    LocalEvidenceReference(
+                        document_id=2,
+                        chunk_index=0,
+                        quote="Coolant flow prevents thermal runaway.",
+                    ),
+                ],
+            )
+        ],
+    )
+
+
+class _LocalEvidenceTrailCompletion:
+    def __init__(self) -> None:
+        self.schema_calls: list[str] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        schema = kwargs["response_format"]
+        assert isinstance(schema, type) and issubclass(schema, BaseModel)
+        self.schema_calls.append(schema.__name__)
+        content = "\n".join(str(message["content"]) for message in kwargs["messages"])
+        if schema is DocumentKnowledge:
+            payload: BaseModel = _dashboard_local_evidence_knowledge(content)
+        elif schema is LocalDiscoveryDraft:
+            payload = _dashboard_local_evidence_draft()
+        else:
+            raise AssertionError(f"unexpected schema: {schema}")
+        message = SimpleNamespace(content=payload.model_dump_json(), parsed=None)
+        usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message)],
+            usage=usage,
+            model="fake-model",
+            _hidden_params={"custom_llm_provider": "fake"},
+        )
+
+
+def test_dashboard_corpus_evidence_trail_drills_down_structured_plan_and_pattern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SYNAPSE_INGESTION__UPLOAD_DIR", str(tmp_path / "uploads"))
+    settings = _configure_env(tmp_path, monkeypatch)
+    completion = _LocalEvidenceTrailCompletion()
+
+    def fake_local_service_factory(*args: Any, **kwargs: Any) -> LocalCorpusService:
+        engine = create_db_engine(settings.db.url)
+        llm = LLMClient(
+            settings=settings.llm,
+            engine=engine,
+            completion_fn=completion,
+            cost_fn=lambda **_: 0.001,
+            supports_schema_fn=lambda _model: True,
+            sleep=lambda _: None,
+            rng=lambda: 0.0,
+        )
+        return LocalCorpusService(engine=engine, settings=settings, llm=llm)
+
+    monkeypatch.setattr(
+        services_module,
+        "create_local_corpus_service",
+        fake_local_service_factory,
+    )
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+
+    at.file_uploader(key="corpus_upload_files").set_value(
+        [
+            (
+                "battery_cooling.md",
+                b"# Battery Cooling\n\nPump forces coolant flow. "
+                b"Coolant flow improves thermal stability.\n",
+                "text/markdown",
+            ),
+            (
+                "pack_safety.md",
+                b"# Pack Safety\n\nCoolant flow degrades thermal stability. "
+                b"Coolant flow prevents thermal runaway.\n",
+                "text/markdown",
+            ),
+        ]
+    )
+    at.run()
+    upload_button = next(button for button in at.button if button.label == "Upload and process")
+    upload_button.click().run()
+    assert not at.exception
+
+    at.text_input(key="corpus_query_input").input(
+        "How does coolant flow affect thermal stability and thermal runaway?"
+    )
+    run_button = next(button for button in at.button if button.label == "Run local discovery")
+    run_button.click().run()
+    assert not at.exception
+    assert any(
+        "Local discovery completed with 1 grounded hypothesis(es)." in element.value
+        for element in at.success
+    )
+
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            runs = LocalRunRepository(session).list_runs()
+            assert len(runs) == 1
+            run_id = runs[0].id
+    finally:
+        engine.dispose()
+
+    marks = _markdown_text(at)
+    assert "Local evidence trail" in marks
+    assert "Pump forces coolant flow." in marks
+    assert "Battery Cooling" in marks
+    assert "battery_cooling.md" in marks
+    assert "effective_polarity=negative" in marks
+    assert "role=negative" in marks
+    assert "verified_exact" in marks
+    expander_labels = [expander.label for expander in at.expander]
+    assert any("Structured Plan Item" in label for label in expander_labels)
+    assert any("Pattern" in label and "contradiction" in label for label in expander_labels)
+    assert any("Bridge Path" in label for label in expander_labels)
+
+    focus_key = f"corpus_evidence_focus_{run_id}"
+    at.selectbox(key=focus_key).select("structured_plan_item").run()
+    assert not at.exception
+    assert at.selectbox(key=focus_key).value == "structured_plan_item"
+    plan_marks = _markdown_text(at)
+    plan_labels = [expander.label for expander in at.expander]
+    assert any("Structured Plan Item" in label and "Plan:" in label for label in plan_labels)
+    assert "Pump forces coolant flow." in plan_marks
+
+    at.selectbox(key=focus_key).select("pattern").run()
+    assert not at.exception
+    pattern_marks = _markdown_text(at)
+    pattern_labels = [expander.label for expander in at.expander]
+    assert any("Pattern" in label and "contradiction" in label for label in pattern_labels)
+    assert not any(label.startswith("Structured Plan Item:") for label in pattern_labels)
+    assert "effective_polarity=negative" in pattern_marks
 
 
 def test_dashboard_app_imports_only_service_layer() -> None:
