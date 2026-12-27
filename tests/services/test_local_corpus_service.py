@@ -14,6 +14,14 @@ from sqlalchemy.engine import Engine
 
 from synapse.clients.llm import LLMClient
 from synapse.config import IngestionSettings, LLMSettings, Settings
+from synapse.core.audit import (
+    AUDIT_BUNDLE_FILENAME,
+    compute_bundle_hash,
+    load_audit_bundle,
+    verify_audit_bundle_file,
+    verify_local_run_audit,
+    write_audit_bundle,
+)
 from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.local_corpus import (
     LocalDiscoveryDraft,
@@ -987,6 +995,78 @@ def test_run_discovery_creates_grounded_report_artifacts_and_caches_extraction(
     assert "# Synapse Local Corpus Discovery Report" in service.get_local_run_report_markdown(
         detail.run_id
     )
+
+
+def test_run_discovery_writes_and_verifies_audit_bundle(tmp_path: Path, engine: Engine) -> None:
+    completion = _FakeCompletion(
+        knowledge_fn=_discovery_knowledge,
+        draft_fn=_grounded_draft,
+    )
+    service, _ = _service(tmp_path, engine, completion=completion)
+    service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow through the cold plate. "
+            b"Coolant flow lowers peak cell temperature.",
+        ).job_id
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow prevents thermal runaway in lithium-ion packs. "
+            b"Thermal runaway degrades pack safety.",
+        ).job_id
+    )
+
+    detail = service.run_discovery("Can coolant flow prevent thermal runaway?")
+
+    assert detail.status == "completed"
+    report_dir = tmp_path / "reports" / "local" / detail.run_id
+    bundle_path = report_dir / AUDIT_BUNDLE_FILENAME
+    assert bundle_path.is_file()
+    assert detail.audit_bundle_path == str(bundle_path.resolve())
+    assert detail.audit_bundle_hash is not None and len(detail.audit_bundle_hash) == 64
+    assert detail.audit_bundle_schema_version == "audit-bundle-v1"
+    bundle = load_audit_bundle(bundle_path)
+    assert bundle.subject.kind == "local_run"
+    assert bundle.subject.id == detail.run_id
+    assert bundle.subject.status == "completed"
+    assert bundle.config.hash_source == "canonical_sanitized_config"
+    assert "upload_dir" not in bundle.config.sanitized_config
+    assert [item.id for item in bundle.inputs.items] == ["1", "2"]
+    assert bundle.evidence.by_kind["hypothesis_evidence"] == 2
+    assert bundle.evidence.by_kind["pattern_evidence"] >= 2
+    assert bundle.inputs.query == "Can coolant flow prevent thermal runaway?"
+    report = verify_local_run_audit(engine, detail.run_id)
+    assert report.verified is True
+    assert "db_consistency" in report.checks
+
+    report_json = Path(detail.report_json_path or "")
+    original_json = report_json.read_bytes()
+    tampered_json = original_json.replace(b"coolant", b"COOLANT", 1)
+    assert len(tampered_json) == len(original_json)
+    report_json.write_bytes(tampered_json)
+    tampered = verify_audit_bundle_file(bundle_path, artifact_root=report_dir, engine=engine)
+    assert tampered.verified is False
+    assert "artifact_hash_mismatch" in tampered.error_codes
+    report_json.write_bytes(original_json)
+    assert verify_local_run_audit(engine, detail.run_id).verified is True
+
+    forged = bundle.model_copy(deep=True)
+    forged.summary.warnings.append("tampered")
+    write_audit_bundle(bundle_path, forged)
+    report = verify_local_run_audit(engine, detail.run_id)
+    assert "bundle_hash_mismatch" in report.error_codes
+
+    rehashed = bundle.model_copy(deep=True)
+    rehashed.summary.warnings.append("tampered")
+    rehashed.bundle_hash = compute_bundle_hash(rehashed)
+    write_audit_bundle(bundle_path, rehashed)
+    report = verify_local_run_audit(engine, detail.run_id)
+    assert "db_bundle_metadata_mismatch" in report.error_codes
+
+    write_audit_bundle(bundle_path, bundle)
+    assert verify_local_run_audit(engine, detail.run_id).verified is True
 
 
 def test_run_discovery_detects_contradictions_gaps_and_transfers(
