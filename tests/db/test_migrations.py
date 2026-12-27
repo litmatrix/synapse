@@ -75,6 +75,17 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
     assert tables >= EXPECTED_TABLES
     assert "manifest" in {column["name"] for column in inspector.get_columns("runs")}
     assert "config_hash" in {column["name"] for column in inspector.get_columns("runs")}
+    run_columns = {entry["name"]: entry for entry in inspector.get_columns("runs")}
+    local_run_columns = {entry["name"]: entry for entry in inspector.get_columns("local_runs")}
+    for column in (
+        "audit_bundle_path",
+        "audit_bundle_hash",
+        "audit_bundle_schema_version",
+    ):
+        assert column in run_columns
+        assert run_columns[column]["nullable"] is True
+        assert column in local_run_columns
+        assert local_run_columns[column]["nullable"] is True
     assert "text" in {column["name"] for column in inspector.get_columns("document_chunks")}
 
     with engine.connect() as conn:
@@ -84,7 +95,7 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
     assert triggers >= EXPECTED_TRIGGERS
-    assert version == "0013"
+    assert version == "0014"
 
 
 def test_downgrade_and_reupgrade(db_url: str) -> None:

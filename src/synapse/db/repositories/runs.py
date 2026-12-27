@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -94,14 +95,21 @@ class RunRepository:
         self.session.flush()
         return run
 
-    def update_status(self, run_id: str, status: RunStatus, *, error: str | None = None) -> Run:
+    def update_status(
+        self,
+        run_id: str,
+        status: RunStatus,
+        *,
+        error: str | None = None,
+        at: datetime | None = None,
+    ) -> Run:
         run = self.get(run_id)
         if run is None:
             raise LookupError(f"run not found: {run_id}")
         if status not in _ALLOWED_TRANSITIONS[run.status]:
             raise ValueError(f"invalid run status transition: {run.status.value} -> {status.value}")
 
-        now = utcnow()
+        now = at or utcnow()
         run.status = status
         if status is RunStatus.RUNNING:
             run.started_at = now
@@ -109,6 +117,23 @@ class RunRepository:
             run.finished_at = now
         if error is not None:
             run.error = error
+        self.session.flush()
+        return run
+
+    def set_audit_bundle(
+        self,
+        run_id: str,
+        *,
+        path: str,
+        bundle_hash: str,
+        schema_version: str,
+    ) -> Run:
+        run = self.get(run_id)
+        if run is None:
+            raise LookupError(f"run not found: {run_id}")
+        run.audit_bundle_path = path
+        run.audit_bundle_hash = bundle_hash
+        run.audit_bundle_schema_version = schema_version
         self.session.flush()
         return run
 
