@@ -26,7 +26,9 @@ cited, testable mechanistic hypothesis.
 > loading and deep overrides, and drive generic structured-plan verification.
 > A local **Library** adds typed collections/projects/reading lists, saved
 > papers, tags, notes, and pipeline/local run links without changing discovery
-> behavior.
+> behavior. Completed pipeline and local discovery runs also persist canonical
+> checksummed **audit bundles** (`audit_bundle.json`) with an offline verifier
+> through `synapse audit`.
 
 ## Architecture
 
@@ -175,6 +177,14 @@ uv run synapse collections link-run <collection-id> <local-run-id> --local
 uv run synapse collections show <collection-id>
 uv run synapse collections archive <collection-id>
 uv run synapse collections delete <collection-id> --hard
+
+# Canonical audit bundle export and offline verification (no LLM/network calls)
+uv run synapse audit export <run-id>
+uv run synapse audit verify <run-id>
+uv run synapse audit export <local-run-id> --local
+uv run synapse audit verify <local-run-id> --local
+uv run synapse audit verify-bundle data/reports/<run-id>/audit_bundle.json \
+  --artifact-root data/reports/<run-id> --expected-bundle-hash <sha256>
 ```
 
 `synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
@@ -183,6 +193,14 @@ same dossier without calling external APIs or the LLM; a failed or interrupted
 run resumes from the first incomplete stage (budget caps can be raised on
 resume without changing the config fingerprint). Use `--verbose` for debug
 Rich logging.
+
+Every completed pipeline run and local discovery run writes
+`audit_bundle.json` beside its JSON/Markdown artifacts and persists the bundle
+path, hash, and schema version on the run row. Completed runs without a bundle
+can be exported later with `synapse audit export`; `synapse audit verify`
+checks the bundle against both artifacts and database metadata and exits `1`
+with specific error codes on tamper or missing files. `verify-bundle` verifies
+a standalone bundle without database access.
 
 ## Dashboard
 
@@ -410,6 +428,44 @@ per-case matched/missing/unexpected patterns, and a reproducibility hash.
 Default `uv run pytest` runs unit/integration tests only. Run the offline
 benchmark suite with `uv run pytest -m "eval and not live"`; optional live
 benchmark tests are marked `eval` and `live`.
+
+## Canonical Audit Bundles & Verification
+
+`core/audit.py` defines the deterministic `audit-bundle-v1` contract shared by
+pipeline runs and local corpus discovery:
+
+- Canonical JSON hashing (`sort_keys`, compact separators, UTF-8, no NaN),
+  SHA-256 artifact hashing, and `bundle_hash = sha256(canonical_json(bundle
+  without bundle_hash))`.
+- Bundle sections: `subject` (kind/id/status/fixed run timestamps),
+  `provenance` (package/pipeline/profile versions, concept/claim schemas,
+  validation template, scoring-profile hash, model/prompt/rubric versions,
+  LLM usage), sanitized `config` (volatile `output_dir`/profile/upload paths
+  dropped and secret-like keys redacted), deterministic `inputs` (source
+  corpus identifiers/content hashes), `summary`, relative-filename `artifacts`
+  with hashes/sizes, and `evidence` (locator/kind/quote-hash refs plus
+  count/by-kind/digest).
+- `artifacts` are pipeline `dossier.json`/`dossier.md` or local
+  `report.json`/`report.md`, stored as stable relative filenames so moving
+  artifacts or re-exporting on another machine does not change the hash.
+  Existing dossier/local report schemas and default config fingerprints are
+  unchanged.
+- Verifiers check schema version, bundle hash, completed subject, required
+  artifacts and hashes/sizes, evidence digest/quote hashes, summary/provenance
+  consistency with the JSON artifact, and optional database consistency
+  (config hash, manifest artifact hashes, persisted audit metadata). Error codes
+  include `unsupported_schema_version`, `bundle_hash_missing`,
+  `bundle_hash_mismatch`, `subject_not_completed`, `artifact_missing`,
+  `artifact_size_mismatch`, `artifact_hash_mismatch`,
+  `artifact_role_mismatch`, `missing_required_artifact`, `unexpected_artifact`,
+  `evidence_digest_mismatch`, `evidence_quote_hash_mismatch`,
+  `summary_mismatch`, `provenance_mismatch`, `config_hash_mismatch`,
+  `db_manifest_hash_mismatch`, `db_bundle_metadata_mismatch`, and
+  `bundle_file_invalid_json`.
+- Migration `0014` adds nullable `audit_bundle_path`, `audit_bundle_hash`, and
+  `audit_bundle_schema_version` columns to `runs` and `local_runs`; legacy rows
+  remain valid and can be exported explicitly. Export, generation, and
+  verification never call an LLM or external API.
 
 ## Development
 
@@ -705,7 +761,9 @@ Key tables:
 - `text_embeddings` (generic content-hash-aware embedding cache keyed by target
   kind/id and model for papers, chunks, queries, and documents)
 - `entity_cooccurrence` (materialized, scope-keyed bridge pair counts)
-- `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs)
+- `runs`, `run_papers`, `run_bridges`, and `hypotheses` (pipeline outputs;
+  `runs`/`local_runs` also carry nullable audit bundle path/hash/schema metadata
+  added by migration `0014`)
 - `http_cache` and `llm_calls` (raw API responses and prompt/model provenance)
 
 SQLite connections enable foreign keys, a busy timeout, and WAL journaling.
@@ -813,6 +871,7 @@ src/synapse/
 │   ├── runner.py      # benchmark evaluation over PipelineRunner
 │   └── report.py      # JSON/Markdown report writer
 ├── core/
+│   ├── audit.py       # canonical audit bundles, hashing, verifier, DB consistency
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── citation_chase.py # bounded recursive references/citations chaser and paths
@@ -851,6 +910,7 @@ src/synapse/
 │   └── registry.py    # domain profile lookup/registration
 ├── services/
 │   ├── __init__.py
+│   ├── audit.py       # audit bundle export/verify service (no LLM/network)
 │   ├── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
 │   ├── library.py     # collections, saved papers, tags, notes, and run links service
 │   └── local_corpus.py # upload queue, extraction, and local discovery service
