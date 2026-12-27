@@ -9,6 +9,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,14 @@ from sqlalchemy.engine import Engine
 
 from synapse.cancellation import CancellationToken, PipelineCancelledError
 from synapse.config import Settings
+from synapse.core.audit import (
+    AUDIT_BUNDLE_FILENAME,
+    build_pipeline_audit_bundle_from_db,
+    persist_pipeline_audit_metadata,
+    verify_audit_bundle_file,
+    verify_pipeline_run_audit,
+    write_audit_bundle,
+)
 from synapse.core.bridges import BridgeScoringStage
 from synapse.core.claims import ClaimExtractionStage
 from synapse.core.dossier import Dossier, DossierStage, render_dossier_markdown
@@ -406,11 +415,14 @@ class PipelineRunner:
 
         self._update_pipeline(run_id, mutate)
 
-    def _mark_pipeline_completed(self, run_id: str) -> None:
+    def _mark_pipeline_completed(self, run_id: str, *, at: datetime | None = None) -> None:
+        timestamp = at or utcnow()
+        finished_at = timestamp.isoformat()
+
         def mutate(pipeline: dict[str, Any]) -> None:
             pipeline["status"] = "completed"
             pipeline["current_stage"] = None
-            pipeline["finished_at"] = utcnow().isoformat()
+            pipeline["finished_at"] = finished_at
             pipeline["error"] = None
 
         self._update_pipeline(run_id, mutate)
@@ -420,10 +432,10 @@ class PipelineRunner:
             if run is None:
                 return
             if run.status is RunStatus.RUNNING:
-                repo.update_status(run_id, RunStatus.COMPLETED)
+                repo.update_status(run_id, RunStatus.COMPLETED, at=timestamp)
             elif run.status is RunStatus.PENDING:
                 repo.update_status(run_id, RunStatus.RUNNING)
-                repo.update_status(run_id, RunStatus.COMPLETED)
+                repo.update_status(run_id, RunStatus.COMPLETED, at=timestamp)
 
     def _mark_pipeline_failed(self, run_id: str, error: str) -> None:
         def mutate(pipeline: dict[str, Any]) -> None:
@@ -493,6 +505,52 @@ class PipelineRunner:
                     manifest["dossier"] = dossier_manifest
                     repo.set_manifest(run_id, manifest)
         return json_path, markdown_path, json_sha256, markdown_sha256
+
+    def _materialize_audit_bundle(
+        self,
+        run_id: str,
+        output_dir: Path,
+        *,
+        finished_at: str | None = None,
+        subject_status: str | None = None,
+        require_completed: bool = True,
+        verify_db: bool = False,
+    ) -> Path:
+        try:
+            bundle = build_pipeline_audit_bundle_from_db(
+                self._engine,
+                run_id,
+                default_output_dir=output_dir,
+                finished_at=finished_at,
+                subject_status=subject_status,
+                require_completed=require_completed,
+            )
+            bundle_path = output_dir / run_id / AUDIT_BUNDLE_FILENAME
+            write_audit_bundle(bundle_path, bundle)
+            report = verify_audit_bundle_file(
+                bundle_path,
+                artifact_root=bundle_path.parent,
+            )
+            if not report.verified:
+                codes = ", ".join(report.error_codes)
+                raise RuntimeError(f"audit bundle failed verification: {codes}")
+            persist_pipeline_audit_metadata(
+                self._engine,
+                run_id,
+                bundle_path=bundle_path,
+                bundle=bundle,
+            )
+            if verify_db:
+                db_report = verify_pipeline_run_audit(self._engine, run_id)
+                if not db_report.verified:
+                    codes = ", ".join(db_report.error_codes)
+                    raise RuntimeError(f"audit bundle failed database verification: {codes}")
+            return bundle_path
+        except Exception as exc:
+            message = str(exc)
+            if not message.startswith("audit bundle failed"):
+                message = f"audit bundle failed: {message}"
+            raise RuntimeError(message) from exc
 
     def _build_result(
         self,
@@ -849,6 +907,15 @@ class PipelineRunner:
 
         if cached:
             self._materialize_dossier(run_id, output_dir)
+            try:
+                self._materialize_audit_bundle(
+                    run_id,
+                    output_dir,
+                    require_completed=True,
+                    verify_db=True,
+                )
+            except RuntimeError as exc:
+                raise PipelineError(str(exc), run_id=run_id, stage="audit") from exc
             result = self._build_result(
                 run_id=run_id,
                 config_hash=config_hash,
@@ -886,7 +953,15 @@ class PipelineRunner:
                 status="running",
             )
             self._materialize_dossier(run_id, output_dir)
-            self._mark_pipeline_completed(run_id)
+            finished_at = utcnow()
+            self._materialize_audit_bundle(
+                run_id,
+                output_dir,
+                finished_at=finished_at.isoformat(),
+                subject_status="completed",
+                require_completed=False,
+            )
+            self._mark_pipeline_completed(run_id, at=finished_at)
             self._emit_progress(
                 progress_callback,
                 "run_completed",
