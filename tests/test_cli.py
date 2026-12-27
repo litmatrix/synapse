@@ -21,6 +21,8 @@ from synapse.core.local_corpus import (
     LocalEvidenceReference,
     LocalHypothesis,
 )
+from synapse.db.engine import create_db_engine, session_scope
+from synapse.db.repositories import LocalRunRepository
 from synapse.domains.base import DocumentKnowledge, ExtractedClaim, ExtractedConcept
 from synapse.services import LocalCorpusService
 
@@ -251,3 +253,148 @@ def test_corpus_help_lists_commands() -> None:
     assert result.exit_code == 0
     for command in ("add", "process", "list", "run"):
         assert command in result.stdout
+
+
+def test_audit_cli_export_verify_and_tamper_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _local_settings_env(monkeypatch, tmp_path)
+    source = tmp_path / "cooling.md"
+    source.write_text(
+        "# Cooling\n\nPump forces coolant flow. Coolant flow prevents thermal runaway.\n",
+        encoding="utf-8",
+    )
+    assert runner.invoke(app, ["corpus", "add", str(source)]).exit_code == 0
+
+    completion = _CliLocalCompletion()
+    original_factory = cli_module.create_local_corpus_service
+
+    def fake_factory(settings: Any = None, **kwargs: Any) -> LocalCorpusService:
+        resolved = settings or get_settings()
+        engine = cli_module.create_db_engine(resolved.db.url)
+        llm = LLMClient(
+            settings=resolved.llm,
+            engine=engine,
+            completion_fn=completion,
+            cost_fn=lambda **_: 0.001,
+            supports_schema_fn=lambda _model: True,
+            sleep=lambda _: None,
+            rng=lambda: 0.0,
+        )
+        return LocalCorpusService(engine=engine, settings=resolved, llm=llm)
+
+    assert original_factory is not None
+    monkeypatch.setattr(cli_module, "create_local_corpus_service", fake_factory)
+    ran = runner.invoke(app, ["corpus", "run", "Can coolant flow prevent thermal runaway?"])
+    assert ran.exit_code == 0, ran.stdout
+
+    settings = get_settings()
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            runs = LocalRunRepository(session).list_runs()
+            assert len(runs) == 1
+            run_id = runs[0].id
+            report_json_path = Path(runs[0].report_json_path or "")
+    finally:
+        engine.dispose()
+    report_dir = report_json_path.parent
+    bundle_path = report_dir / "audit_bundle.json"
+    assert bundle_path.is_file()
+
+    # Simulate a legacy completed local run without audit metadata or bundle.
+    bundle_path.unlink()
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            legacy_run = LocalRunRepository(session).get(run_id)
+            assert legacy_run is not None
+            legacy_run.audit_bundle_path = None
+            legacy_run.audit_bundle_hash = None
+            legacy_run.audit_bundle_schema_version = None
+    finally:
+        engine.dispose()
+    missing_bundle = runner.invoke(app, ["audit", "verify", run_id, "--local"])
+    assert missing_bundle.exit_code == 1
+    assert "db_bundle_metadata_mismatch" in missing_bundle.stdout
+
+    exported = runner.invoke(app, ["audit", "export", run_id, "--local"])
+    assert exported.exit_code == 0, exported.stdout
+    assert "Exported local_run audit bundle:" in exported.stdout
+    assert "Bundle hash:" in exported.stdout
+    assert bundle_path.is_file()
+    bundle_payload = json.loads(bundle_path.read_text(encoding="utf-8"))
+    bundle_hash = bundle_payload["bundle_hash"]
+
+    verified = runner.invoke(app, ["audit", "verify", run_id, "--local"])
+    assert verified.exit_code == 0, verified.stdout
+    assert "Audit bundle verified" in verified.stdout
+    assert (
+        "Checks: bundle_hash, subject_completed, artifacts, evidence_and_content, config_hash"
+        in verified.stdout
+    )
+
+    standalone = runner.invoke(
+        app,
+        [
+            "audit",
+            "verify-bundle",
+            str(bundle_path),
+            "--expected-bundle-hash",
+            bundle_hash,
+        ],
+    )
+    assert standalone.exit_code == 0, standalone.stdout
+    assert "Audit bundle verified" in standalone.stdout
+
+    wrong_hash = runner.invoke(
+        app,
+        [
+            "audit",
+            "verify-bundle",
+            str(bundle_path),
+            "--expected-bundle-hash",
+            "0" * 64,
+        ],
+    )
+    assert wrong_hash.exit_code == 1
+    assert "bundle_hash_mismatch" in wrong_hash.stdout
+
+    copy_path = tmp_path / "copies" / "bundle.json"
+    copied = runner.invoke(
+        app,
+        ["audit", "export", run_id, "--local", "--output", str(copy_path)],
+    )
+    assert copied.exit_code == 0, copied.stdout
+    assert copy_path.is_file()
+    copy_verified = runner.invoke(
+        app,
+        [
+            "audit",
+            "verify-bundle",
+            str(copy_path),
+            "--artifact-root",
+            str(report_dir),
+        ],
+    )
+    assert copy_verified.exit_code == 0, copy_verified.stdout
+
+    original = report_json_path.read_bytes()
+    report_json_path.write_bytes(original.replace(b"coolant", b"COOLANT", 1))
+    tampered = runner.invoke(
+        app, ["audit", "verify-bundle", str(copy_path), "--artifact-root", str(report_dir)]
+    )
+    assert tampered.exit_code == 1
+    assert "artifact_hash_mismatch" in tampered.stdout
+    report_json_path.write_bytes(original)
+    assert (
+        runner.invoke(
+            app, ["audit", "verify-bundle", str(copy_path), "--artifact-root", str(report_dir)]
+        ).exit_code
+        == 0
+    )
+
+    help_result = runner.invoke(app, ["audit", "--help"])
+    assert help_result.exit_code == 0
+    for command in ("export", "verify", "verify-bundle"):
+        assert command in help_result.stdout

@@ -59,6 +59,67 @@ def _run_args(tmp_path: Path, *extra: str) -> list[str]:
     ]
 
 
+def test_audit_cli_exports_and_verifies_pipeline_run(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    result = cli_runner.invoke(app, _run_args(cli_env))
+    assert result.exit_code == 0, result.output
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            run = RunRepository(session).list_runs()[0]
+            run_id = run.id
+            run_audit_path = Path(run.audit_bundle_path or "")
+    finally:
+        engine.dispose()
+    assert run_audit_path.is_file()
+
+    # Simulate a legacy completed run created before audit bundles existed.
+    run_audit_path.unlink()
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            legacy_run = RunRepository(session).get(run_id)
+            assert legacy_run is not None
+            legacy_run.audit_bundle_path = None
+            legacy_run.audit_bundle_hash = None
+            legacy_run.audit_bundle_schema_version = None
+    finally:
+        engine.dispose()
+    missing_bundle = cli_runner.invoke(app, ["audit", "verify", run_id])
+    assert missing_bundle.exit_code == 1
+    assert "db_bundle_metadata_mismatch" in missing_bundle.output
+
+    exported = cli_runner.invoke(app, ["audit", "export", run_id])
+    assert exported.exit_code == 0, exported.output
+    assert "Exported pipeline_run audit bundle:" in exported.output
+    assert run_audit_path.is_file()
+
+    verified = cli_runner.invoke(app, ["audit", "verify", run_id])
+    assert verified.exit_code == 0, verified.output
+    assert "Audit bundle verified" in verified.output
+    assert "db_consistency" in verified.output
+
+    standalone = cli_runner.invoke(app, ["audit", "verify-bundle", str(run_audit_path)])
+    assert standalone.exit_code == 0, standalone.output
+
+    dossier_md = cli_env / "reports" / run_id / "dossier.md"
+    original = dossier_md.read_bytes()
+    dossier_md.write_bytes(original.replace(b"Fish oil", b"Tamper!"))
+    tampered = cli_runner.invoke(app, ["audit", "verify", run_id])
+    assert tampered.exit_code == 1
+    assert "artifact_hash_mismatch" in tampered.output
+    dossier_md.write_bytes(original)
+
+    missing = cli_runner.invoke(app, ["audit", "verify", "missing-run"])
+    assert missing.exit_code == 1
+    assert "run_not_found" in missing.output
+
+
 def test_run_cli_full_and_cached_rerun(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     completion = _FakeCompletion()
     tracker = _Tracker()
