@@ -1,0 +1,145 @@
+{
+  "artifact_changes": [
+    {
+      "change": "changed",
+      "left_bytes": 100,
+      "left_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "right_bytes": 100,
+      "right_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "role": "dossier_json"
+    }
+  ],
+  "config_changes": [
+    {
+      "after": {
+        "thresholds": {
+          "novel_threshold": 85.0
+        }
+      },
+      "after_sha256": "87aa03013bb07783a121a6c8b011d926a1e2910e396b8f6987e5042373c813d2",
+      "after_truncated": false,
+      "before": null,
+      "before_sha256": null,
+      "before_truncated": false,
+      "category": "config",
+      "change": "added",
+      "deterministic": false,
+      "path": "config.domain_profile_overrides.scoring",
+      "section": "config"
+    },
+    {
+      "after": 85.0,
+      "after_sha256": "cce84368b6d089e0bd359d3167cd71d8d2f4fb7eb55018d07b2b8015f5651597",
+      "after_truncated": false,
+      "before": 70.0,
+      "before_sha256": "2e12c864ec5ae8d3f0e2921625d48a7ef0adf5b5ba4eeb561cf409fc11c888f6",
+      "before_truncated": false,
+      "category": "config",
+      "change": "changed",
+      "deterministic": false,
+      "path": "profile.scoring_thresholds.novel",
+      "section": "profile"
+    }
+  ],
+  "counts": {
+    "added": 1,
+    "artifacts": 1,
+    "available": 2,
+    "changed": 1,
+    "config": 2,
+    "evidence": 0,
+    "model_output": 0,
+    "removed": 0,
+    "sections": {
+      "config": 1,
+      "profile": 1
+    },
+    "total": 2
+  },
+  "evidence_changes": [],
+  "hashes": {
+    "left": {
+      "config_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "corpus_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "deterministic_output_digest": "b363119fbf63786d9702027b8540765bf671b712e4a560ae8cf9887b28914680",
+      "evidence_digest": "7ff0b9944b4d9a55d9b44aaabbde5ca27bf54ed29c6c180a32e4a63305752e15",
+      "model_output_digest": "0fd5fbd10655dbfce4345cdb8028f07e7bcaee8519bc455210c9e6fd268ffece",
+      "section_hashes": {
+        "bridge_paths": "77721526f5ee2cf23a4cd045ee25202d0884925a80d30a33215c9219bb71375b",
+        "bridges": "e463dafe5ce61015caf93ba28df5e0c610a129c16396ac5ac44f6e679d32e120",
+        "citations": "f7a642f0654197953983a2784503bdace8f44c98362509132f9dfb5e902d7699",
+        "claims": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "communities": "1425d3a5ac067755517aa58b42fdc4ace90417c66b6835bd9d529bc8ba9b783a",
+        "config": "866e5cb1fce4a8467a197e39738dc0fb634a94c761326091f06e6925228f276e",
+        "corpus": "e9d51d56da46d072fab5413fba0bb70159db27ae1060650410782097ccf1087f",
+        "evidence": "e226e9b734a0748dea3c0139dd36453392610411c78d83793620ecb8c2a57453",
+        "hypotheses": "9028f6561a28a9f131eea56dc63938661bc89f8f384d7623d1dbe37b1641520e",
+        "papers": "ab26b34695d9dd737dbf1a9b617a811b116919989d778338b473a2a82ba7ae2f",
+        "profile": "a450476a48b209121df8a5bee35cc1cb059960ae085240d7cba469483c326d26",
+        "protocol": "1b516232399422da7b4f0b83389b948da3237e7971365bcd91253b6366e0ec54",
+        "scores": "d781fc75389ce82b0af47e94d4e8a9bfdd150679de56cc230e76d437b20f88e9",
+        "verification": "5649675852a0df1be9a67a961a03f5f9bd6834ce286cfa8df8de9557ddaab912",
+        "warnings": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1"
+      },
+      "snapshot_hash": "bbc3bf67f8810d9895b29ed5e59e6b595be1105e5f1355f33f0cfdc50cbc8166"
+    },
+    "right": {
+      "config_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "corpus_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "deterministic_output_digest": "b363119fbf63786d9702027b8540765bf671b712e4a560ae8cf9887b28914680",
+      "evidence_digest": "7ff0b9944b4d9a55d9b44aaabbde5ca27bf54ed29c6c180a32e4a63305752e15",
+      "model_output_digest": "0fd5fbd10655dbfce4345cdb8028f07e7bcaee8519bc455210c9e6fd268ffece",
+      "section_hashes": {
+        "bridge_paths": "77721526f5ee2cf23a4cd045ee25202d0884925a80d30a33215c9219bb71375b",
+        "bridges": "e463dafe5ce61015caf93ba28df5e0c610a129c16396ac5ac44f6e679d32e120",
+        "citations": "f7a642f0654197953983a2784503bdace8f44c98362509132f9dfb5e902d7699",
+        "claims": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "communities": "1425d3a5ac067755517aa58b42fdc4ace90417c66b6835bd9d529bc8ba9b783a",
+        "config": "0e36986e6aa9a9618a988a3e047da4bcccbe27db31ced5f58c13c71e12a8065e",
+        "corpus": "e9d51d56da46d072fab5413fba0bb70159db27ae1060650410782097ccf1087f",
+        "evidence": "e226e9b734a0748dea3c0139dd36453392610411c78d83793620ecb8c2a57453",
+        "hypotheses": "9028f6561a28a9f131eea56dc63938661bc89f8f384d7623d1dbe37b1641520e",
+        "papers": "ab26b34695d9dd737dbf1a9b617a811b116919989d778338b473a2a82ba7ae2f",
+        "profile": "c6e25a92ed9bf07c4842924c990cc20946ec92e8a72d822cf735db2207c80533",
+        "protocol": "1b516232399422da7b4f0b83389b948da3237e7971365bcd91253b6366e0ec54",
+        "scores": "d781fc75389ce82b0af47e94d4e8a9bfdd150679de56cc230e76d437b20f88e9",
+        "verification": "5649675852a0df1be9a67a961a03f5f9bd6834ce286cfa8df8de9557ddaab912",
+        "warnings": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1"
+      },
+      "snapshot_hash": "f8a69bebc298a05c3b78c8a94611dc430ab99c2558d5ec6e10e3cf37c5d5cf79"
+    }
+  },
+  "issues": [],
+  "left": {
+    "id": "run-left",
+    "kind": "pipeline_run",
+    "label": "fish oil -> raynaud",
+    "status": "completed"
+  },
+  "model_output_changes": [],
+  "reproducibility": {
+    "config_changed": true,
+    "corpus_changed": false,
+    "deterministic_output_changed": false,
+    "deterministically_reproducible": null,
+    "evidence_changed": false,
+    "expected_differences": true,
+    "model_output_changed": false,
+    "notes": [
+      "scientific config fingerprint changed; output differences are expected"
+    ],
+    "status": "expected_config_change",
+    "unexpected_differences": []
+  },
+  "right": {
+    "id": "run-right",
+    "kind": "pipeline_run",
+    "label": "fish oil -> raynaud",
+    "status": "completed"
+  },
+  "schema_version": "diff-v1",
+  "subject_kind": "pipeline_run",
+  "truncated": false,
+  "truncation_reasons": [],
+  "warnings": []
+}

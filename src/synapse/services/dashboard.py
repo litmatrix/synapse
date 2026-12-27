@@ -31,6 +31,7 @@ from synapse.core.citation_map import (
     build_citation_map,
 )
 from synapse.core.claims import ClaimExtractionConstraints
+from synapse.core.diff import DiffQuery, DiffReport
 from synapse.core.dossier import Dossier, render_dossier_markdown
 from synapse.core.queries import RetrievalConstraints
 from synapse.core.seeds import (
@@ -63,6 +64,7 @@ from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.progress import STAGE_LABELS, PipelineProgressEvent
 from synapse.pipeline.runner import PIPELINE_STAGES, PipelineError, PipelineRunner
+from synapse.services.diff import build_pipeline_run_diff
 from synapse.services.evidence_trail import (
     EvidenceTrailQuery,
     EvidenceTrailView,
@@ -803,6 +805,16 @@ class DashboardService:
     ) -> EvidenceTrailView:
         """Return bounded claim→quote→document→graph evidence for a pipeline run."""
         return build_pipeline_evidence_trail(self._engine, run_id, query)
+
+    def diff_runs(
+        self,
+        left_run_id: str,
+        right_run_id: str,
+        *,
+        query: DiffQuery | None = None,
+    ) -> DiffReport:
+        """Return a deterministic diff and reproducibility assessment for two runs."""
+        return build_pipeline_run_diff(self._engine, left_run_id, right_run_id, query)
 
     def get_citation_map(
         self,

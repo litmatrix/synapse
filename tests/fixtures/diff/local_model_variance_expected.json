@@ -1,0 +1,146 @@
+{
+  "artifact_changes": [],
+  "config_changes": [],
+  "counts": {
+    "added": 0,
+    "artifacts": 0,
+    "available": 3,
+    "changed": 3,
+    "config": 0,
+    "evidence": 0,
+    "model_output": 3,
+    "removed": 0,
+    "sections": {
+      "hypotheses": 1,
+      "plans": 1,
+      "summary": 1
+    },
+    "total": 3
+  },
+  "evidence_changes": [],
+  "hashes": {
+    "left": {
+      "config_fingerprint": "6666666666666666666666666666666666666666666666666666666666666666",
+      "corpus_hash": "7777777777777777777777777777777777777777777777777777777777777777",
+      "deterministic_output_digest": "da01750aa793558330b6f39ec57d6a10304f18d8c06642b0af4853ba3bf7b759",
+      "evidence_digest": "580eb96c2a8f468e021c7e7f64502b9163ac7709a1f2a3e5d002ebb27eb07ad0",
+      "model_output_digest": "79d30e7f3e7a11db408c751e5fb93d4e738d21188761b7a9fc64c802956058ab",
+      "section_hashes": {
+        "bridge_paths": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bridges": "5fe436affb9e92dfb87f302a82267fd19e488f7961b1407b1f31bad5b461ea47",
+        "claims": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "communities": "ac6751b258db941e3f0fcff661cbf7af2df65b0cc16c0b558d37861a6f25bcfb",
+        "config": "b12185b054c4e4732ddc9fbfa82de5ca81678b856d9acdf90fc5e06967c87c3e",
+        "corpus": "a8cf24567ccc5f0b9141e07494f4aea5e2fc89c004ed114b99e21b2caa721e06",
+        "documents": "f90dddcf246d2b55731552cd44e86476ba5bf85fb7e58b407e5da3352e526517",
+        "evidence": "ada6b4264b73e12c21db70bde78df116acba2b3e902fdd826301dec7e3b76e68",
+        "graph": "c08becc93be5870ff97f1dfef557642f03886a7e41004c3d0699aa92ca76cd5e",
+        "hypotheses": "ced9c596106fd618d2384686418e4919214c37e84e951116d84c3a843a1c3ee9",
+        "patterns": "699156f1d37cd91dc82c6ae8e1d5222c19d53a0cd7f26ee69e9cecedd2473241",
+        "plans": "2bd2ee0e5c03dd30bd3e9a4ce944d477f38090ed77d3b9eb71121d448fa30e4f",
+        "profile": "23d8d78b69ad0fbd3bdb52c868d0e8b8f2f3a0359964516c852b2bb11017d756",
+        "summary": "91c83e0bea4a97802280da85b2e910e462715876841a736a5f935514888327c7",
+        "warnings": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1"
+      },
+      "snapshot_hash": "af6aac8c1714a71b36555ec129b02096164181fe36d89840da8ce2e93c0579b2"
+    },
+    "right": {
+      "config_fingerprint": "6666666666666666666666666666666666666666666666666666666666666666",
+      "corpus_hash": "7777777777777777777777777777777777777777777777777777777777777777",
+      "deterministic_output_digest": "da01750aa793558330b6f39ec57d6a10304f18d8c06642b0af4853ba3bf7b759",
+      "evidence_digest": "580eb96c2a8f468e021c7e7f64502b9163ac7709a1f2a3e5d002ebb27eb07ad0",
+      "model_output_digest": "62e71df091a09268448fee5f797b4f9495bd4f5ee00f2d06fdaad95787f43c81",
+      "section_hashes": {
+        "bridge_paths": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bridges": "5fe436affb9e92dfb87f302a82267fd19e488f7961b1407b1f31bad5b461ea47",
+        "claims": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "communities": "ac6751b258db941e3f0fcff661cbf7af2df65b0cc16c0b558d37861a6f25bcfb",
+        "config": "b12185b054c4e4732ddc9fbfa82de5ca81678b856d9acdf90fc5e06967c87c3e",
+        "corpus": "a8cf24567ccc5f0b9141e07494f4aea5e2fc89c004ed114b99e21b2caa721e06",
+        "documents": "f90dddcf246d2b55731552cd44e86476ba5bf85fb7e58b407e5da3352e526517",
+        "evidence": "ada6b4264b73e12c21db70bde78df116acba2b3e902fdd826301dec7e3b76e68",
+        "graph": "c08becc93be5870ff97f1dfef557642f03886a7e41004c3d0699aa92ca76cd5e",
+        "hypotheses": "bee59bf37b91fa856b2bc8cd50344a93c1430171bc9b208f17d2b0025f2309dc",
+        "patterns": "699156f1d37cd91dc82c6ae8e1d5222c19d53a0cd7f26ee69e9cecedd2473241",
+        "plans": "40001334778f35474225e731fe4424da06af0ea3e46450c8115d9e8e89961f32",
+        "profile": "23d8d78b69ad0fbd3bdb52c868d0e8b8f2f3a0359964516c852b2bb11017d756",
+        "summary": "baacb2a2d063f036a19b65bba74f9055ebb75cd4509ad71dc50feb894dac9fed",
+        "warnings": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1"
+      },
+      "snapshot_hash": "23278acb768e6cc64f10a321eabb0133b4c8c17b0679a7036392643b034777a7"
+    }
+  },
+  "issues": [],
+  "left": {
+    "id": "local-left",
+    "kind": "local_run",
+    "label": "How does coolant flow affect thermal stability?",
+    "status": "completed"
+  },
+  "model_output_changes": [
+    {
+      "after": "Coolant flow may reduce thermal runaway risk.",
+      "after_sha256": "4869a1118091047e93bad0d96d0f81b83520357db3aca07d8e18c6b102afe142",
+      "after_truncated": false,
+      "before": "Coolant flow may prevent thermal runaway.",
+      "before_sha256": "4cd8b0b1fce34d2631b2b176b39839279ab69ce62b36179137ac1475bb8a150d",
+      "before_truncated": false,
+      "category": "model_output",
+      "change": "changed",
+      "deterministic": false,
+      "path": "hypotheses.1.statement",
+      "section": "hypotheses"
+    },
+    {
+      "after": "Run longer pack test.",
+      "after_sha256": "4ae7b5978c4b2479da7e8c54a79ff563292dc8225200a6a2b38aaa40a6a25af1",
+      "after_truncated": false,
+      "before": "Run pack test.",
+      "before_sha256": "b23484711c5e3cbb745772fbf4a27530ab40f737683dd9e06bd5d4ee0266da6e",
+      "before_truncated": false,
+      "category": "model_output",
+      "change": "changed",
+      "deterministic": false,
+      "path": "plans[hypothesis:1].sections.experiment.items[Thermal test].description",
+      "section": "plans"
+    },
+    {
+      "after": "Updated summary text.",
+      "after_sha256": "104c7ac82522050a9469e4d1ea2afe865d66f99d23cb69b63cfd22c2bd5b9dea",
+      "after_truncated": false,
+      "before": "Summary text.",
+      "before_sha256": "d5c037c3ff1cf1ea176ba50b2163fd96de9ca105ddaf2a4af128cad3c5e76479",
+      "before_truncated": false,
+      "category": "model_output",
+      "change": "changed",
+      "deterministic": false,
+      "path": "summary.text",
+      "section": "summary"
+    }
+  ],
+  "reproducibility": {
+    "config_changed": false,
+    "corpus_changed": false,
+    "deterministic_output_changed": false,
+    "deterministically_reproducible": true,
+    "evidence_changed": false,
+    "expected_differences": false,
+    "model_output_changed": true,
+    "notes": [
+      "LLM-generated output changed while deterministic outputs match"
+    ],
+    "status": "model_output_variance",
+    "unexpected_differences": []
+  },
+  "right": {
+    "id": "local-right",
+    "kind": "local_run",
+    "label": "How does coolant flow affect thermal stability?",
+    "status": "completed"
+  },
+  "schema_version": "diff-v1",
+  "subject_kind": "local_run",
+  "truncated": false,
+  "truncation_reasons": [],
+  "warnings": []
+}

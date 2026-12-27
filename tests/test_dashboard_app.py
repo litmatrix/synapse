@@ -1193,6 +1193,114 @@ def test_dashboard_corpus_evidence_trail_drills_down_structured_plan_and_pattern
     assert "effective_polarity=negative" in pattern_marks
 
 
+def test_dashboard_compare_tab_pipeline_runs_and_reproducibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    run_left, _ = _seed_completed(tmp_path, monkeypatch, pipeline_fakes, before_year=1986)
+    run_right, _ = _seed_completed(tmp_path, monkeypatch, pipeline_fakes)
+    assert run_left != run_right
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+
+    assert not at.exception
+    assert "Compare" in [getattr(tab, "label", str(tab)) for tab in at.tabs]
+    assert at.radio(key="diff_run_kind").value == "Pipeline runs"
+    assert at.selectbox(key="diff_left_pipeline_run").value in {run_left, run_right}
+    assert at.selectbox(key="diff_right_pipeline_run").value in {run_left, run_right}
+    captions = "\n".join(caption.value for caption in at.caption)
+    assert "expected_config_change" in captions
+    assert "config_changed=True" in captions
+    labels = [expander.label for expander in at.expander]
+    assert any("Config changes" in label for label in labels)
+    assert any("Evidence changes" in label for label in labels)
+    assert any("Model output changes" in label for label in labels)
+    frames = _dataframe_text(at)
+    assert "config.retrieval.before_year" in frames
+    assert "Informational artifact changes" in frames or any(
+        "Informational artifact changes" in label for label in labels
+    )
+    metrics = {(metric.label, metric.value) for metric in at.metric}
+    assert ("Config", "1") in metrics or ("Changes", "1") in metrics
+
+
+def test_dashboard_compare_tab_local_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYNAPSE_INGESTION__UPLOAD_DIR", str(tmp_path / "uploads"))
+    settings = _configure_env(tmp_path, monkeypatch)
+    run_migrations(settings.db.url)
+    completion = _LocalEvidenceTrailCompletion()
+
+    def fake_local_service_factory(*args: Any, **kwargs: Any) -> LocalCorpusService:
+        engine = create_db_engine(settings.db.url)
+        llm = LLMClient(
+            settings=settings.llm,
+            engine=engine,
+            completion_fn=completion,
+            cost_fn=lambda **_: 0.001,
+            supports_schema_fn=lambda _model: True,
+            sleep=lambda _: None,
+            rng=lambda: 0.0,
+        )
+        return LocalCorpusService(engine=engine, settings=settings, llm=llm)
+
+    monkeypatch.setattr(
+        services_module,
+        "create_local_corpus_service",
+        fake_local_service_factory,
+    )
+    engine = create_db_engine(settings.db.url)
+    try:
+        llm = LLMClient(
+            settings=settings.llm,
+            engine=engine,
+            completion_fn=completion,
+            cost_fn=lambda **_: 0.001,
+            supports_schema_fn=lambda _model: True,
+            sleep=lambda _: None,
+            rng=lambda _: 0.0,
+        )
+        local_service = LocalCorpusService(engine=engine, settings=settings, llm=llm)
+        for filename, content in (
+            (
+                "battery_cooling.md",
+                b"# Battery Cooling\n\nPump forces coolant flow. "
+                b"Coolant flow improves thermal stability.\n",
+            ),
+            (
+                "pack_safety.md",
+                b"# Pack Safety\n\nCoolant flow degrades thermal stability. "
+                b"Coolant flow prevents thermal runaway.\n",
+            ),
+        ):
+            job = local_service.enqueue_upload(filename, content)
+            local_service.process_job(job.job_id)
+        first = local_service.run_discovery(
+            "How does coolant flow affect thermal stability and thermal runaway?"
+        )
+        second = local_service.run_discovery(
+            "How does coolant flow affect thermal stability and thermal runaway?"
+        )
+        assert first.status == "completed"
+        assert second.status == "completed"
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    at.radio(key="diff_run_kind").set_value("Local runs").run()
+    assert not at.exception
+    assert at.radio(key="diff_run_kind").value == "Local runs"
+    assert at.selectbox(key="diff_left_local_run").value
+    assert at.selectbox(key="diff_right_local_run").value
+    captions = "\n".join(caption.value for caption in at.caption)
+    assert "identical" in captions
+    assert "deterministically_reproducible=True" in captions
+    labels = [expander.label for expander in at.expander]
+    assert any("Config changes" in label for label in labels)
+    assert any("Informational artifact changes" in label for label in labels)
+
+
 def test_dashboard_app_imports_only_service_layer() -> None:
     tree = ast.parse(APP_PATH.read_text(encoding="utf-8"))
     allowed_roots = {"streamlit", "synapse.services"}

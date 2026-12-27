@@ -59,6 +59,65 @@ def _run_args(tmp_path: Path, *extra: str) -> list[str]:
     ]
 
 
+def test_diff_cli_compares_pipeline_runs_and_reports_reproducibility(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completion = _FakeCompletion()
+    tracker = _Tracker()
+    _patch_clients(monkeypatch, cli_env, completion, tracker)
+
+    first = cli_runner.invoke(app, _run_args(cli_env))
+    assert first.exit_code == 0, first.output
+    second = cli_runner.invoke(app, _run_args(cli_env, "--force"))
+    assert second.exit_code == 0, second.output
+    override = cli_runner.invoke(
+        app,
+        _run_args(
+            cli_env,
+            "--force",
+            "--domain-profile-override",
+            '{"scoring":{"thresholds":{"novel_threshold":85}}}',
+        ),
+    )
+    assert override.exit_code == 0, override.output
+
+    engine = create_db_engine(f"sqlite:///{cli_env / 'cli.db'}")
+    try:
+        with session_scope(engine) as session:
+            runs = sorted(RunRepository(session).list_runs(), key=lambda item: item.created_at)
+            assert len(runs) == 3
+            first_id = runs[0].id
+            second_id = runs[1].id
+            override_id = runs[2].id
+    finally:
+        engine.dispose()
+
+    identical = cli_runner.invoke(app, ["diff", first_id, second_id])
+    assert identical.exit_code == 0, identical.output
+    assert f"Diff pipeline_run: {first_id} -> {second_id}" in identical.output
+    assert "Reproducibility: identical" in identical.output
+    assert "deterministic_reproducible=True" in identical.output
+    assert "Config changes" in identical.output
+    assert "Evidence changes" in identical.output
+    assert "Model output changes" in identical.output
+    assert identical.output.count("- (none)") == 3
+    assert "Informational artifact changes" in identical.output
+
+    config_diff = cli_runner.invoke(
+        app,
+        ["diff", first_id, override_id, "--max-entries", "10", "--max-value-chars", "80"],
+    )
+    assert config_diff.exit_code == 0, config_diff.output
+    assert "Reproducibility: expected_config_change" in config_diff.output
+    assert "config.domain_profile_overrides.scoring" in config_diff.output
+    assert "Config changes" in config_diff.output
+    assert "Warning: diff truncated" not in config_diff.output
+
+    missing = cli_runner.invoke(app, ["diff", "missing-left", "missing-right"])
+    assert missing.exit_code == 1
+    assert "Error (run_not_found)" in missing.output
+
+
 def test_audit_cli_exports_and_verifies_pipeline_run(
     cli_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

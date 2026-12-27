@@ -248,6 +248,62 @@ def test_corpus_cli_add_list_process_and_run(
     assert "unsupported" in unsupported.stdout.lower()
 
 
+def test_diff_cli_compares_local_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _local_settings_env(monkeypatch, tmp_path)
+    source = tmp_path / "cooling.md"
+    source.write_text(
+        "# Cooling\n\nPump forces coolant flow. Coolant flow prevents thermal runaway.\n",
+        encoding="utf-8",
+    )
+    assert runner.invoke(app, ["corpus", "add", str(source)]).exit_code == 0
+
+    completion = _CliLocalCompletion()
+    original_factory = cli_module.create_local_corpus_service
+
+    def fake_factory(settings: Any = None, **kwargs: Any) -> LocalCorpusService:
+        resolved = settings or get_settings()
+        engine = cli_module.create_db_engine(resolved.db.url)
+        llm = LLMClient(
+            settings=resolved.llm,
+            engine=engine,
+            completion_fn=completion,
+            cost_fn=lambda **_: 0.001,
+            supports_schema_fn=lambda _model: True,
+            sleep=lambda _: None,
+            rng=lambda: 0.0,
+        )
+        return LocalCorpusService(engine=engine, settings=resolved, llm=llm)
+
+    assert original_factory is not None
+    monkeypatch.setattr(cli_module, "create_local_corpus_service", fake_factory)
+    first = runner.invoke(app, ["corpus", "run", "Can coolant flow prevent thermal runaway?"])
+    second = runner.invoke(app, ["corpus", "run", "Can coolant flow prevent thermal runaway?"])
+    assert first.exit_code == 0, first.stdout
+    assert second.exit_code == 0, second.stdout
+
+    settings = get_settings()
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            runs = LocalRunRepository(session).list_runs()
+            assert len(runs) == 2
+            run_ids = [run.id for run in runs]
+    finally:
+        engine.dispose()
+
+    diff = runner.invoke(app, ["diff", run_ids[1], run_ids[0], "--local"])
+    assert diff.exit_code == 0, diff.stdout
+    assert "Diff local_run:" in diff.stdout
+    assert "Reproducibility: identical" in diff.stdout
+    assert "Config changes" in diff.stdout
+    assert "Model output changes" in diff.stdout
+    assert "Informational artifact changes" in diff.stdout
+
+    missing = runner.invoke(app, ["diff", "missing-a", "missing-b", "--local"])
+    assert missing.exit_code == 1
+    assert "Error (run_not_found)" in missing.stdout
+
+
 def test_corpus_help_lists_commands() -> None:
     result = runner.invoke(app, ["corpus", "--help"])
     assert result.exit_code == 0

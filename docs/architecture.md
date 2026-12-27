@@ -185,6 +185,29 @@ The dashboard **Evidence Trail** tab and local **Corpus** evidence section
 render these models through `synapse.services` only, with no LLM/network calls
 and no changes to dossier/local report schemas or database migrations.
 
+## Run diff and reproducibility checks
+
+`core/diff.py` defines canonical `diff-v1` snapshots, keyed recursive diff
+models, and reproducibility assessment; `services/diff.py` loads volatile-free
+snapshots from completed pipeline/local runs and exposes
+`DashboardService.diff_runs()` / `LocalCorpusService.diff_runs()`. Snapshots
+separate config/profile, evidence (corpus hashes, papers/documents, claims,
+citations, quote hashes), deterministic model output (scores, bridges, bridge
+paths, communities, patterns, verification), and LLM-generated output
+(hypotheses, protocols/structured plans, summaries, warnings). List collections
+are normalized to stable keys, while run IDs, timestamps, paths, budgets,
+stage attempts, costs, cached/resumed flags, and raw artifact checksums are
+excluded from reproducibility hashes; raw artifact checksum deltas are reported
+separately as informational.
+
+Diff reports expose `config_changes`, `evidence_changes`, and
+`model_output_changes` with bounded before/after values and full SHA-256 hashes,
+deterministic ordering/truncation, and a reproducibility status: `identical`,
+`expected_config_change`, `expected_evidence_change`, `model_output_variance`,
+`unexpected_drift`, or `indeterminate`. Existing `RunConfig.fingerprint()`
+values are reused unchanged. CLI `synapse diff` and the dashboard **Compare**
+tab present pipeline or local run comparisons through the service layer only.
+
 ## Detailed architecture
 
 ```mermaid

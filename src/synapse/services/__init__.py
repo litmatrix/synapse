@@ -6,6 +6,20 @@ from synapse.core.citation_map import (
     CitationMapNode,
     CitationMapView,
 )
+from synapse.core.diff import (
+    DIFF_SCHEMA_VERSION,
+    ArtifactChecksumChange,
+    CanonicalSnapshot,
+    DiffCounts,
+    DiffDigestSet,
+    DiffEntry,
+    DiffError,
+    DiffHashes,
+    DiffQuery,
+    DiffReport,
+    DiffSubject,
+    ReproducibilityAssessment,
+)
 from synapse.db.base import CollectionKind
 from synapse.services.audit import (
     AuditExportResult,
@@ -26,6 +40,10 @@ from synapse.services.dashboard import (
     SimilarWorkCandidateView,
     StageProgress,
     create_dashboard_service,
+)
+from synapse.services.diff import (
+    build_local_run_diff,
+    build_pipeline_run_diff,
 )
 from synapse.services.evidence_trail import (
     EVIDENCE_TRAIL_SCHEMA_VERSION,
@@ -74,8 +92,11 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "DIFF_SCHEMA_VERSION",
+    "ArtifactChecksumChange",
     "AuditExportResult",
     "AuditService",
+    "CanonicalSnapshot",
     "CitationMapCluster",
     "EVIDENCE_TRAIL_SCHEMA_VERSION",
     "EvidenceChain",
@@ -102,6 +123,14 @@ __all__ = [
     "CollectionSummary",
     "CollectionUpdate",
     "DashboardService",
+    "DiffCounts",
+    "DiffDigestSet",
+    "DiffEntry",
+    "DiffError",
+    "DiffHashes",
+    "DiffQuery",
+    "DiffReport",
+    "DiffSubject",
     "IngestionJobSummary",
     "KnowledgeExtractionResult",
     "LocalCorpusError",
@@ -114,6 +143,7 @@ __all__ = [
     "NoteCreate",
     "NoteSummary",
     "NoteUpdate",
+    "ReproducibilityAssessment",
     "RunDetail",
     "RunEvent",
     "RunJobStatus",
@@ -128,7 +158,9 @@ __all__ = [
     "TagCreate",
     "TagSummary",
     "build_local_evidence_trail",
+    "build_local_run_diff",
     "build_pipeline_evidence_trail",
+    "build_pipeline_run_diff",
     "create_audit_service",
     "create_dashboard_service",
     "create_library_service",

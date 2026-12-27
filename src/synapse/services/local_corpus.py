@@ -31,6 +31,7 @@ from synapse.core.claims import (
     rejection_code_counts,
     warning_code_counts,
 )
+from synapse.core.diff import DiffQuery, DiffReport
 from synapse.core.embeddings import CachedEmbeddingService, create_embedding_service
 from synapse.core.ingestion import (
     IngestionError,
@@ -83,6 +84,7 @@ from synapse.domains.base import (
 )
 from synapse.domains.registry import resolve_domain_profile
 from synapse.pipeline.logging import configure_logging
+from synapse.services.diff import build_local_run_diff
 from synapse.services.evidence_trail import (
     EvidenceTrailQuery,
     EvidenceTrailView,
@@ -696,6 +698,16 @@ class LocalCorpusService:
     ) -> EvidenceTrailView:
         """Return bounded claim→quote→document→graph evidence for a local run."""
         return build_local_evidence_trail(self._engine, run_id, query)
+
+    def diff_runs(
+        self,
+        left_run_id: str,
+        right_run_id: str,
+        *,
+        query: DiffQuery | None = None,
+    ) -> DiffReport:
+        """Return a deterministic diff and reproducibility assessment for two local runs."""
+        return build_local_run_diff(self._engine, left_run_id, right_run_id, query)
 
     def get_local_run_report_json(self, run_id: str) -> str:
         """Return the JSON report artifact for a local discovery run."""
