@@ -28,7 +28,9 @@ cited, testable mechanistic hypothesis.
 > papers, tags, notes, and pipeline/local run links without changing discovery
 > behavior. Completed pipeline and local discovery runs also persist canonical
 > checksummed **audit bundles** (`audit_bundle.json`) with an offline verifier
-> through `synapse audit`.
+> through `synapse audit`. A bounded **evidence trail** service and dashboard
+> drill-down link claims, quotes, documents, and graph context with explicit
+> verified/unverified/missing states.
 
 ## Architecture
 
@@ -237,6 +239,12 @@ server with Ctrl+C in the shell.
   safe pipeline boundary, marks the run `cancelled`, and preserves completed
   stages so running the same query again resumes from the first incomplete
   stage.
+- The **Evidence Trail** tab shows bounded claim/step/bridge/bridge-path
+  drill-downs with quote grounding statuses, document titles/locations, and
+  graph/community context. The **Corpus** tab includes the matching local
+  evidence trail for hypotheses, structured plan items, detected patterns
+  (including support/oppose roles and polarity), bridge candidates, bridge
+  paths, and extracted claims.
 - **Dossier**, **Citation Map**, **Bridges**, and **Provenance** tabs show the
   hypothesis, scores, causal chain, experimental protocol, bridge network,
   citations, verification reports, models/prompt/rubric versions, seed
@@ -466,6 +474,32 @@ pipeline runs and local corpus discovery:
   `audit_bundle_schema_version` columns to `runs` and `local_runs`; legacy rows
   remain valid and can be exported explicitly. Export, generation, and
   verification never call an LLM or external API.
+
+## Evidence Trail API & Drill-Down
+
+`services/evidence_trail.py` provides strict `evidence-trail-v1` view models
+and read-only builders exposed through:
+
+- `DashboardService.get_evidence_trail(run_id, query=EvidenceTrailQuery(...))`
+- `LocalCorpusService.get_evidence_trail(run_id, query=EvidenceTrailQuery(...))`
+
+Each trail resolves bounded roots (`chain_step`, `protocol_item`, `hypothesis`,
+`structured_plan_item`, `pattern`, `bridge`, `bridge_path`, `claim`) into
+evidence records carrying a quote with `quote_sha256`, grounding status and
+stored chunk/page/offset location, document metadata, optional claim details,
+graph node/edge/community/path context, and explicit issues. Quote grounding
+reuses `core.evidence.locate_chunk_evidence_span`/`locate_evidence_span`;
+protocol/PMID-only citations remain visible as `missing_quote`, unmatched
+quotes as `unverified`, and missing document/chunk/claim references as
+`dangling_reference` (surfaced with an issue code, `integrity_ok=False`, and
+rejected when `strict_dangling=True`).
+
+Queries are deterministic and bounded by `max_roots`, `max_evidence_per_root`,
+`max_total_records`, `max_total_chars`, and `max_quote_chars` with explicit
+`truncation_reasons` and full quote hashes even when displayed text is
+truncated. No LLM/network calls, schema migrations, or persisted report/dossier
+changes are involved. The dashboard **Evidence Trail** tab and the **Corpus**
+local-run evidence section render these views using only `synapse.services`.
 
 ## Development
 

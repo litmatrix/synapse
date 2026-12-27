@@ -23,10 +23,12 @@ from synapse.core.audit import (
     write_audit_bundle,
 )
 from synapse.core.embeddings import CachedEmbeddingService
+from synapse.core.evidence import quote_hash
 from synapse.core.local_corpus import (
     LocalDiscoveryDraft,
     LocalDiscoveryReport,
     LocalEvidenceReference,
+    LocalGraphSummary,
     LocalHypothesis,
 )
 from synapse.core.validation import (
@@ -35,8 +37,9 @@ from synapse.core.validation import (
     ValidationPlanItem,
     ValidationPlanSection,
 )
+from synapse.db.base import utcnow
 from synapse.db.engine import session_scope
-from synapse.db.repositories import IngestionRepository
+from synapse.db.repositories import IngestionRepository, LocalRunRepository
 from synapse.domains.base import (
     DocumentKnowledge,
     EvidenceSpan,
@@ -45,6 +48,7 @@ from synapse.domains.base import (
 )
 from synapse.domains.registry import get_domain_profile
 from synapse.services import (
+    EvidenceTrailQuery,
     LocalCorpusError,
     LocalCorpusService,
     parse_profile_overrides,
@@ -1126,6 +1130,294 @@ def test_run_discovery_detects_contradictions_gaps_and_transfers(
     assert "Detected patterns:" in "\n".join(
         str(message["content"]) for message in fake.calls[-1]["messages"]
     )
+
+
+def _evidence_trail_plan() -> StructuredValidationPlan:
+    template = get_domain_profile("engineering").validation
+    return StructuredValidationPlan(
+        objective="Validate coolant flow effects on pack safety.",
+        sections=[
+            ValidationPlanSection(
+                name=spec.name,
+                title=spec.title,
+                items=[
+                    ValidationPlanItem(
+                        title=f"{spec.title} test",
+                        description="Measure the predicted effect with controlled inputs.",
+                        linked_steps=[1, 2],
+                        evidence=[
+                            ValidationEvidenceReference(
+                                document_id=1,
+                                chunk_index=0,
+                                quote="Pump forces coolant flow.",
+                            ),
+                            ValidationEvidenceReference(
+                                document_id=2,
+                                chunk_index=0,
+                                quote="Coolant flow prevents thermal runaway.",
+                            ),
+                        ],
+                    )
+                ],
+            )
+            for spec in template.sections
+            if spec.required
+        ],
+    )
+
+
+def _evidence_trail_draft(content: str) -> LocalDiscoveryDraft:
+    assert "Detected patterns:" in content
+    return LocalDiscoveryDraft(
+        summary="Coolant flow evidence supports a traceable mechanism.",
+        hypotheses=[
+            LocalHypothesis(
+                statement="Coolant flow may prevent thermal runaway.",
+                mechanism_chain=["Pump", "Coolant Flow", "Thermal Runaway"],
+                rationale="Grounded in both uploaded reports.",
+                confidence=0.8,
+                structured_plan=_evidence_trail_plan(),
+                evidence=[
+                    LocalEvidenceReference(
+                        document_id=1,
+                        chunk_index=0,
+                        quote="Pump forces coolant flow.",
+                    ),
+                    LocalEvidenceReference(
+                        document_id=2,
+                        chunk_index=0,
+                        quote="Coolant flow prevents thermal runaway.",
+                    ),
+                ],
+            )
+        ],
+    )
+
+
+def test_local_evidence_trail_resolves_structured_plan_patterns_bridge_paths_and_claims(
+    tmp_path: Path, engine: Engine
+) -> None:
+    completion = _FakeCompletion(
+        knowledge_fn=_pattern_knowledge,
+        draft_fn=_evidence_trail_draft,
+    )
+    service, _ = _service(tmp_path, engine, completion=completion)
+    service.process_job(
+        service.enqueue_upload(
+            "battery_cooling.md",
+            b"# Battery Cooling\n\nPump forces coolant flow. "
+            b"Coolant flow improves thermal stability.",
+        ).job_id
+    )
+    service.process_job(
+        service.enqueue_upload(
+            "pack_safety.md",
+            b"# Pack Safety\n\nCoolant flow degrades thermal stability. "
+            b"Coolant flow prevents thermal runaway.",
+        ).job_id
+    )
+
+    detail = service.run_discovery(
+        "How does coolant flow affect thermal stability and thermal runaway?"
+    )
+    assert detail.status == "completed"
+
+    view = service.get_evidence_trail(detail.run_id)
+
+    assert view.schema_version == "evidence-trail-v1"
+    assert view.subject_kind == "local_run"
+    assert view.subject_id == detail.run_id
+    assert view.integrity_ok is True
+    assert view.counts.dangling == 0
+    root_kinds = {root.root_kind for root in view.roots}
+    assert {
+        "hypothesis",
+        "structured_plan_item",
+        "pattern",
+        "bridge",
+        "bridge_path",
+        "claim",
+    } <= root_kinds
+
+    plan_roots = [root for root in view.roots if root.root_kind == "structured_plan_item"]
+    assert plan_roots
+    plan_record = next(
+        record for root in plan_roots for record in root.records if record.status == "verified"
+    )
+    assert plan_record.quote is not None
+    assert plan_record.quote.verified is True
+    assert plan_record.quote.chunk_index == 0
+    assert plan_record.quote.source_locator.startswith("hypotheses[0].structured_plan.")
+    assert plan_record.document is not None
+    assert plan_record.document.title == "Battery Cooling"
+    assert plan_record.document.filename == "battery_cooling.md"
+    assert plan_record.document.kind == "document"
+    assert plan_record.graph is not None
+    assert "concept:pump" in plan_record.graph.node_ids
+
+    contradiction_root = next(
+        root
+        for root in view.roots
+        if root.root_kind == "pattern" and root.attributes.get("kind") == "contradiction"
+    )
+    assert contradiction_root.status == "verified"
+    roles = {record.attributes.get("role") for record in contradiction_root.records}
+    assert {"positive", "negative"} <= roles
+    assert any(
+        record.attributes.get("effective_polarity") == "negative"
+        for record in contradiction_root.records
+    )
+    assert contradiction_root.graph is not None
+    assert contradiction_root.graph.edge is not None
+    assert contradiction_root.graph.edge.kind == "pattern:contradiction"
+    assert any(
+        record.document is not None and record.document.title in {"Battery Cooling", "Pack Safety"}
+        for record in contradiction_root.records
+    )
+
+    path_roots = [root for root in view.roots if root.root_kind == "bridge_path"]
+    assert path_roots
+    assert any(
+        record.relation == "path_claim" and record.status == "verified"
+        for root in path_roots
+        for record in root.records
+    )
+    assert all(root.status != "dangling_reference" for root in path_roots)
+    path_root = next(
+        root
+        for root in path_roots
+        if any(record.relation == "path_claim" for record in root.records)
+    )
+    assert path_root.graph is not None
+    assert path_root.graph.path_hash
+    assert path_root.graph.community_ids
+
+    claim_roots = [root for root in view.roots if root.root_kind == "claim"]
+    assert claim_roots
+    assert any(
+        record.status == "verified" and record.quote is not None
+        for root in claim_roots
+        for record in root.records
+    )
+
+    focused = service.get_evidence_trail(
+        detail.run_id,
+        query=EvidenceTrailQuery(focus="pattern", focus_id=contradiction_root.root_id),
+    )
+    assert [root.root_id for root in focused.roots] == [contradiction_root.root_id]
+    assert view.model_dump(mode="json") == service.get_evidence_trail(detail.run_id).model_dump(
+        mode="json"
+    )
+
+
+def test_local_evidence_trail_bounds_quote_truncation_and_graph_warning(
+    tmp_path: Path, engine: Engine
+) -> None:
+    ingestion = IngestionSettings(
+        upload_dir=tmp_path / "uploads",
+        chunk_chars=4000,
+        chunk_overlap=0,
+    )
+    service, _ = _service(tmp_path, engine, ingestion=ingestion)
+    long_quote = "Coolant flow " + "maintains stable thermal conditions " * 16 + "in the pack."
+    assert 500 < len(long_quote) < 1000
+    job = service.enqueue_upload(
+        "long_cooling.md",
+        f"# Long Cooling\n\n{long_quote}".encode(),
+    )
+    processed = service.process_job(job.job_id)
+    document_id = processed.document_id
+    assert document_id is not None
+    with session_scope(engine) as session:
+        repo = LocalRunRepository(session)
+        run = repo.create_run(
+            query="Long quote trace",
+            domain_profile="engineering",
+            document_ids=[document_id],
+        )
+        run_id = run.id
+        report = LocalDiscoveryReport(
+            run_id=run_id,
+            query="Long quote trace",
+            domain_profile="engineering",
+            document_ids=[document_id],
+            generated_at=utcnow().isoformat(),
+            summary="Long quote summary",
+            hypotheses=[
+                LocalHypothesis(
+                    statement="Coolant flow may maintain stable thermal conditions.",
+                    mechanism_chain=["Coolant Flow", "Thermal Runaway"],
+                    rationale="Grounded in the long quote.",
+                    confidence=0.8,
+                    validation_plan=["Run a long-duration thermal test."],
+                    evidence=[
+                        LocalEvidenceReference(
+                            document_id=document_id,
+                            chunk_index=0,
+                            quote=long_quote,
+                        )
+                        for _ in range(3)
+                    ],
+                )
+            ],
+            graph=LocalGraphSummary(
+                document_count=1,
+                concept_count=1,
+                claim_count=0,
+                graph_nodes=1,
+                graph_edges=0,
+            ),
+        )
+        repo.mark_completed(
+            run_id,
+            report=report.model_dump(mode="json"),
+            report_json_path="",
+            report_markdown_path="",
+            warnings=[],
+        )
+
+    full = service.get_evidence_trail(run_id)
+    assert len(full.roots) == 1
+    root = full.roots[0]
+    assert root.root_kind == "hypothesis"
+    assert len(root.records) == 3
+    assert full.counts.quote_chars == 3 * len(long_quote)
+    assert any(issue.code == "graph_unavailable" for issue in full.issues)
+
+    truncated = service.get_evidence_trail(
+        run_id,
+        query=EvidenceTrailQuery(max_quote_chars=100),
+    )
+    truncated_records = truncated.roots[0].records
+    assert len(truncated_records) == 3
+    assert all(record.quote is not None for record in truncated_records)
+    assert all(record.quote.truncated for record in truncated_records if record.quote)
+    assert all(len(record.quote.text) == 100 for record in truncated_records if record.quote)
+    assert all(
+        record.quote.quote_sha256 == quote_hash(long_quote)
+        for record in truncated_records
+        if record.quote
+    )
+    assert truncated.counts.quote_chars == 300
+
+    char_bounded = service.get_evidence_trail(
+        run_id,
+        query=EvidenceTrailQuery(max_quote_chars=5_000, max_total_chars=1_000),
+    )
+    assert char_bounded.truncated is True
+    assert "max_total_chars" in char_bounded.truncation_reasons
+    assert len(char_bounded.roots[0].records) == 1
+    assert char_bounded.counts.quote_chars == len(long_quote)
+    assert char_bounded.counts.quote_chars <= 1_000
+
+    record_bounded = service.get_evidence_trail(
+        run_id,
+        query=EvidenceTrailQuery(max_quote_chars=5_000, max_total_records=2),
+    )
+    assert record_bounded.truncated is True
+    assert "max_total_records" in record_bounded.truncation_reasons
+    assert len(record_bounded.roots[0].records) == 2
+    assert record_bounded.counts.records == 2
 
 
 def test_run_discovery_verifies_structured_plans_and_profile_overrides(

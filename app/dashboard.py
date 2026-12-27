@@ -15,6 +15,8 @@ from synapse.services import (
     CollectionCreate,
     CollectionKind,
     DashboardService,
+    EvidenceTrailQuery,
+    EvidenceTrailView,
     LibraryService,
     LocalCorpusService,
     LocalDocumentSummary,
@@ -662,6 +664,192 @@ def _render_citation_map(detail: RunDetail, service: DashboardService) -> None:
                     cluster_by_id.get(selected_node.cluster_id or ""),
                 )
             )
+
+
+def _safe_evidence_text(text: str, *, limit: int = 500) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) > limit:
+        collapsed = collapsed[:limit].rstrip() + "..."
+    return collapsed.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _render_evidence_trail_view(view: EvidenceTrailView) -> None:
+    counts = view.counts
+    st.caption(
+        f"Schema `{view.schema_version}` · roots {counts.roots}/{counts.roots_available} · "
+        f"records {counts.records}/{counts.records_available} · verified {counts.verified} · "
+        f"unverified {counts.unverified} · missing {counts.missing} · "
+        f"dangling {counts.dangling} · quotes {counts.quotes} · documents {counts.documents} · "
+        f"graph nodes {counts.graph_nodes}"
+    )
+    if view.truncated:
+        st.warning("Evidence trail truncated: " + ", ".join(view.truncation_reasons or ["bounds"]))
+    if not view.integrity_ok:
+        st.warning(f"Evidence trail has {counts.dangling} dangling reference(s); see issues below.")
+    if view.issues:
+        with st.expander(f"Evidence trail issues ({len(view.issues)})"):
+            for issue in view.issues[:25]:
+                reference = f" ({issue.reference})" if issue.reference else ""
+                st.markdown(
+                    f"- `{issue.code}` [{issue.severity}]{reference}: "
+                    f"{_safe_evidence_text(issue.message)}"
+                )
+    if not view.roots:
+        st.info("No evidence trail roots matched this selection.")
+        return
+    for root in view.roots:
+        heading = f"{root.root_kind.replace('_', ' ').title()}: {root.title} · {root.status}"
+        with st.expander(heading):
+            if root.summary:
+                st.markdown(_safe_evidence_text(root.summary))
+            if root.attributes:
+                attribute_parts = [
+                    f"{key}={_safe_evidence_text(str(value), limit=160)}"
+                    for key, value in sorted(root.attributes.items())
+                    if value not in (None, "", [], {})
+                ]
+                if attribute_parts:
+                    st.markdown("**Attributes:** " + " · ".join(attribute_parts))
+            if root.graph is not None:
+                graph = root.graph
+                graph_parts = [
+                    "nodes: " + (", ".join(graph.node_ids) or "-"),
+                    "labels: " + (", ".join(graph.labels) or "-"),
+                ]
+                if graph.edge is not None:
+                    edge = graph.edge
+                    predicate = f" ({edge.predicate})" if edge.predicate else ""
+                    weight = f" weight={edge.weight:.4g}" if edge.weight is not None else ""
+                    graph_parts.append(
+                        f"edge: {edge.source} → {edge.target} [{edge.kind}]{predicate}{weight}"
+                    )
+                if graph.community_ids:
+                    graph_parts.append("communities: " + ", ".join(graph.community_ids))
+                if graph.path_hash:
+                    graph_parts.append(
+                        f"path: rank {graph.path_rank or '-'} · {graph.path_kind or '-'} · "
+                        f"`{graph.path_hash[:16]}`"
+                    )
+                if graph.step_index is not None:
+                    graph_parts.append(f"path step: {graph.step_index}")
+                st.markdown("**Graph:** " + " · ".join(graph_parts))
+            for record in root.records:
+                lines = [f"**{record.relation}** · `{record.status}`"]
+                if record.claim is not None:
+                    claim = record.claim
+                    claim_parts = [
+                        f"{claim.subject or '-'} {claim.predicate or '-'} {claim.object or '-'}"
+                    ]
+                    if claim.polarity:
+                        claim_parts.append(f"polarity={claim.polarity}")
+                    if claim.confidence is not None:
+                        claim_parts.append(f"confidence={claim.confidence:.3f}")
+                    if claim.claim_key:
+                        claim_parts.append(f"key={claim.claim_key}")
+                    lines.append("Claim: " + " · ".join(claim_parts))
+                if record.attributes:
+                    lines.append(
+                        "Attributes: "
+                        + " · ".join(
+                            f"{key}={_safe_evidence_text(str(value), limit=120)}"
+                            for key, value in sorted(record.attributes.items())
+                            if value not in (None, "", [], {})
+                        )
+                    )
+                if record.quote is not None:
+                    quote = record.quote
+                    suffix = " (truncated)" if quote.truncated else ""
+                    lines.append(
+                        f"Quote ({quote.grounding_status}, verified={quote.verified}, "
+                        f"method={quote.verification_method}){suffix}: "
+                        f'"{_safe_evidence_text(quote.text, limit=800)}"'
+                    )
+                    location_parts = [f"locator={quote.source_locator}"]
+                    if quote.chunk_index is not None:
+                        location_parts.append(f"chunk={quote.chunk_index}")
+                    if quote.section_index is not None:
+                        location_parts.append(f"section={quote.section_index}")
+                    if quote.page is not None:
+                        location_parts.append(f"page={quote.page}")
+                    if quote.start_char is not None and quote.end_char is not None:
+                        location_parts.append(f"chars={quote.start_char}-{quote.end_char}")
+                    if quote.quote_sha256:
+                        location_parts.append(f"sha256={quote.quote_sha256[:16]}...")
+                    lines.append("Location: " + " · ".join(location_parts))
+                if record.document is not None:
+                    document = record.document
+                    doc_parts = [f"{document.id} — {_safe_evidence_text(document.title)}"]
+                    if document.side:
+                        doc_parts.append(f"side={document.side}")
+                    if document.pmid:
+                        doc_parts.append(f"pmid={document.pmid}")
+                    if document.doi:
+                        doc_parts.append(f"doi={document.doi}")
+                    if document.filename:
+                        doc_parts.append(f"file={document.filename}")
+                    if document.year is not None:
+                        doc_parts.append(f"year={document.year}")
+                    lines.append("Document: " + " · ".join(doc_parts))
+                if record.graph is not None and record.graph != root.graph:
+                    graph = record.graph
+                    graph_parts = []
+                    if graph.node_ids:
+                        graph_parts.append("nodes=" + ",".join(graph.node_ids))
+                    if graph.community_ids:
+                        graph_parts.append("communities=" + ",".join(graph.community_ids))
+                    if graph.edge is not None:
+                        graph_parts.append(
+                            f"edge={graph.edge.source}->{graph.edge.target}:{graph.edge.kind}"
+                        )
+                    if graph.step_index is not None:
+                        graph_parts.append(f"step={graph.step_index}")
+                    if graph_parts:
+                        lines.append("Graph context: " + " · ".join(graph_parts))
+                for issue in record.issues:
+                    reference = f" ({issue.reference})" if issue.reference else ""
+                    lines.append(
+                        f"- Issue `{issue.code}` [{issue.severity}]{reference}: "
+                        f"{_safe_evidence_text(issue.message)}"
+                    )
+                st.markdown("\n\n".join(lines))
+
+
+def _render_evidence_trail(detail: RunDetail, service: DashboardService) -> None:
+    _render_run_header(detail)
+    if detail.dossier is None:
+        st.info(detail.dossier_error or "This run does not have a dossier yet.")
+        return
+    focus_labels = {
+        "all": "All evidence",
+        "chain_step": "Hypothesis chain steps",
+        "protocol_item": "Protocol citations",
+        "bridge": "Bridge candidates",
+        "bridge_path": "Bridge paths",
+        "claim": "Extracted claims",
+    }
+    focus = st.selectbox(
+        "Evidence focus",
+        options=list(focus_labels),
+        format_func=lambda value: focus_labels[value],
+        key="evidence_focus_selector",
+    )
+    include_unverified = st.checkbox(
+        "Include unverified and missing evidence",
+        value=True,
+        key="evidence_include_unverified",
+    )
+    try:
+        view = service.get_evidence_trail(
+            detail.summary.run_id,
+            query=EvidenceTrailQuery(
+                focus=focus,  # type: ignore[arg-type]
+                include_unverified=include_unverified,
+            ),
+        )
+    except Exception as exc:
+        st.error(f"Could not build evidence trail: {exc}")
+        return
+    _render_evidence_trail_view(view)
 
 
 def _render_bridges(detail: RunDetail) -> None:
@@ -1740,6 +1928,39 @@ def _render_local_run_detail(
         return
 
     st.markdown(f"**Summary:** {report.summary}")
+    st.markdown("#### Local evidence trail")
+    local_focus_labels = {
+        "all": "All evidence",
+        "hypothesis": "Hypothesis evidence",
+        "structured_plan_item": "Structured plan items",
+        "pattern": "Detected patterns",
+        "bridge": "Bridge candidates",
+        "bridge_path": "Bridge paths",
+        "claim": "Extracted claims",
+    }
+    local_focus = st.selectbox(
+        "Local evidence focus",
+        options=list(local_focus_labels),
+        format_func=lambda value: local_focus_labels[value],
+        key=f"corpus_evidence_focus_{run_id}",
+    )
+    local_include_unverified = st.checkbox(
+        "Include unverified and missing local evidence",
+        value=True,
+        key=f"corpus_evidence_include_unverified_{run_id}",
+    )
+    try:
+        local_view = service.get_evidence_trail(
+            run_id,
+            query=EvidenceTrailQuery(
+                focus=local_focus,  # type: ignore[arg-type]
+                include_unverified=local_include_unverified,
+            ),
+        )
+    except Exception as exc:
+        st.error(f"Could not build local evidence trail: {exc}")
+    else:
+        _render_evidence_trail_view(local_view)
     _render_link_run_to_collection(
         library_service,
         run_kind="local",
@@ -2592,12 +2813,24 @@ except Exception as exc:
 (
     run_tab,
     dossier_tab,
+    evidence_tab,
     citation_map_tab,
     bridges_tab,
     provenance_tab,
     corpus_tab,
     library_tab,
-) = st.tabs(["Run New", "Dossier", "Citation Map", "Bridges", "Provenance", "Corpus", "Library"])
+) = st.tabs(
+    [
+        "Run New",
+        "Dossier",
+        "Evidence Trail",
+        "Citation Map",
+        "Bridges",
+        "Provenance",
+        "Corpus",
+        "Library",
+    ]
+)
 
 with run_tab:
     _render_run_form(service)
@@ -2614,6 +2847,12 @@ with dossier_tab:
             _render_dossier(detail)
         else:
             st.info(detail.dossier_error or "This run does not have a dossier yet.")
+
+with evidence_tab:
+    if detail is None:
+        st.info("No run selected.")
+    else:
+        _render_evidence_trail(detail, service)
 
 with citation_map_tab:
     if detail is None:

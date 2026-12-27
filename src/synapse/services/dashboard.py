@@ -63,6 +63,11 @@ from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.progress import STAGE_LABELS, PipelineProgressEvent
 from synapse.pipeline.runner import PIPELINE_STAGES, PipelineError, PipelineRunner
+from synapse.services.evidence_trail import (
+    EvidenceTrailQuery,
+    EvidenceTrailView,
+    build_pipeline_evidence_trail,
+)
 
 ClientsFactory = Callable[[Settings, Engine, RunConfig], PipelineClients]
 
@@ -789,6 +794,15 @@ class DashboardService:
                 domain_profile=summary.domain_profile,
                 domain_profile_version=profile_version,
             )
+
+    def get_evidence_trail(
+        self,
+        run_id: str,
+        *,
+        query: EvidenceTrailQuery | None = None,
+    ) -> EvidenceTrailView:
+        """Return bounded claim→quote→document→graph evidence for a pipeline run."""
+        return build_pipeline_evidence_trail(self._engine, run_id, query)
 
     def get_citation_map(
         self,

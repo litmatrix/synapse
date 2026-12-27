@@ -83,6 +83,11 @@ from synapse.domains.base import (
 )
 from synapse.domains.registry import resolve_domain_profile
 from synapse.pipeline.logging import configure_logging
+from synapse.services.evidence_trail import (
+    EvidenceTrailQuery,
+    EvidenceTrailView,
+    build_local_evidence_trail,
+)
 
 
 class LocalCorpusError(Exception):
@@ -682,6 +687,15 @@ class LocalCorpusService:
             if run is None:
                 raise LookupError(f"local run not found: {run_id}")
             return _run_detail(run)
+
+    def get_evidence_trail(
+        self,
+        run_id: str,
+        *,
+        query: EvidenceTrailQuery | None = None,
+    ) -> EvidenceTrailView:
+        """Return bounded claim→quote→document→graph evidence for a local run."""
+        return build_local_evidence_trail(self._engine, run_id, query)
 
     def get_local_run_report_json(self, run_id: str) -> str:
         """Return the JSON report artifact for a local discovery run."""

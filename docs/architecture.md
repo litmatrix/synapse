@@ -159,6 +159,32 @@ adds nullable audit metadata columns to `runs` and `local_runs` without
 changing existing dossier/local report schemas or config fingerprints; legacy
 completed runs can be exported explicitly with `synapse audit export`.
 
+## Evidence trail API and drill-down
+
+`services/evidence_trail.py` adds the read-only `evidence-trail-v1` contract
+exposed as `DashboardService.get_evidence_trail()` and
+`LocalCorpusService.get_evidence_trail()`. It resolves bounded roots for
+pipeline chain steps, protocol citations, extracted claims, bridges, and
+bridge paths, plus local hypotheses, structured plan items, detected patterns,
+bridge candidates, bridge paths, and claims. Every record links to a bounded
+quote with SHA-256 hash, stored chunk/page/offset location and verification
+method/status, document metadata, optional claim details, graph edge/node/
+community/path context, and explicit issues. Quote grounding uses the same
+`core.evidence` span locators as extraction/validation; protocol/PMID-only
+citations stay visible as `missing_quote`, unmatched quotes as `unverified`,
+and missing documents/chunks/claims as `dangling_reference` (reported in the
+view and raised when `strict_dangling=True`).
+
+Trail queries enforce `max_roots`, `max_evidence_per_root`,
+`max_total_records`, `max_total_chars`, and `max_quote_chars` with
+deterministic ordering and truncation reasons; truncating quote text preserves
+the full quote hash. Local graph context is derived from persisted report
+communities/bridge paths/bridges/patterns rather than recomputing the graph,
+and older reports without graph details surface a `graph_unavailable` issue.
+The dashboard **Evidence Trail** tab and local **Corpus** evidence section
+render these models through `synapse.services` only, with no LLM/network calls
+and no changes to dossier/local report schemas or database migrations.
+
 ## Detailed architecture
 
 ```mermaid
@@ -430,4 +456,5 @@ are created by migration `0006`; span evidence and claim metadata by migration
 `run_id=NULL` so they remain separate from biomedical runs while preserving
 prompt/model provenance. Migration `0014` adds nullable audit bundle metadata
 columns to `runs` and `local_runs`; local report and pipeline dossier schemas
-are unchanged.
+are unchanged. Local run detail also exposes the shared evidence trail for
+structured plans, patterns, bridges, paths, claims, and document/chunk quotes.
