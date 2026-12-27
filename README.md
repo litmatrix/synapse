@@ -187,6 +187,11 @@ uv run synapse audit export <local-run-id> --local
 uv run synapse audit verify <local-run-id> --local
 uv run synapse audit verify-bundle data/reports/<run-id>/audit_bundle.json \
   --artifact-root data/reports/<run-id> --expected-bundle-hash <sha256>
+
+# Deterministic run/report diff and reproducibility checks (no LLM/network)
+uv run synapse diff <left-run-id> <right-run-id>
+uv run synapse diff <left-local-run-id> <right-local-run-id> --local
+uv run synapse diff <left> <right> --max-entries 100 --max-value-chars 300
 ```
 
 `synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
@@ -203,6 +208,11 @@ can be exported later with `synapse audit export`; `synapse audit verify`
 checks the bundle against both artifacts and database metadata and exits `1`
 with specific error codes on tamper or missing files. `verify-bundle` verifies
 a standalone bundle without database access.
+
+`synapse diff` compares two completed pipeline runs or two local discovery runs
+with deterministic config, evidence, and model-output sections and reports
+whether differences are expected from config/evidence changes, pure model-output
+variance, or unexpected deterministic drift.
 
 ## Dashboard
 
@@ -245,6 +255,9 @@ server with Ctrl+C in the shell.
   evidence trail for hypotheses, structured plan items, detected patterns
   (including support/oppose roles and polarity), bridge candidates, bridge
   paths, and extracted claims.
+- The **Compare** tab compares two pipeline runs or two local runs, showing the
+  reproducibility status/digests and separate Config, Evidence, Model output,
+  and informational artifact-checksum change tables.
 - **Dossier**, **Citation Map**, **Bridges**, and **Provenance** tabs show the
   hypothesis, scores, causal chain, experimental protocol, bridge network,
   citations, verification reports, models/prompt/rubric versions, seed
@@ -500,6 +513,44 @@ Queries are deterministic and bounded by `max_roots`, `max_evidence_per_root`,
 truncated. No LLM/network calls, schema migrations, or persisted report/dossier
 changes are involved. The dashboard **Evidence Trail** tab and the **Corpus**
 local-run evidence section render these views using only `synapse.services`.
+
+## Run Diff & Reproducibility Checks
+
+`core/diff.py` defines the deterministic `diff-v1` snapshot and diff contract;
+`services/diff.py` loads read-only canonical snapshots from persisted pipeline
+runs and local reports. Entry points:
+
+- `DashboardService.diff_runs(left_run_id, right_run_id, query=DiffQuery(...))`
+- `LocalCorpusService.diff_runs(left_run_id, right_run_id, query=DiffQuery(...))`
+- CLI `synapse diff <left> <right> [--local] [--max-entries N] [--max-value-chars N]`
+- Dashboard **Compare** tab
+
+Canonical snapshots separate:
+
+- **Config/profile**: sanitized config, domain/profile/schema versions,
+  validation template, scoring profile hash/thresholds, prompt/rubric/model
+  provenance, and local query.
+- **Evidence**: corpus hashes, pipeline papers or local documents/content
+  hashes, extracted claims/evidence spans, citations, and normalized evidence
+  locators/quote hashes.
+- **Model output**: scores with component breakdowns, bridges, bridge paths,
+  communities, patterns, verification status, hypotheses, protocols/structured
+  plans, summaries, and warnings.
+
+Diff reports group changes into `config_changes`, `evidence_changes`, and
+`model_output_changes` with bounded before/after values, full value SHA-256
+hashes when truncated, keyed paths (`bridges[entity].score`,
+`patterns[pattern_id].evidence[...]`, etc.), and deterministic ordering/bounds.
+Raw artifact checksum changes are shown separately as informational because
+dossier/report files contain run IDs and generated timestamps.
+
+Reproducibility assessment uses stored config fingerprints unchanged, corpus
+and evidence digests, and deterministic versus LLM-generated output digests:
+`identical`, `expected_config_change`, `expected_evidence_change`,
+`model_output_variance`, `unexpected_drift`, or `indeterminate`. Volatile fields
+(run IDs, timestamps, paths, LLM budgets/costs, stage attempts, cached/resumed
+flags, fetch timestamps) are excluded from canonical snapshot hashes so cached
+resumes and repeated identical runs do not produce spurious diffs.
 
 ## Development
 
@@ -906,6 +957,7 @@ src/synapse/
 │   └── report.py      # JSON/Markdown report writer
 ├── core/
 │   ├── audit.py       # canonical audit bundles, hashing, verifier, DB consistency
+│   ├── diff.py        # canonical snapshots, deterministic diffs, reproducibility
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
 │   ├── citation_chase.py # bounded recursive references/citations chaser and paths
@@ -945,6 +997,7 @@ src/synapse/
 ├── services/
 │   ├── __init__.py
 │   ├── audit.py       # audit bundle export/verify service (no LLM/network)
+│   ├── diff.py        # read-only pipeline/local snapshot loading and diffs
 │   ├── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
 │   ├── library.py     # collections, saved papers, tags, notes, and run links service
 │   └── local_corpus.py # upload queue, extraction, and local discovery service
