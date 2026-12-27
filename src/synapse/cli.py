@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from synapse import __version__
-from synapse.config import get_settings
+from synapse.config import ensure_runtime_dirs, get_settings
 from synapse.core.audit import (
     AuditBundleError,
     AuditVerificationReport,
@@ -49,6 +49,9 @@ from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunne
 from synapse.services import (
     CollectionCreate,
     CollectionUpdate,
+    DiffError,
+    DiffQuery,
+    DiffReport,
     IngestionJobSummary,
     LocalCorpusError,
     LocalCorpusService,
@@ -56,6 +59,8 @@ from synapse.services import (
     NoteCreate,
     NoteUpdate,
     TagCreate,
+    build_local_run_diff,
+    build_pipeline_run_diff,
     create_audit_service,
     create_library_service,
     create_local_corpus_service,
@@ -1669,6 +1674,110 @@ def library_unlink_run(
     except (LookupError, ValueError, ValidationError) as exc:
         summary_console.print(f"Error: {exc}")
         raise typer.Exit(code=1) from exc
+
+
+def _format_diff_value(value: Any) -> str:
+    if isinstance(value, str):
+        rendered = repr(value)
+    else:
+        rendered = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return rendered if len(rendered) <= 240 else rendered[:240] + "..."
+
+
+def _print_diff_changes(report: DiffReport) -> None:
+    left = report.left
+    right = report.right
+    assessment = report.reproducibility
+    summary_console.print(f"Diff {left.kind}: {left.id} -> {right.id}")
+    if left.label or right.label:
+        summary_console.print(f"Subjects: {left.label or left.id} -> {right.label or right.id}")
+    repro_text = (
+        f"{assessment.status} · expected={assessment.expected_differences} · "
+        f"deterministic_reproducible={assessment.deterministically_reproducible}"
+    )
+    summary_console.print(f"Reproducibility: {repro_text}")
+    summary_console.print(
+        "Digests: "
+        f"config {report.hashes.left.config_fingerprint} -> "
+        f"{report.hashes.right.config_fingerprint} · "
+        f"corpus {report.hashes.left.corpus_hash} -> {report.hashes.right.corpus_hash} · "
+        f"evidence {report.hashes.left.evidence_digest[:12]} -> "
+        f"{report.hashes.right.evidence_digest[:12]} · "
+        f"deterministic {report.hashes.left.deterministic_output_digest[:12]} -> "
+        f"{report.hashes.right.deterministic_output_digest[:12]} · "
+        f"model {report.hashes.left.model_output_digest[:12]} -> "
+        f"{report.hashes.right.model_output_digest[:12]}"
+    )
+    summary_console.print(
+        f"Changes: total={report.counts.total} available={report.counts.available} "
+        f"config={report.counts.config} evidence={report.counts.evidence} "
+        f"model_output={report.counts.model_output} artifacts={report.counts.artifacts}"
+    )
+    for label, changes in (
+        ("Config changes", report.config_changes),
+        ("Evidence changes", report.evidence_changes),
+        ("Model output changes", report.model_output_changes),
+    ):
+        summary_console.print(label)
+        if not changes:
+            summary_console.print("- (none)")
+            continue
+        for entry in changes:
+            before = _format_diff_value(entry.before)
+            after = _format_diff_value(entry.after)
+            suffix = ""
+            if entry.before_truncated or entry.after_truncated:
+                suffix = f" (truncated before={entry.before_sha256} after={entry.after_sha256})"
+            summary_console.print(
+                f"- {entry.change} {entry.path} "
+                f"(deterministic={entry.deterministic}): {before} -> {after}{suffix}"
+            )
+    if report.artifact_changes:
+        summary_console.print("Informational artifact changes")
+        for artifact in report.artifact_changes:
+            summary_console.print(
+                f"- {artifact.change} {artifact.role}: "
+                f"{(artifact.left_sha256 or '-')[:12]} -> "
+                f"{(artifact.right_sha256 or '-')[:12]}"
+            )
+    if report.truncated:
+        summary_console.print("Warning: diff truncated: " + ", ".join(report.truncation_reasons))
+    for note in assessment.notes:
+        summary_console.print(f"Note: {note}")
+    for warning in report.warnings:
+        summary_console.print(f"Warning: {warning}")
+
+
+@app.command("diff")
+def diff_runs(
+    left_run_id: str = typer.Argument(..., help="Left pipeline or local run id."),
+    right_run_id: str = typer.Argument(..., help="Right pipeline or local run id."),
+    local: bool = typer.Option(False, "--local", help="Compare local corpus runs instead."),
+    max_entries: int = typer.Option(500, "--max-entries", min=1, max=2000),
+    max_value_chars: int = typer.Option(500, "--max-value-chars", min=50, max=5000),
+) -> None:
+    """Compare two completed runs with deterministic reproducibility checks."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    ensure_runtime_dirs(settings)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        query = DiffQuery(max_entries=max_entries, max_value_chars=max_value_chars)
+        report = (
+            build_local_run_diff(engine, left_run_id, right_run_id, query)
+            if local
+            else build_pipeline_run_diff(engine, left_run_id, right_run_id, query)
+        )
+        _print_diff_changes(report)
+    except DiffError as exc:
+        summary_console.print(f"Error ({exc.code}): {exc}")
+        raise typer.Exit(code=1) from exc
+    except (LookupError, OSError, ValueError, ValidationError) as exc:
+        summary_console.print(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        engine.dispose()
 
 
 def _print_audit_verification(
