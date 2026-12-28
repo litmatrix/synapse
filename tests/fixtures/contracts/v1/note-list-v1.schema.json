@@ -1,0 +1,79 @@
+{
+  "$defs": {
+    "NoteSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "target_kind": {
+          "enum": [
+            "collection",
+            "saved_paper",
+            "run",
+            "local_run"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "body",
+        "target_kind",
+        "target_id",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "NoteSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "notes": {
+      "items": {
+        "$ref": "#/$defs/NoteSummary"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "note-list-v1",
+      "default": "note-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "NoteListViewV1",
+  "type": "object"
+}

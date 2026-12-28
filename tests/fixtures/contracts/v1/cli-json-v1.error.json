@@ -1,0 +1,13 @@
+{
+  "command": "diff",
+  "data": null,
+  "error": {
+    "code": "run_not_found",
+    "details": {
+      "local": false
+    },
+    "message": "run not found: missing"
+  },
+  "ok": false,
+  "schema_version": "cli-json-v1"
+}

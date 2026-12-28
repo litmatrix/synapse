@@ -86,6 +86,7 @@ source = ["synapse"]
 [dependency-groups]
 dev = [
     "bandit>=1.9.4",
+    "jsonschema>=4.26.0",
     "mypy>=2.5.0",
     "pip-audit>=2.10.1",
     "pytest>=9.2.0",

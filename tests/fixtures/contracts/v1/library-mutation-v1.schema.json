@@ -1,0 +1,522 @@
+{
+  "$defs": {
+    "CollectionKind": {
+      "enum": [
+        "project",
+        "collection",
+        "reading_list"
+      ],
+      "title": "CollectionKind",
+      "type": "string"
+    },
+    "CollectionPaperSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "added_at": {
+          "title": "Added At",
+          "type": "string"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "note_count": {
+          "default": 0,
+          "title": "Note Count",
+          "type": "integer"
+        },
+        "paper_id": {
+          "title": "Paper Id",
+          "type": "integer"
+        },
+        "pmid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pmid"
+        },
+        "position": {
+          "title": "Position",
+          "type": "integer"
+        },
+        "pub_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pub Year"
+        },
+        "saved_at": {
+          "title": "Saved At",
+          "type": "string"
+        },
+        "saved_paper_id": {
+          "title": "Saved Paper Id",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/$defs/TagSummary"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "saved_paper_id",
+        "paper_id",
+        "title",
+        "source",
+        "position",
+        "added_at",
+        "saved_at"
+      ],
+      "title": "CollectionPaperSummary",
+      "type": "object"
+    },
+    "CollectionRunSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "linked_at": {
+          "title": "Linked At",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "run_kind": {
+          "enum": [
+            "pipeline",
+            "local"
+          ],
+          "title": "Run Kind",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_kind",
+        "run_id",
+        "label",
+        "status",
+        "linked_at"
+      ],
+      "title": "CollectionRunSummary",
+      "type": "object"
+    },
+    "CollectionSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "title": "Archived",
+          "type": "boolean"
+        },
+        "archived_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archived At"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CollectionKind"
+        },
+        "local_run_count": {
+          "default": 0,
+          "title": "Local Run Count",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "note_count": {
+          "default": 0,
+          "title": "Note Count",
+          "type": "integer"
+        },
+        "paper_count": {
+          "default": 0,
+          "title": "Paper Count",
+          "type": "integer"
+        },
+        "pipeline_run_count": {
+          "default": 0,
+          "title": "Pipeline Run Count",
+          "type": "integer"
+        },
+        "tag_count": {
+          "default": 0,
+          "title": "Tag Count",
+          "type": "integer"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "description",
+        "archived",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "CollectionSummary",
+      "type": "object"
+    },
+    "NoteSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "target_kind": {
+          "enum": [
+            "collection",
+            "saved_paper",
+            "run",
+            "local_run"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "body",
+        "target_kind",
+        "target_id",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "NoteSummary",
+      "type": "object"
+    },
+    "SavedPaperSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Authors",
+          "type": "array"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "note_count": {
+          "default": 0,
+          "title": "Note Count",
+          "type": "integer"
+        },
+        "paper_id": {
+          "title": "Paper Id",
+          "type": "integer"
+        },
+        "pmid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pmid"
+        },
+        "pub_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pub Year"
+        },
+        "saved_at": {
+          "title": "Saved At",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/$defs/TagSummary"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "paper_id",
+        "title",
+        "source",
+        "saved_at"
+      ],
+      "title": "SavedPaperSummary",
+      "type": "object"
+    },
+    "TagSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "normalized_name": {
+          "title": "Normalized Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "normalized_name",
+        "created_at"
+      ],
+      "title": "TagSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "title": "Action",
+      "type": "string"
+    },
+    "collection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CollectionSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "collection_paper": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CollectionPaperSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "command": {
+      "title": "Command",
+      "type": "string"
+    },
+    "note": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoteSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "resource_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Resource Id"
+    },
+    "resource_kind": {
+      "title": "Resource Kind",
+      "type": "string"
+    },
+    "run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CollectionRunSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "saved_paper": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SavedPaperSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "const": "library-mutation-v1",
+      "default": "library-mutation-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "const": "ok",
+      "default": "ok",
+      "title": "Status",
+      "type": "string"
+    },
+    "tag": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TagSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "command",
+    "action",
+    "resource_kind"
+  ],
+  "title": "LibraryMutationV1",
+  "type": "object"
+}

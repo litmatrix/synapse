@@ -1,0 +1,1427 @@
+{
+  "$defs": {
+    "BridgePath": {
+      "additionalProperties": false,
+      "description": "A scored path across graph nodes/communities with supporting evidence.",
+      "properties": {
+        "community_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Community Ids",
+          "type": "array"
+        },
+        "crosses_communities": {
+          "default": false,
+          "title": "Crosses Communities",
+          "type": "boolean"
+        },
+        "hops": {
+          "minimum": 1,
+          "title": "Hops",
+          "type": "integer"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "title": "Nodes",
+          "type": "array"
+        },
+        "path_hash": {
+          "title": "Path Hash",
+          "type": "string"
+        },
+        "path_kind": {
+          "default": "direct",
+          "enum": [
+            "direct",
+            "multi_hop"
+          ],
+          "title": "Path Kind",
+          "type": "string"
+        },
+        "rank": {
+          "default": 0,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "score_components": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Score Components",
+          "type": "object"
+        },
+        "source_anchors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Anchors",
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/BridgePathStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "supporting_claims": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supporting Claims",
+          "type": "array"
+        },
+        "supporting_documents": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supporting Documents",
+          "type": "array"
+        },
+        "supporting_evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supporting Evidence",
+          "type": "array"
+        },
+        "supporting_pmids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Supporting Pmids",
+          "type": "array"
+        },
+        "target_anchors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Anchors",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path_hash",
+        "nodes",
+        "hops",
+        "score"
+      ],
+      "title": "BridgePath",
+      "type": "object"
+    },
+    "BridgePathStep": {
+      "additionalProperties": false,
+      "description": "One traversed graph edge in a bridge path.",
+      "properties": {
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "weight": {
+          "title": "Weight",
+          "type": "number"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "kind",
+        "weight"
+      ],
+      "title": "BridgePathStep",
+      "type": "object"
+    },
+    "Community": {
+      "description": "One deterministic graph community.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Members",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "Community",
+      "type": "object"
+    },
+    "DiscoveryPattern": {
+      "additionalProperties": false,
+      "description": "Evidence-backed contradiction, gap, or cross-domain transfer record.",
+      "properties": {
+        "claim_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Claim Keys",
+          "type": "array"
+        },
+        "concepts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Concepts",
+          "type": "array"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "document_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Document Ids",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/PatternEvidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "contradiction",
+            "gap",
+            "cross_domain_transfer"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "object": {
+          "title": "Object",
+          "type": "string"
+        },
+        "pattern_id": {
+          "title": "Pattern Id",
+          "type": "string"
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relation"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern_id",
+        "kind",
+        "title",
+        "summary",
+        "score",
+        "confidence",
+        "subject",
+        "object",
+        "evidence"
+      ],
+      "title": "DiscoveryPattern",
+      "type": "object"
+    },
+    "EvidenceSpan": {
+      "additionalProperties": false,
+      "description": "Verified source span supporting an extracted concept or claim.",
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "document_end_offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document End Offset"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "document_start_offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Start Offset"
+        },
+        "end_char": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Char"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "quote_hash": {
+          "default": "",
+          "maxLength": 64,
+          "title": "Quote Hash",
+          "type": "string"
+        },
+        "section_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Index"
+        },
+        "start_char": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Char"
+        },
+        "verification_method": {
+          "default": "exact",
+          "title": "Verification Method",
+          "type": "string"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "chunk_index",
+        "quote"
+      ],
+      "title": "EvidenceSpan",
+      "type": "object"
+    },
+    "LocalBridge": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_count": {
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "concept": {
+          "title": "Concept",
+          "type": "string"
+        },
+        "concept_type": {
+          "title": "Concept Type",
+          "type": "string"
+        },
+        "document_count": {
+          "title": "Document Count",
+          "type": "integer"
+        },
+        "document_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Document Ids",
+          "type": "array"
+        },
+        "mention_count": {
+          "title": "Mention Count",
+          "type": "integer"
+        },
+        "normalized_name": {
+          "title": "Normalized Name",
+          "type": "string"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "supporting_claims": {
+          "items": {
+            "$ref": "#/$defs/LocalClaimEvidence"
+          },
+          "title": "Supporting Claims",
+          "type": "array"
+        }
+      },
+      "required": [
+        "concept",
+        "normalized_name",
+        "concept_type",
+        "score",
+        "document_count",
+        "document_ids",
+        "mention_count",
+        "claim_count"
+      ],
+      "title": "LocalBridge",
+      "type": "object"
+    },
+    "LocalChunkEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk_index": {
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "document_title": {
+          "title": "Document Title",
+          "type": "string"
+        },
+        "embedding_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Embedding Model"
+        },
+        "lexical_score": {
+          "default": 0.0,
+          "title": "Lexical Score",
+          "type": "number"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        },
+        "semantic_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Semantic Score"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "document_title",
+        "chunk_index",
+        "score",
+        "text"
+      ],
+      "title": "LocalChunkEvidence",
+      "type": "object"
+    },
+    "LocalClaimEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk_index": {
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "evidence_quote": {
+          "title": "Evidence Quote",
+          "type": "string"
+        },
+        "object": {
+          "title": "Object",
+          "type": "string"
+        },
+        "polarity": {
+          "default": "positive",
+          "title": "Polarity",
+          "type": "string"
+        },
+        "predicate": {
+          "title": "Predicate",
+          "type": "string"
+        },
+        "qualifiers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "subject",
+        "predicate",
+        "object",
+        "confidence",
+        "chunk_index",
+        "evidence_quote"
+      ],
+      "title": "LocalClaimEvidence",
+      "type": "object"
+    },
+    "LocalDiscoveryReport": {
+      "additionalProperties": false,
+      "properties": {
+        "bridge_paths": {
+          "items": {
+            "$ref": "#/$defs/BridgePath"
+          },
+          "title": "Bridge Paths",
+          "type": "array"
+        },
+        "bridges": {
+          "items": {
+            "$ref": "#/$defs/LocalBridge"
+          },
+          "title": "Bridges",
+          "type": "array"
+        },
+        "communities": {
+          "items": {
+            "$ref": "#/$defs/Community"
+          },
+          "title": "Communities",
+          "type": "array"
+        },
+        "document_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Document Ids",
+          "type": "array"
+        },
+        "domain_profile": {
+          "title": "Domain Profile",
+          "type": "string"
+        },
+        "domain_profile_version": {
+          "default": "1",
+          "title": "Domain Profile Version",
+          "type": "string"
+        },
+        "evidence_chunks": {
+          "items": {
+            "$ref": "#/$defs/LocalChunkEvidence"
+          },
+          "title": "Evidence Chunks",
+          "type": "array"
+        },
+        "generated_at": {
+          "title": "Generated At",
+          "type": "string"
+        },
+        "graph": {
+          "$ref": "#/$defs/LocalGraphSummary"
+        },
+        "graph_version": {
+          "default": "local-graph-v1",
+          "title": "Graph Version",
+          "type": "string"
+        },
+        "hypotheses": {
+          "items": {
+            "$ref": "#/$defs/LocalHypothesis"
+          },
+          "title": "Hypotheses",
+          "type": "array"
+        },
+        "pattern_version": {
+          "default": "pattern-v1",
+          "title": "Pattern Version",
+          "type": "string"
+        },
+        "patterns": {
+          "items": {
+            "$ref": "#/$defs/DiscoveryPattern"
+          },
+          "title": "Patterns",
+          "type": "array"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "relevant_concepts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Relevant Concepts",
+          "type": "array"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "local-discovery-v1",
+          "default": "local-discovery-v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "scoring_profile_hash": {
+          "default": "",
+          "title": "Scoring Profile Hash",
+          "type": "string"
+        },
+        "semantic_edges": {
+          "items": {
+            "$ref": "#/$defs/SemanticEdge"
+          },
+          "title": "Semantic Edges",
+          "type": "array"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "validation_plan_version": {
+          "default": "validation-plan-v1",
+          "title": "Validation Plan Version",
+          "type": "string"
+        },
+        "validation_template": {
+          "default": "",
+          "title": "Validation Template",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "run_id",
+        "query",
+        "domain_profile",
+        "document_ids",
+        "generated_at",
+        "summary",
+        "hypotheses",
+        "graph"
+      ],
+      "title": "LocalDiscoveryReport",
+      "type": "object"
+    },
+    "LocalEvidenceReference": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "document_id": {
+          "minimum": 1,
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "chunk_index",
+        "quote"
+      ],
+      "title": "LocalEvidenceReference",
+      "type": "object"
+    },
+    "LocalGraphSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_count": {
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "community_count": {
+          "default": 0,
+          "title": "Community Count",
+          "type": "integer"
+        },
+        "concept_count": {
+          "title": "Concept Count",
+          "type": "integer"
+        },
+        "document_count": {
+          "title": "Document Count",
+          "type": "integer"
+        },
+        "graph_edges": {
+          "title": "Graph Edges",
+          "type": "integer"
+        },
+        "graph_nodes": {
+          "title": "Graph Nodes",
+          "type": "integer"
+        },
+        "semantic_edge_count": {
+          "default": 0,
+          "title": "Semantic Edge Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_count",
+        "concept_count",
+        "claim_count",
+        "graph_nodes",
+        "graph_edges"
+      ],
+      "title": "LocalGraphSummary",
+      "type": "object"
+    },
+    "LocalHypothesis": {
+      "additionalProperties": false,
+      "properties": {
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/LocalEvidenceReference"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "mechanism_chain": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "title": "Mechanism Chain",
+          "type": "array"
+        },
+        "rationale": {
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "statement": {
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        },
+        "structured_plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StructuredValidationPlan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "validation_plan": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Validation Plan",
+          "type": "array"
+        }
+      },
+      "required": [
+        "statement",
+        "mechanism_chain",
+        "rationale",
+        "confidence",
+        "evidence"
+      ],
+      "title": "LocalHypothesis",
+      "type": "object"
+    },
+    "PatternEvidence": {
+      "additionalProperties": false,
+      "description": "One grounded quote supporting a detected discovery pattern.",
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "claim_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Key"
+        },
+        "claim_polarity": {
+          "default": "positive",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral",
+            "mixed"
+          ],
+          "title": "Claim Polarity",
+          "type": "string"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence"
+        },
+        "document_id": {
+          "minimum": 1,
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "effective_polarity": {
+          "default": "neutral",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral"
+          ],
+          "title": "Effective Polarity",
+          "type": "string"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predicate"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "relation_polarity": {
+          "default": "neutral",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral"
+          ],
+          "title": "Relation Polarity",
+          "type": "string"
+        },
+        "role": {
+          "default": "support",
+          "title": "Role",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        }
+      },
+      "required": [
+        "document_id",
+        "chunk_index",
+        "quote"
+      ],
+      "title": "PatternEvidence",
+      "type": "object"
+    },
+    "SemanticEdge": {
+      "description": "One weighted semantic similarity edge between embedded targets.",
+      "properties": {
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": -1.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "source_id": {
+          "minLength": 1,
+          "title": "Source Id",
+          "type": "string"
+        },
+        "source_kind": {
+          "minLength": 1,
+          "title": "Source Kind",
+          "type": "string"
+        },
+        "target_id": {
+          "minLength": 1,
+          "title": "Target Id",
+          "type": "string"
+        },
+        "target_kind": {
+          "minLength": 1,
+          "title": "Target Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_kind",
+        "source_id",
+        "target_kind",
+        "target_id",
+        "score",
+        "model"
+      ],
+      "title": "SemanticEdge",
+      "type": "object"
+    },
+    "StructuredValidationPlan": {
+      "additionalProperties": false,
+      "description": "Domain-neutral structured validation plan aligned to a template.",
+      "properties": {
+        "objective": {
+          "minLength": 1,
+          "title": "Objective",
+          "type": "string"
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/ValidationPlanSection"
+          },
+          "minItems": 1,
+          "title": "Sections",
+          "type": "array"
+        }
+      },
+      "required": [
+        "objective",
+        "sections"
+      ],
+      "title": "StructuredValidationPlan",
+      "type": "object"
+    },
+    "ValidationEvidenceReference": {
+      "additionalProperties": false,
+      "description": "Grounded evidence reference for a structured validation plan item.",
+      "properties": {
+        "chunk_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk Index"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "pmid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pmid"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quote"
+        }
+      },
+      "title": "ValidationEvidenceReference",
+      "type": "object"
+    },
+    "ValidationPlanItem": {
+      "additionalProperties": false,
+      "description": "One concrete item inside a structured validation plan section.",
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/ValidationEvidenceReference"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "linked_steps": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Linked Steps",
+          "type": "array"
+        },
+        "pmids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pmids",
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "description"
+      ],
+      "title": "ValidationPlanItem",
+      "type": "object"
+    },
+    "ValidationPlanSection": {
+      "additionalProperties": false,
+      "description": "One named section of a structured validation plan.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ValidationPlanItem"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ValidationPlanSection",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "audit_bundle_hash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Audit Bundle Hash"
+    },
+    "audit_bundle_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Audit Bundle Path"
+    },
+    "audit_bundle_schema_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Audit Bundle Schema Version"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created At"
+    },
+    "document_ids": {
+      "items": {
+        "type": "integer"
+      },
+      "title": "Document Ids",
+      "type": "array"
+    },
+    "domain_profile": {
+      "title": "Domain Profile",
+      "type": "string"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Finished At"
+    },
+    "hypothesis_count": {
+      "default": 0,
+      "title": "Hypothesis Count",
+      "type": "integer"
+    },
+    "pattern_count": {
+      "default": 0,
+      "title": "Pattern Count",
+      "type": "integer"
+    },
+    "query": {
+      "title": "Query",
+      "type": "string"
+    },
+    "report": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalDiscoveryReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "report_json_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Report Json Path"
+    },
+    "report_markdown_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Report Markdown Path"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "local-run-v1",
+      "default": "local-run-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Started At"
+    },
+    "status": {
+      "title": "Status",
+      "type": "string"
+    },
+    "warning_count": {
+      "default": 0,
+      "title": "Warning Count",
+      "type": "integer"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "run_id",
+    "query",
+    "domain_profile",
+    "status"
+  ],
+  "title": "LocalRunV1",
+  "type": "object"
+}

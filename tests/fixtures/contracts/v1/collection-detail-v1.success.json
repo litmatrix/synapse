@@ -1,0 +1,71 @@
+{
+  "collection": {
+    "archived": false,
+    "archived_at": null,
+    "created_at": "2026-01-01T00:00:00+00:00",
+    "description": "Thermal projects",
+    "id": "col-1",
+    "kind": "project",
+    "local_run_count": 0,
+    "name": "Battery Safety",
+    "note_count": 1,
+    "paper_count": 1,
+    "pipeline_run_count": 1,
+    "tag_count": 1,
+    "updated_at": "2026-01-01T00:00:00+00:00"
+  },
+  "notes": [
+    {
+      "body": "Run validation tests.",
+      "created_at": "2026-01-01T00:00:00+00:00",
+      "id": "note-1",
+      "target_id": "col-1",
+      "target_kind": "collection",
+      "title": "Plan",
+      "updated_at": "2026-01-01T00:00:00+00:00"
+    }
+  ],
+  "papers": [
+    {
+      "added_at": "2026-01-01T00:00:00+00:00",
+      "doi": "10.1000/test",
+      "note_count": 1,
+      "paper_id": 101,
+      "pmid": "101",
+      "position": 0,
+      "pub_year": 2024,
+      "saved_at": "2026-01-01T00:00:00+00:00",
+      "saved_paper_id": "saved-1",
+      "source": "pubmed",
+      "tags": [
+        {
+          "color": "#ffaa00",
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "id": "tag-1",
+          "name": "Thermal Safety",
+          "normalized_name": "thermal safety"
+        }
+      ],
+      "title": "Coolant Flow Study"
+    }
+  ],
+  "runs": [
+    {
+      "label": "fish oil -> raynaud",
+      "linked_at": "2026-01-01T00:00:00+00:00",
+      "run_id": "run-1",
+      "run_kind": "pipeline",
+      "status": "completed"
+    }
+  ],
+  "schema_version": "collection-detail-v1",
+  "tags": [
+    {
+      "color": "#ffaa00",
+      "created_at": "2026-01-01T00:00:00+00:00",
+      "id": "tag-1",
+      "name": "Thermal Safety",
+      "normalized_name": "thermal safety"
+    }
+  ]
+}

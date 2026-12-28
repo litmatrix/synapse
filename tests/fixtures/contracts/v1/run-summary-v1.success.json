@@ -1,0 +1,33 @@
+{
+  "cached": false,
+  "confidence_score": 85.0,
+  "config_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "hypothesis": "Fish oil may improve Raynaud disease.",
+  "hypothesis_id": "hyp-1",
+  "json_path": "/tmp/reports/run-1/dossier.json",
+  "llm_usage": {
+    "calls": 3,
+    "cost_usd": 0.006,
+    "input_tokens": 30,
+    "output_tokens": 15
+  },
+  "markdown_path": "/tmp/reports/run-1/dossier.md",
+  "novelty_score": 90.0,
+  "novelty_status": "novel",
+  "resumed": false,
+  "run_id": "run-1",
+  "schema_version": "run-summary-v1",
+  "stages": {
+    "dossier": "completed",
+    "retrieval": "completed"
+  },
+  "status": "completed",
+  "top_bridge": {
+    "entity_id": "MESH:D013931",
+    "novelty_flag": true,
+    "paper_count_a": 2,
+    "paper_count_c": 2,
+    "rank": 1,
+    "score": 0.9
+  }
+}

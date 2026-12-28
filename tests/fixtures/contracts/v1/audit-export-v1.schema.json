@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bundle_hash": {
+      "title": "Bundle Hash",
+      "type": "string"
+    },
+    "bundle_path": {
+      "title": "Bundle Path",
+      "type": "string"
+    },
+    "bundle_schema_version": {
+      "title": "Bundle Schema Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "audit-export-v1",
+      "default": "audit-export-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "subject_id": {
+      "title": "Subject Id",
+      "type": "string"
+    },
+    "subject_kind": {
+      "title": "Subject Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "subject_kind",
+    "subject_id",
+    "bundle_path",
+    "bundle_hash",
+    "bundle_schema_version"
+  ],
+  "title": "AuditExportV1",
+  "type": "object"
+}

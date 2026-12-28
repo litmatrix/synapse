@@ -1,0 +1,616 @@
+"""Versioned machine-readable CLI output contracts and serialization helpers."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from synapse.core.audit import AuditBundleError, AuditVerificationReport
+from synapse.core.diff import DiffError, DiffReport
+from synapse.core.ingestion import IngestionError
+from synapse.core.local_corpus import LocalDiscoveryReport
+from synapse.eval.metrics import EvaluationReport
+from synapse.eval.pattern_cases import PatternBenchmarkReport
+from synapse.pipeline.runner import PipelineError, PipelineResult
+from synapse.services.audit import AuditExportResult
+from synapse.services.evidence_trail import EvidenceTrailView
+from synapse.services.library import (
+    CollectionDetail,
+    CollectionPaperSummary,
+    CollectionRunSummary,
+    CollectionSummary,
+    NoteSummary,
+    SavedPaperSummary,
+    TagSummary,
+)
+from synapse.services.local_corpus import (
+    IngestionJobSummary,
+    LocalCorpusError,
+    LocalDocumentSummary,
+    LocalRunDetail,
+)
+
+CLI_JSON_SCHEMA_VERSION: Literal["cli-json-v1"] = "cli-json-v1"
+
+ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "audit_bundle_failed",
+        "audit_verification_failed",
+        "collection_not_found",
+        "diff_failed",
+        "dossier_invalid",
+        "document_not_found",
+        "evaluation_failed",
+        "ingestion_failed",
+        "ingestion_job_not_found",
+        "invalid_argument",
+        "invalid_audit_bundle",
+        "invalid_json",
+        "invalid_snapshot_section",
+        "local_corpus_error",
+        "local_discovery_failed",
+        "note_not_found",
+        "not_found",
+        "paper_not_found",
+        "pattern_evaluation_failed",
+        "pipeline_cancelled",
+        "pipeline_failed",
+        "profile_not_found",
+        "profile_override_invalid",
+        "report_invalid",
+        "run_kind_mismatch",
+        "run_not_found",
+        "saved_paper_not_found",
+        "subject_not_completed",
+        "tag_not_found",
+        "unexpected_error",
+        "validation_error",
+    }
+)
+
+ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
+    "audit_bundle_failed": "Audit bundle export or generation failed.",
+    "audit_verification_failed": "Audit bundle verification reported failed checks.",
+    "collection_not_found": "Collection id was not found.",
+    "diff_failed": "Run/report diff could not be built.",
+    "dossier_invalid": "Stored pipeline dossier is missing or invalid.",
+    "document_not_found": "Local document was not found.",
+    "evaluation_failed": "Evaluation completed with failed cases.",
+    "ingestion_failed": "Document ingestion/parsing failed.",
+    "ingestion_job_not_found": "Ingestion queue job was not found.",
+    "invalid_argument": "Command arguments or values are invalid.",
+    "invalid_audit_bundle": "Audit bundle is missing, malformed, or inconsistent.",
+    "invalid_json": "Input JSON could not be parsed.",
+    "invalid_snapshot_section": "Diff snapshot section is malformed.",
+    "local_corpus_error": "Local corpus command failed.",
+    "local_discovery_failed": "Local corpus discovery failed.",
+    "note_not_found": "Note id was not found.",
+    "not_found": "Requested resource was not found.",
+    "paper_not_found": "Paper id was not found.",
+    "pattern_evaluation_failed": "Pattern benchmark completed with missing or unexpected patterns.",
+    "pipeline_cancelled": "Pipeline was cancelled.",
+    "pipeline_failed": "Pipeline failed during stage execution.",
+    "profile_not_found": "Domain profile was not found.",
+    "profile_override_invalid": "Domain profile override JSON or merge was invalid.",
+    "report_invalid": "Stored local discovery report is missing or invalid.",
+    "run_kind_mismatch": "Diff operands have different run kinds.",
+    "run_not_found": "Pipeline or local run id was not found.",
+    "saved_paper_not_found": "Saved paper id was not found.",
+    "subject_not_completed": "Run is not completed.",
+    "tag_not_found": "Tag id or name was not found.",
+    "unexpected_error": "Unexpected command failure.",
+    "validation_error": "Input failed validation.",
+}
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CliInputError(ValueError):
+    """Structured input error used by CLI helpers."""
+
+    def __init__(
+        self, code: str, message: str, *, details: Mapping[str, Any] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = canonical_error_code(code)
+        self.details = dict(details or {})
+
+
+class CliError(_StrictModel):
+    code: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    message: str = Field(min_length=1, max_length=4000)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class CliEnvelope(_StrictModel):
+    schema_version: Literal["cli-json-v1"] = CLI_JSON_SCHEMA_VERSION
+    command: str = Field(min_length=1)
+    ok: bool
+    data: dict[str, Any] | None = None
+    error: CliError | None = None
+
+    @model_validator(mode="after")
+    def _validate_consistency(self) -> CliEnvelope:
+        if self.ok and self.error is not None:
+            raise ValueError("successful response must not include an error")
+        if self.ok and self.data is None:
+            raise ValueError("successful response must include data")
+        if not self.ok and self.error is None:
+            raise ValueError("failed response must include an error")
+        return self
+
+
+class TopBridgeSummaryV1(_StrictModel):
+    entity_id: str
+    rank: int
+    score: float
+    paper_count_a: int
+    paper_count_c: int
+    novelty_flag: bool
+
+
+class RunUsageV1(_StrictModel):
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class RunSummaryV1(_StrictModel):
+    schema_version: Literal["run-summary-v1"] = "run-summary-v1"
+    run_id: str
+    config_hash: str
+    status: str
+    cached: bool = False
+    resumed: bool = False
+    hypothesis_id: str | None = None
+    hypothesis: str | None = None
+    confidence_score: float | None = None
+    novelty_score: float | None = None
+    novelty_status: str | None = None
+    top_bridge: TopBridgeSummaryV1 | None = None
+    json_path: str | None = None
+    markdown_path: str | None = None
+    stages: dict[str, str] = Field(default_factory=dict)
+    llm_usage: RunUsageV1 = Field(default_factory=RunUsageV1)
+
+
+class IngestionJobViewV1(_StrictModel):
+    job_id: str
+    filename: str
+    media_type: str
+    content_sha256: str
+    byte_size: int
+    status: str
+    document_id: int | None = None
+    ocr_used: bool = False
+    pages_processed: int = 0
+    total_pages: int | None = None
+    warnings: list[str] = Field(default_factory=list)
+    parsed_metadata: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    created_at: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    deduplicated: bool = False
+
+
+class IngestionJobsV1(_StrictModel):
+    schema_version: Literal["ingestion-jobs-v1"] = "ingestion-jobs-v1"
+    jobs: list[IngestionJobViewV1] = Field(default_factory=list)
+    count: int = 0
+    failed_count: int = 0
+
+
+class CorpusDocumentViewV1(_StrictModel):
+    document_id: int
+    job_id: str
+    filename: str
+    media_type: str
+    title: str
+    authors: list[str] = Field(default_factory=list)
+    publication_year: int | None = None
+    doi: str | None = None
+    section_count: int = 0
+    chunk_count: int = 0
+    reference_count: int = 0
+    concept_count: int = 0
+    claim_count: int = 0
+    ocr_used: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    knowledge_extracted: bool = False
+
+
+class CorpusListV1(_StrictModel):
+    schema_version: Literal["corpus-list-v1"] = "corpus-list-v1"
+    documents: list[CorpusDocumentViewV1] = Field(default_factory=list)
+    jobs: list[IngestionJobViewV1] = Field(default_factory=list)
+
+
+class LocalRunV1(_StrictModel):
+    schema_version: Literal["local-run-v1"] = "local-run-v1"
+    run_id: str
+    query: str
+    domain_profile: str
+    document_ids: list[int] = Field(default_factory=list)
+    status: str
+    hypothesis_count: int = 0
+    pattern_count: int = 0
+    warning_count: int = 0
+    created_at: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    report_json_path: str | None = None
+    report_markdown_path: str | None = None
+    audit_bundle_path: str | None = None
+    audit_bundle_hash: str | None = None
+    audit_bundle_schema_version: str | None = None
+    error: str | None = None
+    report: LocalDiscoveryReport | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AuditExportV1(_StrictModel):
+    schema_version: Literal["audit-export-v1"] = "audit-export-v1"
+    subject_kind: str
+    subject_id: str
+    bundle_path: str
+    bundle_hash: str
+    bundle_schema_version: str
+
+
+class AuditCheckErrorV1(_StrictModel):
+    code: str
+    message: str
+    location: str | None = None
+
+
+class AuditVerificationV1(_StrictModel):
+    schema_version: Literal["audit-verification-v1"] = "audit-verification-v1"
+    verified: bool
+    bundle_schema_version: str | None = None
+    subject_id: str | None = None
+    bundle_hash: str | None = None
+    expected_bundle_hash: str | None = None
+    checks: list[str] = Field(default_factory=list)
+    errors: list[AuditCheckErrorV1] = Field(default_factory=list)
+    error_codes: list[str] = Field(default_factory=list)
+
+
+class CollectionListViewV1(_StrictModel):
+    schema_version: Literal["collection-list-v1"] = "collection-list-v1"
+    collections: list[CollectionSummary] = Field(default_factory=list)
+
+
+class CollectionDetailViewV1(_StrictModel):
+    schema_version: Literal["collection-detail-v1"] = "collection-detail-v1"
+    collection: CollectionSummary
+    papers: list[CollectionPaperSummary] = Field(default_factory=list)
+    tags: list[TagSummary] = Field(default_factory=list)
+    notes: list[NoteSummary] = Field(default_factory=list)
+    runs: list[CollectionRunSummary] = Field(default_factory=list)
+
+
+class SavedPaperListViewV1(_StrictModel):
+    schema_version: Literal["saved-paper-list-v1"] = "saved-paper-list-v1"
+    saved_papers: list[SavedPaperSummary] = Field(default_factory=list)
+
+
+class TagListViewV1(_StrictModel):
+    schema_version: Literal["tag-list-v1"] = "tag-list-v1"
+    tags: list[TagSummary] = Field(default_factory=list)
+
+
+class NoteListViewV1(_StrictModel):
+    schema_version: Literal["note-list-v1"] = "note-list-v1"
+    notes: list[NoteSummary] = Field(default_factory=list)
+
+
+class LibraryMutationV1(_StrictModel):
+    schema_version: Literal["library-mutation-v1"] = "library-mutation-v1"
+    command: str
+    action: str
+    resource_kind: str
+    resource_id: str | None = None
+    status: Literal["ok"] = "ok"
+    collection: CollectionSummary | None = None
+    saved_paper: SavedPaperSummary | None = None
+    collection_paper: CollectionPaperSummary | None = None
+    tag: TagSummary | None = None
+    note: NoteSummary | None = None
+    run: CollectionRunSummary | None = None
+
+
+CONTRACT_MODELS: dict[str, type[BaseModel]] = {
+    "cli-json-v1": CliEnvelope,
+    "run-summary-v1": RunSummaryV1,
+    "ingestion-jobs-v1": IngestionJobsV1,
+    "corpus-list-v1": CorpusListV1,
+    "local-run-v1": LocalRunV1,
+    "audit-export-v1": AuditExportV1,
+    "audit-verification-v1": AuditVerificationV1,
+    "collection-list-v1": CollectionListViewV1,
+    "collection-detail-v1": CollectionDetailViewV1,
+    "saved-paper-list-v1": SavedPaperListViewV1,
+    "tag-list-v1": TagListViewV1,
+    "note-list-v1": NoteListViewV1,
+    "library-mutation-v1": LibraryMutationV1,
+    "diff-v1": DiffReport,
+    "evidence-trail-v1": EvidenceTrailView,
+    "eval-v1": EvaluationReport,
+    "pattern-eval-v1": PatternBenchmarkReport,
+}
+
+
+def canonical_error_code(code: str) -> str:
+    if code in ERROR_CODES:
+        return code
+    return "unexpected_error"
+
+
+def make_cli_error(
+    code: str,
+    message: str,
+    *,
+    details: Mapping[str, Any] | None = None,
+) -> CliError:
+    normalized = canonical_error_code(code)
+    safe_details = dict(details or {})
+    if normalized != code:
+        safe_details["original_code"] = code
+    text = " ".join(str(message).split()) or normalized
+    return CliError(
+        code=normalized,
+        message=text[:4000],
+        details=safe_details,
+    )
+
+
+def error_from_exception(
+    exc: Exception,
+    *,
+    not_found_code: str = "not_found",
+    fallback_code: str = "unexpected_error",
+    details: Mapping[str, Any] | None = None,
+) -> CliError:
+    """Map domain exceptions to stable machine-readable error codes."""
+    extra = dict(details or {})
+    if isinstance(exc, PipelineError):
+        extra.update({"run_id": exc.run_id, "stage": exc.stage})
+        return make_cli_error("pipeline_failed", str(exc), details=extra)
+    if isinstance(exc, AuditBundleError):
+        if exc.code in {"run_not_found", "subject_not_completed"}:
+            return make_cli_error(exc.code, str(exc), details=extra)
+        extra["reason_code"] = exc.code
+        return make_cli_error("invalid_audit_bundle", str(exc), details=extra)
+    if isinstance(exc, DiffError):
+        if exc.code in ERROR_CODES:
+            return make_cli_error(exc.code, str(exc), details=extra)
+        extra["reason_code"] = exc.code
+        return make_cli_error("diff_failed", str(exc), details=extra)
+    if isinstance(exc, LocalCorpusError):
+        return make_cli_error("local_corpus_error", str(exc), details=extra)
+    if isinstance(exc, IngestionError):
+        return make_cli_error("ingestion_failed", str(exc), details=extra)
+    if isinstance(exc, CliInputError):
+        return make_cli_error(exc.code, str(exc), details={**exc.details, **extra})
+    explicit_code = getattr(exc, "code", None)
+    if isinstance(explicit_code, str) and explicit_code in ERROR_CODES:
+        return make_cli_error(explicit_code, str(exc), details=extra)
+    if isinstance(exc, LookupError):
+        return make_cli_error(not_found_code, str(exc), details=extra)
+    if isinstance(exc, ValidationError):
+        return make_cli_error("validation_error", str(exc), details=extra)
+    if isinstance(exc, ValueError):
+        return make_cli_error(fallback_code, str(exc), details=extra)
+    if isinstance(exc, OSError):
+        return make_cli_error(fallback_code, str(exc), details=extra)
+    return make_cli_error("unexpected_error", str(exc), details=extra)
+
+
+def _model_dump(value: BaseModel | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(value, BaseModel):
+        return dict(value.model_dump(mode="json"))
+    return dict(value)
+
+
+def make_success_envelope(
+    command: str,
+    data: BaseModel | Mapping[str, Any],
+) -> CliEnvelope:
+    return CliEnvelope(
+        command=command,
+        ok=True,
+        data=_model_dump(data),
+        error=None,
+    )
+
+
+def make_failure_envelope(
+    command: str,
+    error: CliError,
+    *,
+    data: BaseModel | Mapping[str, Any] | None = None,
+) -> CliEnvelope:
+    return CliEnvelope(
+        command=command,
+        ok=False,
+        data=_model_dump(data) if data is not None else None,
+        error=error,
+    )
+
+
+def render_contract_json(value: BaseModel | Mapping[str, Any]) -> str:
+    data = _model_dump(value)
+    return (
+        json.dumps(
+            data,
+            indent=2,
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        + "\n"
+    )
+
+
+def render_cli_success(command: str, data: BaseModel | Mapping[str, Any]) -> str:
+    return render_contract_json(make_success_envelope(command, data))
+
+
+def render_cli_failure(
+    command: str,
+    error: CliError,
+    *,
+    data: BaseModel | Mapping[str, Any] | None = None,
+) -> str:
+    return render_contract_json(make_failure_envelope(command, error, data=data))
+
+
+def build_run_summary(result: PipelineResult) -> RunSummaryV1:
+    top_bridge: TopBridgeSummaryV1 | None = None
+    if isinstance(result.top_bridge, Mapping):
+        top_bridge = TopBridgeSummaryV1.model_validate(dict(result.top_bridge))
+    usage = RunUsageV1.model_validate(dict(result.llm_usage or {}))
+    return RunSummaryV1(
+        run_id=result.run_id,
+        config_hash=result.config_hash,
+        status=result.status,
+        cached=result.cached,
+        resumed=result.resumed,
+        hypothesis_id=result.hypothesis_id,
+        hypothesis=result.hypothesis,
+        confidence_score=result.confidence_score,
+        novelty_score=result.novelty_score,
+        novelty_status=result.novelty_status,
+        top_bridge=top_bridge,
+        json_path=str(result.json_path) if result.json_path is not None else None,
+        markdown_path=(str(result.markdown_path) if result.markdown_path is not None else None),
+        stages=dict(result.stages),
+        llm_usage=usage,
+    )
+
+
+def build_ingestion_jobs(jobs: Sequence[IngestionJobSummary]) -> IngestionJobsV1:
+    views = [IngestionJobViewV1.model_validate(job.model_dump(mode="json")) for job in jobs]
+    return IngestionJobsV1(
+        jobs=views,
+        count=len(views),
+        failed_count=sum(1 for job in views if job.status == "failed"),
+    )
+
+
+def build_corpus_list(
+    documents: Sequence[LocalDocumentSummary],
+    jobs: Sequence[IngestionJobSummary] = (),
+) -> CorpusListV1:
+    return CorpusListV1(
+        documents=[
+            CorpusDocumentViewV1.model_validate(document.model_dump(mode="json"))
+            for document in documents
+        ],
+        jobs=[IngestionJobViewV1.model_validate(job.model_dump(mode="json")) for job in jobs],
+    )
+
+
+def build_local_run_contract(detail: LocalRunDetail) -> LocalRunV1:
+    return LocalRunV1.model_validate(
+        {
+            **detail.model_dump(mode="json"),
+            "schema_version": "local-run-v1",
+        }
+    )
+
+
+def build_audit_export_contract(result: AuditExportResult) -> AuditExportV1:
+    return AuditExportV1(
+        subject_kind=result.subject_kind,
+        subject_id=result.subject_id,
+        bundle_path=result.bundle_path,
+        bundle_hash=result.bundle_hash,
+        bundle_schema_version=result.schema_version,
+    )
+
+
+def build_audit_verification_contract(
+    report: AuditVerificationReport,
+) -> AuditVerificationV1:
+    return AuditVerificationV1(
+        verified=report.verified,
+        bundle_schema_version=report.schema_version,
+        subject_id=report.subject_id,
+        bundle_hash=report.bundle_hash,
+        expected_bundle_hash=report.expected_bundle_hash,
+        checks=list(report.checks),
+        errors=[
+            AuditCheckErrorV1(
+                code=error.code,
+                message=error.message,
+                location=error.location,
+            )
+            for error in report.errors
+        ],
+        error_codes=list(report.error_codes),
+    )
+
+
+def build_collection_list_contract(
+    collections: Sequence[CollectionSummary],
+) -> CollectionListViewV1:
+    return CollectionListViewV1(collections=list(collections))
+
+
+def build_collection_detail_contract(detail: CollectionDetail) -> CollectionDetailViewV1:
+    return CollectionDetailViewV1(
+        collection=detail.collection,
+        papers=list(detail.papers),
+        tags=list(detail.tags),
+        notes=list(detail.notes),
+        runs=list(detail.runs),
+    )
+
+
+def build_saved_paper_list_contract(
+    saved_papers: Sequence[SavedPaperSummary],
+) -> SavedPaperListViewV1:
+    return SavedPaperListViewV1(saved_papers=list(saved_papers))
+
+
+def build_tag_list_contract(tags: Sequence[TagSummary]) -> TagListViewV1:
+    return TagListViewV1(tags=list(tags))
+
+
+def build_note_list_contract(notes: Sequence[NoteSummary]) -> NoteListViewV1:
+    return NoteListViewV1(notes=list(notes))
+
+
+def build_library_mutation_contract(
+    *,
+    command: str,
+    action: str,
+    resource_kind: str,
+    resource_id: str | None = None,
+    collection: CollectionSummary | None = None,
+    saved_paper: SavedPaperSummary | None = None,
+    collection_paper: CollectionPaperSummary | None = None,
+    tag: TagSummary | None = None,
+    note: NoteSummary | None = None,
+    run: CollectionRunSummary | None = None,
+) -> LibraryMutationV1:
+    return LibraryMutationV1(
+        command=command,
+        action=action,
+        resource_kind=resource_kind,
+        resource_id=resource_id,
+        collection=collection,
+        saved_paper=saved_paper,
+        collection_paper=collection_paper,
+        tag=tag,
+        note=note,
+        run=run,
+    )

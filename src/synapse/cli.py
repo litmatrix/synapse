@@ -13,6 +13,28 @@ from rich.console import Console
 
 from synapse import __version__
 from synapse.config import ensure_runtime_dirs, get_settings
+from synapse.contracts import (
+    CliEnvelope,
+    CliError,
+    CliInputError,
+    build_audit_export_contract,
+    build_audit_verification_contract,
+    build_collection_detail_contract,
+    build_collection_list_contract,
+    build_corpus_list,
+    build_ingestion_jobs,
+    build_library_mutation_contract,
+    build_local_run_contract,
+    build_note_list_contract,
+    build_run_summary,
+    build_saved_paper_list_contract,
+    build_tag_list_contract,
+    error_from_exception,
+    make_cli_error,
+    make_failure_envelope,
+    make_success_envelope,
+    render_contract_json,
+)
 from synapse.core.audit import (
     AuditBundleError,
     AuditVerificationReport,
@@ -143,11 +165,65 @@ def _parse_profile_overrides(values: Sequence[str] | None) -> dict[str, Any]:
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"invalid --domain-profile-override JSON: {exc}") from exc
+            raise CliInputError(
+                "profile_override_invalid",
+                f"invalid --domain-profile-override JSON: {exc}",
+            ) from exc
         if not isinstance(parsed, dict):
-            raise ValueError("--domain-profile-override must be a JSON object")
+            raise CliInputError(
+                "profile_override_invalid",
+                "--domain-profile-override must be a JSON object",
+            )
         merged = _merge_mapping(merged, parsed)
     return merged
+
+
+def _emit_json_envelope(envelope: CliEnvelope) -> None:
+    typer.echo(render_contract_json(envelope), nl=False)
+
+
+def _emit_json_success(command: str, data: Any) -> None:
+    _emit_json_envelope(make_success_envelope(command, data))
+
+
+def _emit_json_failure(
+    command: str,
+    error: CliError,
+    *,
+    data: Any | None = None,
+) -> None:
+    _emit_json_envelope(
+        make_failure_envelope(
+            command,
+            error,
+            data=data,
+        )
+    )
+
+
+def _exit_domain_error(
+    exc: Exception,
+    *,
+    command: str,
+    json_output: bool,
+    not_found_code: str = "not_found",
+    fallback_code: str = "unexpected_error",
+    human_message: str | None = None,
+    details: Mapping[str, Any] | None = None,
+) -> None:
+    if json_output:
+        _emit_json_failure(
+            command,
+            error_from_exception(
+                exc,
+                not_found_code=not_found_code,
+                fallback_code=fallback_code,
+                details=details,
+            ),
+        )
+    else:
+        summary_console.print(human_message if human_message is not None else f"Error: {exc}")
+    raise typer.Exit(code=1)
 
 
 def _resolve_retrieval_mode(
@@ -592,6 +668,7 @@ def run(
     output_dir: Path | None = typer.Option(None, "--output-dir"),  # noqa: B008
     json_out: Path | None = typer.Option(None, "--json-out"),  # noqa: B008
     markdown_out: Path | None = typer.Option(None, "--markdown-out"),  # noqa: B008
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
     resume: str | None = typer.Option(None, "--resume", help="Resume an existing run ID."),
     force: bool = typer.Option(
         False, "--force", help="Create a new run even if a cached run matches."
@@ -830,18 +907,29 @@ def run(
         result = runner.run(run_config, resume_run_id=resume, force=force)
         json_copy = _copy_artifact(result.json_path, json_out) if json_out else None
         markdown_copy = _copy_artifact(result.markdown_path, markdown_out) if markdown_out else None
-        _print_result(result)
-        if json_copy is not None:
-            summary_console.print(f"JSON output: {json_copy}")
-        if markdown_copy is not None:
-            summary_console.print(f"Markdown output: {markdown_copy}")
+        if json_output:
+            _emit_json_success("run", build_run_summary(result))
+        else:
+            _print_result(result)
+            if json_copy is not None:
+                summary_console.print(f"JSON output: {json_copy}")
+            if markdown_copy is not None:
+                summary_console.print(f"Markdown output: {markdown_copy}")
     except PipelineError as exc:
+        if json_output:
+            _emit_json_failure("run", error_from_exception(exc))
+            raise typer.Exit(code=1) from exc
         summary_console.print(f"Pipeline failed at stage {exc.stage} (run {exc.run_id}): {exc}")
         summary_console.print(f"Resume with: synapse run --resume {exc.run_id}")
         raise typer.Exit(code=1) from exc
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="run",
+            json_output=json_output,
+            fallback_code="invalid_argument",
+            human_message=f"Error: {exc}",
+        )
     finally:
         if engine is not None:
             engine.dispose()
@@ -925,6 +1013,7 @@ def evaluate(
     max_cost_usd: float | None = typer.Option(None, "--max-cost-usd"),
     model: str | None = typer.Option(None, "--model"),
     critic_model: str | None = typer.Option(None, "--critic-model"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
     verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
 ) -> None:
     """Run the Swanson benchmark evaluation and write JSON/Markdown reports."""
@@ -939,15 +1028,34 @@ def evaluate(
                 pattern_report,
                 destination,
             )
-            _print_pattern_evaluation_result(
-                pattern_report,
-                pattern_json,
-                pattern_markdown,
-            )
-            if (
+            failed = (
                 pattern_report.metrics.failed_cases > 0
                 or pattern_report.metrics.matched_total < pattern_report.metrics.expected_total
-            ):
+            )
+            if json_output:
+                if failed:
+                    _emit_json_failure(
+                        "eval",
+                        make_cli_error(
+                            "pattern_evaluation_failed",
+                            "pattern evaluation did not meet expected patterns",
+                            details={
+                                "failed_cases": pattern_report.metrics.failed_cases,
+                                "matched_total": pattern_report.metrics.matched_total,
+                                "expected_total": pattern_report.metrics.expected_total,
+                            },
+                        ),
+                        data=pattern_report,
+                    )
+                else:
+                    _emit_json_success("eval", pattern_report)
+            else:
+                _print_pattern_evaluation_result(
+                    pattern_report,
+                    pattern_json,
+                    pattern_markdown,
+                )
+            if failed:
                 raise typer.Exit(code=1)
             return
         engine = create_db_engine(settings.db.url)
@@ -968,12 +1076,32 @@ def evaluate(
         report = runner.run(case_ids=case, fresh=fresh, budget=budget)
         json_path = destination / "evaluation_report.json"
         markdown_path = destination / "evaluation_report.md"
-        _print_evaluation_result(report, json_path, markdown_path)
-        if report.metrics.failed_cases > 0:
+        failed = report.metrics.failed_cases > 0
+        if json_output:
+            if failed:
+                _emit_json_failure(
+                    "eval",
+                    make_cli_error(
+                        "evaluation_failed",
+                        "evaluation completed with failed cases",
+                        details={"failed_cases": report.metrics.failed_cases},
+                    ),
+                    data=report,
+                )
+            else:
+                _emit_json_success("eval", report)
+        else:
+            _print_evaluation_result(report, json_path, markdown_path)
+        if failed:
             raise typer.Exit(code=1)
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="eval",
+            json_output=json_output,
+            fallback_code="invalid_argument",
+            human_message=f"Error: {exc}",
+        )
     finally:
         if engine is not None:
             engine.dispose()
@@ -1043,6 +1171,7 @@ def corpus_add(
     process: bool = typer.Option(
         True, "--process/--no-process", help="Parse newly queued files immediately."
     ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
     verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
 ) -> None:
     """Upload local documents into the ingestion queue."""
@@ -1051,20 +1180,48 @@ def corpus_add(
     service: LocalCorpusService | None = None
     try:
         service = create_local_corpus_service(settings)
+        jobs_by_id: dict[str, Any] = {}
         for path in files:
             job = service.enqueue_upload(path.name, path.read_bytes(), media_type=media_type)
-            _print_corpus_job(job)
+            jobs_by_id[job.job_id] = job
+            if not json_output:
+                _print_corpus_job(job)
+        failed = False
         if process:
             results = service.process_pending_jobs()
-            if not results:
-                summary_console.print("No pending ingestion jobs.")
             for result in results:
-                _print_corpus_job(result)
-            if any(result.status == "failed" for result in results):
-                raise typer.Exit(code=1)
+                jobs_by_id[result.job_id] = result
+            failed = any(result.status == "failed" for result in results)
+            if not json_output:
+                if not results:
+                    summary_console.print("No pending ingestion jobs.")
+                for result in results:
+                    _print_corpus_job(result)
+        if json_output:
+            data = build_ingestion_jobs(list(jobs_by_id.values()))
+            if failed:
+                _emit_json_failure(
+                    "corpus add",
+                    make_cli_error(
+                        "ingestion_failed",
+                        "one or more ingestion jobs failed",
+                        details={"failed_count": data.failed_count},
+                    ),
+                    data=data,
+                )
+            else:
+                _emit_json_success("corpus add", data)
+        if failed:
+            raise typer.Exit(code=1)
     except (OSError, IngestionError, LocalCorpusError, LookupError, ValueError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="corpus add",
+            json_output=json_output,
+            not_found_code="ingestion_job_not_found",
+            fallback_code="local_corpus_error",
+            human_message=f"Error: {exc}",
+        )
     finally:
         if service is not None:
             service.close()
@@ -1072,6 +1229,7 @@ def corpus_add(
 
 @corpus_app.command("process")
 def corpus_process(
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
     verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
 ) -> None:
     """Process all pending ingestion jobs in the queue."""
@@ -1081,15 +1239,37 @@ def corpus_process(
     try:
         service = create_local_corpus_service(settings)
         results = service.process_pending_jobs()
-        if not results:
-            summary_console.print("No pending ingestion jobs.")
-        for result in results:
-            _print_corpus_job(result)
-        if any(result.status == "failed" for result in results):
+        failed = any(result.status == "failed" for result in results)
+        if json_output:
+            data = build_ingestion_jobs(results)
+            if failed:
+                _emit_json_failure(
+                    "corpus process",
+                    make_cli_error(
+                        "ingestion_failed",
+                        "one or more ingestion jobs failed",
+                        details={"failed_count": data.failed_count},
+                    ),
+                    data=data,
+                )
+            else:
+                _emit_json_success("corpus process", data)
+        else:
+            if not results:
+                summary_console.print("No pending ingestion jobs.")
+            for result in results:
+                _print_corpus_job(result)
+        if failed:
             raise typer.Exit(code=1)
     except (OSError, IngestionError, LocalCorpusError, LookupError, ValueError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="corpus process",
+            json_output=json_output,
+            not_found_code="ingestion_job_not_found",
+            fallback_code="local_corpus_error",
+            human_message=f"Error: {exc}",
+        )
     finally:
         if service is not None:
             service.close()
@@ -1098,6 +1278,7 @@ def corpus_process(
 @corpus_app.command("list")
 def corpus_list(
     include_jobs: bool = typer.Option(False, "--jobs", help="Also list ingestion queue jobs."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """List uploaded local documents and optionally queue jobs."""
     settings = get_settings()
@@ -1106,6 +1287,10 @@ def corpus_list(
     try:
         service = create_local_corpus_service(settings)
         documents = service.list_documents()
+        jobs = service.list_jobs() if include_jobs else []
+        if json_output:
+            _emit_json_success("corpus list", build_corpus_list(documents, jobs))
+            return
         if documents:
             for document in documents:
                 summary_console.print(
@@ -1118,15 +1303,20 @@ def corpus_list(
         else:
             summary_console.print("No uploaded documents.")
         if include_jobs:
-            jobs = service.list_jobs()
             if jobs:
                 for job in jobs:
                     _print_corpus_job(job)
             else:
                 summary_console.print("No ingestion jobs.")
     except (IngestionError, LocalCorpusError, LookupError, ValueError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="corpus list",
+            json_output=json_output,
+            not_found_code="document_not_found",
+            fallback_code="local_corpus_error",
+            human_message=f"Error: {exc}",
+        )
     finally:
         if service is not None:
             service.close()
@@ -1156,6 +1346,7 @@ def corpus_run(
     ),
     json_out: Path | None = typer.Option(None, "--json-out"),  # noqa: B008
     markdown_out: Path | None = typer.Option(None, "--markdown-out"),  # noqa: B008
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
     verbose: bool = typer.Option(False, "--verbose", help="Enable debug logging."),
 ) -> None:
     """Run grounded discovery across uploaded documents without PubMed."""
@@ -1172,7 +1363,6 @@ def corpus_run(
             domain_profile_overrides=_parse_profile_overrides(domain_profile_override),
             force_extract=force_extract,
         )
-        _print_corpus_run(detail)
         json_copy = (
             _copy_artifact(Path(detail.report_json_path), json_out)
             if json_out and detail.report_json_path
@@ -1183,13 +1373,23 @@ def corpus_run(
             if markdown_out and detail.report_markdown_path
             else None
         )
-        if json_copy is not None:
-            summary_console.print(f"JSON output: {json_copy}")
-        if markdown_copy is not None:
-            summary_console.print(f"Markdown output: {markdown_copy}")
+        if json_output:
+            _emit_json_success("corpus run", build_local_run_contract(detail))
+        else:
+            _print_corpus_run(detail)
+            if json_copy is not None:
+                summary_console.print(f"JSON output: {json_copy}")
+            if markdown_copy is not None:
+                summary_console.print(f"Markdown output: {markdown_copy}")
     except (IngestionError, LocalCorpusError, LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="corpus run",
+            json_output=json_output,
+            not_found_code="document_not_found",
+            fallback_code="local_corpus_error",
+            human_message=f"Error: {exc}",
+        )
     finally:
         if service is not None:
             service.close()
@@ -1200,7 +1400,26 @@ def _collection_kind(value: str) -> CollectionKind:
         return CollectionKind(value.strip().casefold())
     except ValueError as exc:
         allowed = ", ".join(kind.value for kind in CollectionKind)
-        raise ValueError(f"invalid collection kind {value!r}; choose from: {allowed}") from exc
+        raise CliInputError(
+            "invalid_argument",
+            f"invalid collection kind {value!r}; choose from: {allowed}",
+        ) from exc
+
+
+def _library_command_error(
+    exc: Exception,
+    command: str,
+    json_output: bool,
+    not_found_code: str,
+) -> None:
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code=not_found_code,
+        fallback_code="invalid_argument",
+        human_message=f"Error: {exc}",
+    )
 
 
 def _with_library_service(action: Any) -> Any:
@@ -1218,6 +1437,7 @@ def library_create(
     name: str = typer.Argument(..., help="Collection, project, or reading-list name."),
     kind: str = typer.Option("collection", "--kind", help="project, collection, or reading_list."),
     description: str = typer.Option("", "--description"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Create a collection, project, or reading list."""
     try:
@@ -1227,16 +1447,28 @@ def library_create(
             description=description,
         )
         summary = _with_library_service(lambda service: service.create_collection(payload))
-        summary_console.print(f"Created {summary.kind.value} {summary.id}: {summary.name}")
+        if json_output:
+            _emit_json_success(
+                "collections create",
+                build_library_mutation_contract(
+                    command="collections create",
+                    action="create",
+                    resource_kind="collection",
+                    resource_id=summary.id,
+                    collection=summary,
+                ),
+            )
+        else:
+            summary_console.print(f"Created {summary.kind.value} {summary.id}: {summary.name}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections create", json_output, "collection_not_found")
 
 
 @library_app.command("list")
 def library_list(
     include_archived: bool = typer.Option(False, "--include-archived"),
     kind: str | None = typer.Option(None, "--kind"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """List collections."""
     try:
@@ -1247,6 +1479,12 @@ def library_list(
                 kind=resolved_kind,
             )
         )
+        if json_output:
+            _emit_json_success(
+                "collections list",
+                build_collection_list_contract(collections),
+            )
+            return
         if not collections:
             summary_console.print("No collections.")
             return
@@ -1259,15 +1497,23 @@ def library_list(
                 f"{item.name}"
             )
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections list", json_output, "collection_not_found")
 
 
 @library_app.command("show")
-def library_show(collection_id: str = typer.Argument(...)) -> None:
+def library_show(
+    collection_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Show a collection with its saved papers, tags, notes, and linked runs."""
     try:
         detail = _with_library_service(lambda service: service.get_collection(collection_id))
+        if json_output:
+            _emit_json_success(
+                "collections show",
+                build_collection_detail_contract(detail),
+            )
+            return
         collection = detail.collection
         summary_console.print(f"{collection.id}: {collection.name} ({collection.kind.value})")
         shortcut = "archived" if collection.archived else "active"
@@ -1291,8 +1537,7 @@ def library_show(collection_id: str = typer.Argument(...)) -> None:
         for run in detail.runs:
             summary_console.print(f"  {run.run_kind} run {run.run_id} ({run.status}): {run.label}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections show", json_output, "collection_not_found")
 
 
 @library_app.command("update")
@@ -1301,6 +1546,7 @@ def library_update(
     name: str | None = typer.Option(None, "--name"),
     kind: str | None = typer.Option(None, "--kind"),
     description: str | None = typer.Option(None, "--description"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Update collection metadata."""
     try:
@@ -1312,67 +1558,139 @@ def library_update(
         summary = _with_library_service(
             lambda service: service.update_collection(collection_id, payload)
         )
-        summary_console.print(f"Updated {summary.id}: {summary.name}")
+        if json_output:
+            _emit_json_success(
+                "collections update",
+                build_library_mutation_contract(
+                    command="collections update",
+                    action="update",
+                    resource_kind="collection",
+                    resource_id=summary.id,
+                    collection=summary,
+                ),
+            )
+        else:
+            summary_console.print(f"Updated {summary.id}: {summary.name}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections update", json_output, "collection_not_found")
 
 
 @library_app.command("archive")
-def library_archive(collection_id: str = typer.Argument(...)) -> None:
+def library_archive(
+    collection_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Archive a collection (default non-destructive action)."""
     try:
         summary = _with_library_service(lambda service: service.archive_collection(collection_id))
-        summary_console.print(f"Archived {summary.id}: {summary.name}")
+        if json_output:
+            _emit_json_success(
+                "collections archive",
+                build_library_mutation_contract(
+                    command="collections archive",
+                    action="archive",
+                    resource_kind="collection",
+                    resource_id=summary.id,
+                    collection=summary,
+                ),
+            )
+        else:
+            summary_console.print(f"Archived {summary.id}: {summary.name}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections archive", json_output, "collection_not_found")
 
 
 @library_app.command("unarchive")
-def library_unarchive(collection_id: str = typer.Argument(...)) -> None:
+def library_unarchive(
+    collection_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Restore an archived collection."""
     try:
         summary = _with_library_service(lambda service: service.unarchive_collection(collection_id))
-        summary_console.print(f"Unarchived {summary.id}: {summary.name}")
+        if json_output:
+            _emit_json_success(
+                "collections unarchive",
+                build_library_mutation_contract(
+                    command="collections unarchive",
+                    action="unarchive",
+                    resource_kind="collection",
+                    resource_id=summary.id,
+                    collection=summary,
+                ),
+            )
+        else:
+            summary_console.print(f"Unarchived {summary.id}: {summary.name}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections unarchive", json_output, "collection_not_found")
 
 
 @library_app.command("delete")
 def library_delete(
     collection_id: str = typer.Argument(...),
     hard: bool = typer.Option(False, "--hard", help="Permanently delete instead of archiving."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Archive a collection by default, or permanently delete it with --hard."""
     try:
         _with_library_service(lambda service: service.delete_collection(collection_id, hard=hard))
-        if hard:
+        if json_output:
+            _emit_json_success(
+                "collections delete",
+                build_library_mutation_contract(
+                    command="collections delete",
+                    action="delete" if hard else "archive",
+                    resource_kind="collection",
+                    resource_id=collection_id,
+                ),
+            )
+        elif hard:
             summary_console.print(f"Deleted {collection_id} permanently.")
         else:
             summary_console.print(f"Archived {collection_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections delete", json_output, "collection_not_found")
 
 
 @library_app.command("save-paper")
-def library_save_paper(paper_id: int = typer.Argument(..., min=1)) -> None:
+def library_save_paper(
+    paper_id: int = typer.Argument(..., min=1),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Save a paper (PubMed paper or uploaded document) to the library."""
     try:
         saved = _with_library_service(lambda service: service.save_paper(paper_id))
-        summary_console.print(f"Saved paper {saved.paper_id} as {saved.id}: {saved.title}")
+        if json_output:
+            _emit_json_success(
+                "collections save-paper",
+                build_library_mutation_contract(
+                    command="collections save-paper",
+                    action="save",
+                    resource_kind="saved_paper",
+                    resource_id=saved.id,
+                    saved_paper=saved,
+                ),
+            )
+        else:
+            summary_console.print(f"Saved paper {saved.paper_id} as {saved.id}: {saved.title}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections save-paper", json_output, "paper_not_found")
 
 
 @library_app.command("saved")
-def library_saved(limit: int = typer.Option(100, "--limit", min=1)) -> None:
+def library_saved(
+    limit: int = typer.Option(100, "--limit", min=1),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """List globally saved papers."""
     try:
         saved_papers = _with_library_service(lambda service: service.list_saved_papers(limit=limit))
+        if json_output:
+            _emit_json_success(
+                "collections saved",
+                build_saved_paper_list_contract(saved_papers),
+            )
+            return
         if not saved_papers:
             summary_console.print("No saved papers.")
             return
@@ -1382,19 +1700,33 @@ def library_saved(limit: int = typer.Option(100, "--limit", min=1)) -> None:
                 f"{saved.id} | paper={saved.paper_id} | {saved.title} | tags={tags or '-'}"
             )
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections saved", json_output, "saved_paper_not_found")
 
 
 @library_app.command("unsave-paper")
-def library_unsave_paper(saved_paper_id: str = typer.Argument(...)) -> None:
+def library_unsave_paper(
+    saved_paper_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Remove a saved paper and its memberships, tags, and notes."""
     try:
         _with_library_service(lambda service: service.unsave_paper(saved_paper_id))
-        summary_console.print(f"Unsaved {saved_paper_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections unsave-paper",
+                build_library_mutation_contract(
+                    command="collections unsave-paper",
+                    action="unsave",
+                    resource_kind="saved_paper",
+                    resource_id=saved_paper_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Unsaved {saved_paper_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(
+            exc, "collections unsave-paper", json_output, "saved_paper_not_found"
+        )
 
 
 @library_app.command("add-paper")
@@ -1402,6 +1734,7 @@ def library_add_paper(
     collection_id: str = typer.Argument(...),
     paper_id: int = typer.Argument(..., min=1),
     position: int | None = typer.Option(None, "--position", min=0),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Add a paper to a collection, auto-saving it if needed."""
     try:
@@ -1412,59 +1745,97 @@ def library_add_paper(
                 position=position,
             )
         )
-        summary_console.print(
-            f"Added paper {paper.paper_id} to {collection_id} as {paper.saved_paper_id} "
-            f"at position {paper.position}: {paper.title}"
-        )
+        if json_output:
+            _emit_json_success(
+                "collections add-paper",
+                build_library_mutation_contract(
+                    command="collections add-paper",
+                    action="add",
+                    resource_kind="collection_paper",
+                    resource_id=paper.saved_paper_id,
+                    collection_paper=paper,
+                ),
+            )
+        else:
+            summary_console.print(
+                f"Added paper {paper.paper_id} to {collection_id} as {paper.saved_paper_id} "
+                f"at position {paper.position}: {paper.title}"
+            )
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections add-paper", json_output, "collection_not_found")
 
 
 @library_app.command("remove-paper")
 def library_remove_paper(
     collection_id: str = typer.Argument(...),
     paper_id: int = typer.Argument(..., min=1),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Remove a paper from a collection without unsaving it globally."""
     try:
         _with_library_service(
             lambda service: service.remove_paper_from_collection(collection_id, paper_id)
         )
-        summary_console.print(f"Removed paper {paper_id} from {collection_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections remove-paper",
+                build_library_mutation_contract(
+                    command="collections remove-paper",
+                    action="remove",
+                    resource_kind="collection",
+                    resource_id=collection_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Removed paper {paper_id} from {collection_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections remove-paper", json_output, "collection_not_found")
 
 
 @library_app.command("tags")
-def library_tags() -> None:
+def library_tags(
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """List all tags."""
     try:
         tags = _with_library_service(lambda service: service.list_tags())
+        if json_output:
+            _emit_json_success("collections tags", build_tag_list_contract(tags))
+            return
         if not tags:
             summary_console.print("No tags.")
             return
         for tag in tags:
             summary_console.print(f"{tag.id} | {tag.name} | color={tag.color or '-'}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections tags", json_output, "tag_not_found")
 
 
 @library_app.command("create-tag")
 def library_create_tag(
     name: str = typer.Argument(...),
     color: str | None = typer.Option(None, "--color"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Create or reuse a tag."""
     try:
         payload = TagCreate(name=name, color=color)
         tag = _with_library_service(lambda service: service.create_tag(payload))
-        summary_console.print(f"Tag {tag.id}: {tag.name}")
+        if json_output:
+            _emit_json_success(
+                "collections create-tag",
+                build_library_mutation_contract(
+                    command="collections create-tag",
+                    action="create",
+                    resource_kind="tag",
+                    resource_id=tag.id,
+                    tag=tag,
+                ),
+            )
+        else:
+            summary_console.print(f"Tag {tag.id}: {tag.name}")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections create-tag", json_output, "tag_not_found")
 
 
 @library_app.command("tag-paper")
@@ -1472,32 +1843,55 @@ def library_tag_paper(
     saved_paper_id: str = typer.Argument(...),
     tag_name: str = typer.Argument(...),
     color: str | None = typer.Option(None, "--color"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Attach a tag to a saved paper."""
     try:
         tag = _with_library_service(
             lambda service: service.add_tag_to_saved_paper(saved_paper_id, tag_name, color=color)
         )
-        summary_console.print(f"Tagged saved paper {saved_paper_id} with {tag.name}.")
+        if json_output:
+            _emit_json_success(
+                "collections tag-paper",
+                build_library_mutation_contract(
+                    command="collections tag-paper",
+                    action="tag",
+                    resource_kind="saved_paper",
+                    resource_id=saved_paper_id,
+                    tag=tag,
+                ),
+            )
+        else:
+            summary_console.print(f"Tagged saved paper {saved_paper_id} with {tag.name}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections tag-paper", json_output, "saved_paper_not_found")
 
 
 @library_app.command("untag-paper")
 def library_untag_paper(
     saved_paper_id: str = typer.Argument(...),
     tag: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Detach a tag from a saved paper by id or name."""
     try:
         _with_library_service(
             lambda service: service.remove_tag_from_saved_paper(saved_paper_id, tag)
         )
-        summary_console.print(f"Removed tag {tag} from saved paper {saved_paper_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections untag-paper",
+                build_library_mutation_contract(
+                    command="collections untag-paper",
+                    action="untag",
+                    resource_kind="saved_paper",
+                    resource_id=saved_paper_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Removed tag {tag} from saved paper {saved_paper_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections untag-paper", json_output, "saved_paper_not_found")
 
 
 @library_app.command("tag-collection")
@@ -1505,43 +1899,83 @@ def library_tag_collection(
     collection_id: str = typer.Argument(...),
     tag_name: str = typer.Argument(...),
     color: str | None = typer.Option(None, "--color"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Attach a tag to a collection."""
     try:
         tag = _with_library_service(
             lambda service: service.add_tag_to_collection(collection_id, tag_name, color=color)
         )
-        summary_console.print(f"Tagged collection {collection_id} with {tag.name}.")
+        if json_output:
+            _emit_json_success(
+                "collections tag-collection",
+                build_library_mutation_contract(
+                    command="collections tag-collection",
+                    action="tag",
+                    resource_kind="collection",
+                    resource_id=collection_id,
+                    tag=tag,
+                ),
+            )
+        else:
+            summary_console.print(f"Tagged collection {collection_id} with {tag.name}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(
+            exc, "collections tag-collection", json_output, "collection_not_found"
+        )
 
 
 @library_app.command("untag-collection")
 def library_untag_collection(
     collection_id: str = typer.Argument(...),
     tag: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Detach a tag from a collection by id or name."""
     try:
         _with_library_service(
             lambda service: service.remove_tag_from_collection(collection_id, tag)
         )
-        summary_console.print(f"Removed tag {tag} from collection {collection_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections untag-collection",
+                build_library_mutation_contract(
+                    command="collections untag-collection",
+                    action="untag",
+                    resource_kind="collection",
+                    resource_id=collection_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Removed tag {tag} from collection {collection_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(
+            exc, "collections untag-collection", json_output, "collection_not_found"
+        )
 
 
 @library_app.command("delete-tag")
-def library_delete_tag(tag_id: str = typer.Argument(...)) -> None:
+def library_delete_tag(
+    tag_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Delete a tag and detach it from all targets."""
     try:
         _with_library_service(lambda service: service.delete_tag(tag_id))
-        summary_console.print(f"Deleted tag {tag_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections delete-tag",
+                build_library_mutation_contract(
+                    command="collections delete-tag",
+                    action="delete",
+                    resource_kind="tag",
+                    resource_id=tag_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Deleted tag {tag_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections delete-tag", json_output, "tag_not_found")
 
 
 @library_app.command("note")
@@ -1552,6 +1986,7 @@ def library_note(
     saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
     run_id: str | None = typer.Option(None, "--run-id"),
     local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Create a note attached to exactly one collection, saved paper, or run."""
     try:
@@ -1564,12 +1999,23 @@ def library_note(
             local_run_id=local_run_id,
         )
         note = _with_library_service(lambda service: service.create_note(payload))
-        summary_console.print(
-            f"Created note {note.id} on {note.target_kind} {note.target_id}: {note.body[:120]}"
-        )
+        if json_output:
+            _emit_json_success(
+                "collections note",
+                build_library_mutation_contract(
+                    command="collections note",
+                    action="create",
+                    resource_kind="note",
+                    resource_id=note.id,
+                    note=note,
+                ),
+            )
+        else:
+            summary_console.print(
+                f"Created note {note.id} on {note.target_kind} {note.target_id}: {note.body[:120]}"
+            )
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections note", json_output, "not_found")
 
 
 @library_app.command("notes")
@@ -1578,6 +2024,7 @@ def library_notes(
     saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
     run_id: str | None = typer.Option(None, "--run-id"),
     local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """List notes for one target."""
     try:
@@ -1589,6 +2036,9 @@ def library_notes(
                 local_run_id=local_run_id,
             )
         )
+        if json_output:
+            _emit_json_success("collections notes", build_note_list_contract(notes))
+            return
         if not notes:
             summary_console.print("No notes.")
             return
@@ -1598,8 +2048,7 @@ def library_notes(
                 f"{note.title or '-'} | {note.body[:120]}"
             )
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections notes", json_output, "note_not_found")
 
 
 @library_app.command("update-note")
@@ -1607,6 +2056,7 @@ def library_update_note(
     note_id: str = typer.Argument(...),
     title: str | None = typer.Option(None, "--title"),
     body: str | None = typer.Option(None, "--body"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Update a note's title and/or body."""
     try:
@@ -1617,21 +2067,45 @@ def library_update_note(
         if title is None and body is None:
             raise ValueError("provide --title and/or --body")
         note = _with_library_service(lambda service: service.update_note(note_id, payload))
-        summary_console.print(f"Updated note {note.id}.")
+        if json_output:
+            _emit_json_success(
+                "collections update-note",
+                build_library_mutation_contract(
+                    command="collections update-note",
+                    action="update",
+                    resource_kind="note",
+                    resource_id=note.id,
+                    note=note,
+                ),
+            )
+        else:
+            summary_console.print(f"Updated note {note.id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections update-note", json_output, "note_not_found")
 
 
 @library_app.command("delete-note")
-def library_delete_note(note_id: str = typer.Argument(...)) -> None:
+def library_delete_note(
+    note_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
     """Delete a note."""
     try:
         _with_library_service(lambda service: service.delete_note(note_id))
-        summary_console.print(f"Deleted note {note_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections delete-note",
+                build_library_mutation_contract(
+                    command="collections delete-note",
+                    action="delete",
+                    resource_kind="note",
+                    resource_id=note_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Deleted note {note_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections delete-note", json_output, "note_not_found")
 
 
 @library_app.command("link-run")
@@ -1639,6 +2113,7 @@ def library_link_run(
     collection_id: str = typer.Argument(...),
     run_id: str = typer.Argument(...),
     local: bool = typer.Option(False, "--local", help="Link a local corpus run instead."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Link a pipeline or local run to a collection."""
     try:
@@ -1649,10 +2124,23 @@ def library_link_run(
                 else service.link_run(collection_id, run_id)
             )
         )
-        summary_console.print(f"Linked {linked.run_kind} run {linked.run_id} to {collection_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections link-run",
+                build_library_mutation_contract(
+                    command="collections link-run",
+                    action="link",
+                    resource_kind="run",
+                    resource_id=linked.run_id,
+                    run=linked,
+                ),
+            )
+        else:
+            summary_console.print(
+                f"Linked {linked.run_kind} run {linked.run_id} to {collection_id}."
+            )
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections link-run", json_output, "run_not_found")
 
 
 @library_app.command("unlink-run")
@@ -1660,6 +2148,7 @@ def library_unlink_run(
     collection_id: str = typer.Argument(...),
     run_id: str = typer.Argument(...),
     local: bool = typer.Option(False, "--local", help="Unlink a local corpus run instead."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Unlink a pipeline or local run from a collection."""
     try:
@@ -1670,10 +2159,20 @@ def library_unlink_run(
                 else service.unlink_run(collection_id, run_id)
             )
         )
-        summary_console.print(f"Unlinked run {run_id} from {collection_id}.")
+        if json_output:
+            _emit_json_success(
+                "collections unlink-run",
+                build_library_mutation_contract(
+                    command="collections unlink-run",
+                    action="unlink",
+                    resource_kind="run",
+                    resource_id=run_id,
+                ),
+            )
+        else:
+            summary_console.print(f"Unlinked run {run_id} from {collection_id}.")
     except (LookupError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _library_command_error(exc, "collections unlink-run", json_output, "run_not_found")
 
 
 def _format_diff_value(value: Any) -> str:
@@ -1755,6 +2254,7 @@ def diff_runs(
     local: bool = typer.Option(False, "--local", help="Compare local corpus runs instead."),
     max_entries: int = typer.Option(500, "--max-entries", min=1, max=2000),
     max_value_chars: int = typer.Option(500, "--max-value-chars", min=50, max=5000),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Compare two completed runs with deterministic reproducibility checks."""
     settings = get_settings()
@@ -1769,13 +2269,30 @@ def diff_runs(
             if local
             else build_pipeline_run_diff(engine, left_run_id, right_run_id, query)
         )
-        _print_diff_changes(report)
+        if json_output:
+            _emit_json_success("diff", report)
+        else:
+            _print_diff_changes(report)
     except DiffError as exc:
-        summary_console.print(f"Error ({exc.code}): {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="diff",
+            json_output=json_output,
+            not_found_code="run_not_found",
+            fallback_code="diff_failed",
+            human_message=f"Error ({exc.code}): {exc}",
+            details={"local": local},
+        )
     except (LookupError, OSError, ValueError, ValidationError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="diff",
+            json_output=json_output,
+            not_found_code="run_not_found",
+            fallback_code="diff_failed",
+            human_message=f"Error: {exc}",
+            details={"local": local},
+        )
     finally:
         engine.dispose()
 
@@ -1799,6 +2316,30 @@ def _print_audit_verification(
         summary_console.print(f"- {error.code}{location}: {error.message}")
 
 
+def _audit_failure_error(report: AuditVerificationReport) -> CliError:
+    if report.error_codes == ["run_not_found"]:
+        return make_cli_error(
+            "run_not_found",
+            "audit subject run was not found",
+            details={"error_codes": report.error_codes},
+        )
+    if any(
+        code.startswith("bundle_file_")
+        or code in {"unsupported_schema_version", "bundle_schema_invalid"}
+        for code in report.error_codes
+    ):
+        return make_cli_error(
+            "invalid_audit_bundle",
+            "audit bundle is missing or malformed",
+            details={"error_codes": report.error_codes},
+        )
+    return make_cli_error(
+        "audit_verification_failed",
+        "audit bundle verification failed",
+        details={"error_codes": report.error_codes},
+    )
+
+
 @audit_app.command("export")
 def audit_export(
     run_id: str = typer.Argument(..., help="Completed pipeline or local run id."),
@@ -1808,6 +2349,7 @@ def audit_export(
         "--output",
         help="Optional bundle output path (defaults to audit_bundle.json beside artifacts).",
     ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Build and write a canonical audit bundle for a completed run."""
     settings = get_settings()
@@ -1820,14 +2362,33 @@ def audit_export(
             if local
             else service.export_pipeline_bundle(run_id, output_path=output)
         )
-        summary_console.print(f"Exported {result.subject_kind} audit bundle: {result.bundle_path}")
-        summary_console.print(f"Bundle hash: {result.bundle_hash}")
+        if json_output:
+            _emit_json_success("audit export", build_audit_export_contract(result))
+        else:
+            summary_console.print(
+                f"Exported {result.subject_kind} audit bundle: {result.bundle_path}"
+            )
+            summary_console.print(f"Bundle hash: {result.bundle_hash}")
     except AuditBundleError as exc:
-        summary_console.print(f"Error [{exc.code}]: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="audit export",
+            json_output=json_output,
+            not_found_code="run_not_found",
+            fallback_code="invalid_audit_bundle",
+            human_message=f"Error [{exc.code}]: {exc}",
+            details={"local": local},
+        )
     except (LookupError, OSError, ValueError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="audit export",
+            json_output=json_output,
+            not_found_code="run_not_found",
+            fallback_code="invalid_audit_bundle",
+            human_message=f"Error: {exc}",
+            details={"local": local},
+        )
     finally:
         if service is not None:
             service.close()
@@ -1842,6 +2403,7 @@ def audit_verify(
         "--expected-bundle-hash",
         help="Optional externally anchored expected bundle SHA-256 hex digest.",
     ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Verify a persisted run audit bundle and its artifacts."""
     settings = get_settings()
@@ -1857,12 +2419,30 @@ def audit_verify(
                 expected_bundle_hash=expected_bundle_hash,
             )
         )
-        _print_audit_verification(report, subject_label=run_id)
+        if json_output:
+            contract = build_audit_verification_contract(report)
+            if report.verified:
+                _emit_json_success("audit verify", contract)
+            else:
+                _emit_json_failure(
+                    "audit verify",
+                    _audit_failure_error(report),
+                    data=contract,
+                )
+        else:
+            _print_audit_verification(report, subject_label=run_id)
         if not report.verified:
             raise typer.Exit(code=1)
     except (LookupError, OSError, ValueError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="audit verify",
+            json_output=json_output,
+            not_found_code="run_not_found",
+            fallback_code="invalid_audit_bundle",
+            human_message=f"Error: {exc}",
+            details={"local": local},
+        )
     finally:
         if service is not None:
             service.close()
@@ -1883,6 +2463,7 @@ def audit_verify_bundle(
         "--expected-bundle-hash",
         help="Optional externally anchored expected bundle SHA-256 hex digest.",
     ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Verify a standalone audit bundle and its artifacts without database access."""
     try:
@@ -1891,12 +2472,28 @@ def audit_verify_bundle(
             artifact_root=artifact_root,
             expected_bundle_hash=expected_bundle_hash,
         )
-        _print_audit_verification(report)
+        if json_output:
+            contract = build_audit_verification_contract(report)
+            if report.verified:
+                _emit_json_success("audit verify-bundle", contract)
+            else:
+                _emit_json_failure(
+                    "audit verify-bundle",
+                    _audit_failure_error(report),
+                    data=contract,
+                )
+        else:
+            _print_audit_verification(report)
         if not report.verified:
             raise typer.Exit(code=1)
     except (LookupError, OSError, ValueError) as exc:
-        summary_console.print(f"Error: {exc}")
-        raise typer.Exit(code=1) from exc
+        _exit_domain_error(
+            exc,
+            command="audit verify-bundle",
+            json_output=json_output,
+            fallback_code="invalid_audit_bundle",
+            human_message=f"Error: {exc}",
+        )
 
 
 def main() -> None:

@@ -192,7 +192,22 @@ uv run synapse audit verify-bundle data/reports/<run-id>/audit_bundle.json \
 uv run synapse diff <left-run-id> <right-run-id>
 uv run synapse diff <left-local-run-id> <right-local-run-id> --local
 uv run synapse diff <left> <right> --max-entries 100 --max-value-chars 300
+
+# Opt-in machine-readable JSON contracts on stdout (single versioned envelope)
+uv run synapse run --a "fish oil" --c "raynaud" --before-year 1986 --json
+uv run synapse diff <left-run-id> <right-run-id> --json
+uv run synapse audit verify <run-id> --json
+uv run synapse eval --patterns --output-dir ./data/evaluation --json
+uv run synapse corpus list --json
+uv run synapse corpus run "How can coolant flow prevent thermal runaway?" --json
+uv run synapse collections show <collection-id> --json
 ```
+
+Human output remains the default and is unchanged. Machine-readable
+commands emit a single `cli-json-v1` envelope (`command`, `ok`, versioned
+`data`, or stable `error.code`) on stdout with no mixed human text; see
+[docs/contracts.md](docs/contracts.md) for schemas, error codes, and
+version/deprecation rules.
 
 `synapse run` stores per-stage pipeline state in `runs.manifest["pipeline"]`.
 Re-running the same scientific config reuses a completed run and rewrites the
@@ -551,6 +566,28 @@ and evidence digests, and deterministic versus LLM-generated output digests:
 (run IDs, timestamps, paths, LLM budgets/costs, stage attempts, cached/resumed
 flags, fetch timestamps) are excluded from canonical snapshot hashes so cached
 resumes and repeated identical runs do not produce spurious diffs.
+
+## Machine-Readable CLI Contracts
+
+`synapse.contracts` defines strict versioned schemas and stable error codes
+for `--json` output:
+
+- Outer envelope `cli-json-v1` with `command`, `ok`, `data`, and `error`.
+- Versioned payloads: `run-summary-v1`, `ingestion-jobs-v1`, `corpus-list-v1`,
+  `local-run-v1`, `audit-export-v1`, `audit-verification-v1`, `diff-v1`,
+  `evidence-trail-v1`, `eval-v1`, `pattern-eval-v1`, `collection-list-v1`,
+  `collection-detail-v1`, `saved-paper-list-v1`, `tag-list-v1`,
+  `note-list-v1`, and `library-mutation-v1`.
+- Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
+  `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
+  `audit_verification_failed`.
+- Schema snapshots and golden payloads under `tests/fixtures/contracts/v1/`,
+  validated with both Pydantic and JSON Schema.
+
+Default human commands, exit codes, `--json-out` artifact copies, and
+persisted report schemas remain backward compatible. `synapse config` remains
+its legacy raw JSON settings output. Full details and the versioning /
+deprecation policy are in [docs/contracts.md](docs/contracts.md).
 
 ## Development
 
@@ -941,6 +978,7 @@ migrations/            # Alembic migration environment and revisions
 src/synapse/
 ├── __init__.py
 ├── config.py          # pydantic-settings configuration
+├── contracts.py       # versioned CLI JSON envelopes, payload schemas, error codes
 ├── cli.py             # Typer CLI entry point
 ├── clients/
 │   ├── base.py        # cached HTTP client, rate limiter, retry/backoff

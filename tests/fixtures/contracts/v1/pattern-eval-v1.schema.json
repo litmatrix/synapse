@@ -1,0 +1,872 @@
+{
+  "$defs": {
+    "DiscoveryPattern": {
+      "additionalProperties": false,
+      "description": "Evidence-backed contradiction, gap, or cross-domain transfer record.",
+      "properties": {
+        "claim_keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Claim Keys",
+          "type": "array"
+        },
+        "concepts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Concepts",
+          "type": "array"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "document_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Document Ids",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/PatternEvidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "contradiction",
+            "gap",
+            "cross_domain_transfer"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        },
+        "object": {
+          "title": "Object",
+          "type": "string"
+        },
+        "pattern_id": {
+          "title": "Pattern Id",
+          "type": "string"
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relation"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern_id",
+        "kind",
+        "title",
+        "summary",
+        "score",
+        "confidence",
+        "subject",
+        "object",
+        "evidence"
+      ],
+      "title": "DiscoveryPattern",
+      "type": "object"
+    },
+    "EvidenceSpan": {
+      "additionalProperties": false,
+      "description": "Verified source span supporting an extracted concept or claim.",
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "document_end_offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document End Offset"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "document_start_offset": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Start Offset"
+        },
+        "end_char": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Char"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "quote_hash": {
+          "default": "",
+          "maxLength": 64,
+          "title": "Quote Hash",
+          "type": "string"
+        },
+        "section_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Index"
+        },
+        "start_char": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Char"
+        },
+        "verification_method": {
+          "default": "exact",
+          "title": "Verification Method",
+          "type": "string"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "chunk_index",
+        "quote"
+      ],
+      "title": "EvidenceSpan",
+      "type": "object"
+    },
+    "ExpectedPattern": {
+      "additionalProperties": false,
+      "description": "One expected evidence-backed pattern in a benchmark case.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "contradiction",
+            "gap",
+            "cross_domain_transfer"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "min_evidence": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Min Evidence",
+          "type": "integer"
+        },
+        "object": {
+          "minLength": 1,
+          "title": "Object",
+          "type": "string"
+        },
+        "required_document_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Required Document Ids",
+          "type": "array"
+        },
+        "subject": {
+          "minLength": 1,
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "subject",
+        "object"
+      ],
+      "title": "ExpectedPattern",
+      "type": "object"
+    },
+    "PatternBenchmarkCase": {
+      "additionalProperties": false,
+      "description": "Self-contained local corpus fixture and expected pattern records.",
+      "properties": {
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/StoredClaim"
+          },
+          "title": "Claims",
+          "type": "array"
+        },
+        "community_by_node": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Community By Node",
+          "type": "object"
+        },
+        "concepts": {
+          "items": {
+            "$ref": "#/$defs/StoredConcept"
+          },
+          "minItems": 1,
+          "title": "Concepts",
+          "type": "array"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "domain_profile": {
+          "default": "engineering",
+          "title": "Domain Profile",
+          "type": "string"
+        },
+        "expected_patterns": {
+          "items": {
+            "$ref": "#/$defs/ExpectedPattern"
+          },
+          "minItems": 1,
+          "title": "Expected Patterns",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "relevant_concepts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Relevant Concepts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "concepts",
+        "expected_patterns"
+      ],
+      "title": "PatternBenchmarkCase",
+      "type": "object"
+    },
+    "PatternBenchmarkMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "actual_total": {
+          "title": "Actual Total",
+          "type": "integer"
+        },
+        "completed_cases": {
+          "title": "Completed Cases",
+          "type": "integer"
+        },
+        "evidence_coverage": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Coverage"
+        },
+        "expected_total": {
+          "title": "Expected Total",
+          "type": "integer"
+        },
+        "failed_cases": {
+          "title": "Failed Cases",
+          "type": "integer"
+        },
+        "matched_total": {
+          "title": "Matched Total",
+          "type": "integer"
+        },
+        "passed_cases": {
+          "title": "Passed Cases",
+          "type": "integer"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precision"
+        },
+        "recall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recall"
+        },
+        "total_cases": {
+          "title": "Total Cases",
+          "type": "integer"
+        },
+        "unexpected_total": {
+          "title": "Unexpected Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_cases",
+        "completed_cases",
+        "failed_cases",
+        "passed_cases",
+        "expected_total",
+        "matched_total",
+        "actual_total",
+        "unexpected_total"
+      ],
+      "title": "PatternBenchmarkMetrics",
+      "type": "object"
+    },
+    "PatternCaseResult": {
+      "additionalProperties": false,
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "evidence_count": {
+          "default": 0,
+          "title": "Evidence Count",
+          "type": "integer"
+        },
+        "expected_patterns": {
+          "items": {
+            "$ref": "#/$defs/ExpectedPattern"
+          },
+          "title": "Expected Patterns",
+          "type": "array"
+        },
+        "matched_patterns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Matched Patterns",
+          "type": "array"
+        },
+        "missing_patterns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing Patterns",
+          "type": "array"
+        },
+        "pattern_count": {
+          "default": 0,
+          "title": "Pattern Count",
+          "type": "integer"
+        },
+        "patterns": {
+          "items": {
+            "$ref": "#/$defs/DiscoveryPattern"
+          },
+          "title": "Patterns",
+          "type": "array"
+        },
+        "status": {
+          "default": "completed",
+          "enum": [
+            "completed",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "unexpected_patterns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unexpected Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "case_id",
+        "description"
+      ],
+      "title": "PatternCaseResult",
+      "type": "object"
+    },
+    "PatternEvidence": {
+      "additionalProperties": false,
+      "description": "One grounded quote supporting a detected discovery pattern.",
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "claim_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Key"
+        },
+        "claim_polarity": {
+          "default": "positive",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral",
+            "mixed"
+          ],
+          "title": "Claim Polarity",
+          "type": "string"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence"
+        },
+        "document_id": {
+          "minimum": 1,
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "effective_polarity": {
+          "default": "neutral",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral"
+          ],
+          "title": "Effective Polarity",
+          "type": "string"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predicate"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "relation_polarity": {
+          "default": "neutral",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral"
+          ],
+          "title": "Relation Polarity",
+          "type": "string"
+        },
+        "role": {
+          "default": "support",
+          "title": "Role",
+          "type": "string"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        }
+      },
+      "required": [
+        "document_id",
+        "chunk_index",
+        "quote"
+      ],
+      "title": "PatternEvidence",
+      "type": "object"
+    },
+    "StoredClaim": {
+      "additionalProperties": false,
+      "description": "Grounded claim edge persisted for a source document.",
+      "properties": {
+        "chunk_index": {
+          "minimum": 0,
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "claim_key": {
+          "default": "",
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "evidence_quote": {
+          "minLength": 1,
+          "title": "Evidence Quote",
+          "type": "string"
+        },
+        "object": {
+          "minLength": 1,
+          "title": "Object",
+          "type": "string"
+        },
+        "object_canonical": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object Canonical"
+        },
+        "object_normalized": {
+          "minLength": 1,
+          "title": "Object Normalized",
+          "type": "string"
+        },
+        "polarity": {
+          "default": "positive",
+          "enum": [
+            "positive",
+            "negative",
+            "neutral",
+            "mixed"
+          ],
+          "title": "Polarity",
+          "type": "string"
+        },
+        "predicate": {
+          "minLength": 1,
+          "title": "Predicate",
+          "type": "string"
+        },
+        "qualifiers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "subject": {
+          "minLength": 1,
+          "title": "Subject",
+          "type": "string"
+        },
+        "subject_canonical": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject Canonical"
+        },
+        "subject_normalized": {
+          "minLength": 1,
+          "title": "Subject Normalized",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "subject",
+        "predicate",
+        "object",
+        "subject_normalized",
+        "object_normalized",
+        "confidence",
+        "chunk_index",
+        "evidence_quote"
+      ],
+      "title": "StoredClaim",
+      "type": "object"
+    },
+    "StoredConcept": {
+      "additionalProperties": false,
+      "description": "Aggregated concept node persisted for a source document.",
+      "properties": {
+        "concept_type": {
+          "minLength": 1,
+          "title": "Concept Type",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "evidence_quotes": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Evidence Quotes",
+          "type": "array"
+        },
+        "mention_count": {
+          "minimum": 1,
+          "title": "Mention Count",
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "normalized_name": {
+          "minLength": 1,
+          "title": "Normalized Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "normalized_name",
+        "name",
+        "concept_type",
+        "mention_count",
+        "confidence"
+      ],
+      "title": "StoredConcept",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "case_definitions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PatternBenchmarkCase"
+      },
+      "title": "Case Definitions",
+      "type": "object"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/PatternCaseResult"
+      },
+      "title": "Cases",
+      "type": "array"
+    },
+    "generated_at": {
+      "title": "Generated At",
+      "type": "string"
+    },
+    "methodology_version": {
+      "const": "pattern-eval-v1",
+      "default": "pattern-eval-v1",
+      "title": "Methodology Version",
+      "type": "string"
+    },
+    "metrics": {
+      "$ref": "#/$defs/PatternBenchmarkMetrics"
+    },
+    "package_version": {
+      "title": "Package Version",
+      "type": "string"
+    },
+    "reproducibility_hash": {
+      "title": "Reproducibility Hash",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "pattern-eval-v1",
+      "default": "pattern-eval-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "generated_at",
+    "package_version",
+    "metrics",
+    "cases",
+    "case_definitions",
+    "reproducibility_hash"
+  ],
+  "title": "PatternBenchmarkReport",
+  "type": "object"
+}
