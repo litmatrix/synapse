@@ -100,6 +100,41 @@ run configuration:
   dashboard run controls call this service. The dashboard app remains thin and
   imports only Streamlit and `synapse.services`.
 
+## Safe export, backup, and deletion audit
+
+`services/export.py` implements the versioned `synapse-export-v1` archive
+(`manifest.json`, `data/records.json`, optional `artifacts/...`) for workspace,
+library, and single pipeline/local run scopes. Serialization recursively redacts
+secret-like keys, removes machine-specific config paths, excludes raw LLM
+`llm_calls` payloads unconditionally, and excludes `http_cache` unless explicitly
+opted in (URL query parameters, structured params, and text/JSON bodies are
+still redacted). Zip extraction rejects absolute/traversal paths, symlinks,
+duplicates, encryption, excessive entries/size, and unsafe compression ratios;
+writes are atomic with `0600` permissions and fixed timestamps. Import validates
+manifest schema version, file/payload checksums, columns/types, and FK closure
+before performing a single transaction; IDs, timestamps, positions, notes,
+tags, and links are preserved and default conflicts fail with zero writes.
+
+`services/deletion.py` computes deterministic `deletion-dry-run-v1` manifests
+for collections, saved papers, tags, notes, pipeline runs, and local runs with
+exact affected/retained table row IDs and a state fingerprint/confirmation
+token. Execution recomputes the manifest inside the delete transaction; missing,
+wrong, or stale tokens fail without mutation. Cascades rely on SQLite foreign
+keys, followed by `PRAGMA foreign_key_check` and target-absence verification;
+run artifacts and uploaded local documents are retained unless explicitly
+deleted. Legacy `LibraryService` CRUD remains, while CLI hard deletes and the
+dashboard danger zone use the dry-run/token flow.
+
+`services/backup.py` uses SQLite's online backup API to capture consistent WAL
+snapshots and writes a companion `backup-manifest-v1` (`0600`) with SHA-256,
+size, schema revision, and core table counts. Verification checks manifest,
+size/checksum, SQLite header, `integrity_check`, `foreign_key_check`, known
+schema revision, and counts. Restore verifies before touching the target,
+copies to a temporary file, runs Alembic migrations for older revisions,
+rejects newer-than-head backups, revalidates integrity/FKs/counts, and
+atomically replaces the target only when `--replace` is explicit (cleaning WAL
+sidecars). No new database migration is required.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical
