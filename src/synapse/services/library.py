@@ -311,6 +311,11 @@ class LibraryService:
     def __init__(self, *, engine: Engine) -> None:
         self._engine = engine
 
+    @property
+    def engine(self) -> Engine:
+        """Expose the bound engine for related safety services."""
+        return self._engine
+
     def close(self) -> None:
         """Dispose the service's database engine."""
         self._engine.dispose()
