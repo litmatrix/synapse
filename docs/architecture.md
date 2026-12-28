@@ -208,6 +208,19 @@ deterministic ordering/truncation, and a reproducibility status: `identical`,
 values are reused unchanged. CLI `synapse diff` and the dashboard **Compare**
 tab present pipeline or local run comparisons through the service layer only.
 
+## Machine-readable CLI contracts
+
+`contracts.py` defines strict versioned JSON output models and a shared
+`cli-json-v1` stdout envelope (`command`, `ok`, `data`, `error`) used by opt-in
+`--json` CLI modes. Payload schemas cover pipeline/local runs, ingestion jobs,
+audit export/verification, diffs, evidence trails, evaluation/pattern reports,
+and library collection/saved-paper/tag/note/mutation views. Stable error codes
+and exit-code semantics live in a central registry documented in
+`docs/contracts.md`; schema snapshots and golden payloads live under
+`tests/fixtures/contracts/v1/` and are validated with Pydantic and JSON Schema.
+Default human output, existing artifact schemas, and `--json-out` artifact
+copies remain unchanged; `synapse config` retains its legacy raw settings JSON.
+
 ## Detailed architecture
 
 ```mermaid
