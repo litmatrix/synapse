@@ -1,0 +1,219 @@
+{
+  "$defs": {
+    "ExportArtifactEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_path": {
+          "minLength": 1,
+          "title": "Archive Path",
+          "type": "string"
+        },
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "role": {
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "archive_path",
+        "sha256",
+        "bytes"
+      ],
+      "title": "ExportArtifactEntry",
+      "type": "object"
+    },
+    "ExportFileEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "bytes"
+      ],
+      "title": "ExportFileEntry",
+      "type": "object"
+    },
+    "ExportManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ExportArtifactEntry"
+          },
+          "title": "Artifacts",
+          "type": "array"
+        },
+        "counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Counts",
+          "type": "object"
+        },
+        "db_schema_revision": {
+          "title": "Db Schema Revision",
+          "type": "string"
+        },
+        "export_kind": {
+          "enum": [
+            "workspace",
+            "library",
+            "run"
+          ],
+          "title": "Export Kind",
+          "type": "string"
+        },
+        "exported_at": {
+          "title": "Exported At",
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ExportFileEntry"
+          },
+          "title": "Files",
+          "type": "array"
+        },
+        "package_version": {
+          "title": "Package Version",
+          "type": "string"
+        },
+        "payload_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Payload Sha256",
+          "type": "string"
+        },
+        "redaction": {
+          "$ref": "#/$defs/ExportRedactionPolicy"
+        },
+        "schema_version": {
+          "const": "synapse-export-v1",
+          "default": "synapse-export-v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "selection": {
+          "additionalProperties": true,
+          "title": "Selection",
+          "type": "object"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "export_kind",
+        "package_version",
+        "db_schema_revision",
+        "exported_at",
+        "redaction",
+        "payload_sha256"
+      ],
+      "title": "ExportManifest",
+      "type": "object"
+    },
+    "ExportRedactionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "excluded_tables": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Tables",
+          "type": "array"
+        },
+        "machine_paths_removed": {
+          "default": true,
+          "title": "Machine Paths Removed",
+          "type": "boolean"
+        },
+        "raw_http_cache_included": {
+          "default": false,
+          "title": "Raw Http Cache Included",
+          "type": "boolean"
+        },
+        "raw_llm_calls_excluded": {
+          "default": true,
+          "title": "Raw Llm Calls Excluded",
+          "type": "boolean"
+        },
+        "redacted_value_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Redacted Value Count",
+          "type": "integer"
+        },
+        "secret_values_redacted": {
+          "default": true,
+          "title": "Secret Values Redacted",
+          "type": "boolean"
+        }
+      },
+      "title": "ExportRedactionPolicy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "export_kind": {
+      "enum": [
+        "workspace",
+        "library",
+        "run"
+      ],
+      "title": "Export Kind",
+      "type": "string"
+    },
+    "manifest": {
+      "$ref": "#/$defs/ExportManifest"
+    },
+    "output_path": {
+      "title": "Output Path",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "export-result-v1",
+      "default": "export-result-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "output_path",
+    "export_kind",
+    "manifest"
+  ],
+  "title": "ExportResult",
+  "type": "object"
+}

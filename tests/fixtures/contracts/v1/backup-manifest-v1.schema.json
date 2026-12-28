@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "backup_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Backup Sha256",
+      "type": "string"
+    },
+    "bytes": {
+      "minimum": 0,
+      "title": "Bytes",
+      "type": "integer"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "db_schema_revision": {
+      "minLength": 1,
+      "title": "Db Schema Revision",
+      "type": "string"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "package_version": {
+      "title": "Package Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "backup-manifest-v1",
+      "default": "backup-manifest-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sensitive_data_included": {
+      "default": true,
+      "title": "Sensitive Data Included",
+      "type": "boolean"
+    },
+    "table_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Table Counts",
+      "type": "object"
+    }
+  },
+  "required": [
+    "backup_sha256",
+    "bytes",
+    "db_schema_revision",
+    "package_version",
+    "created_at"
+  ],
+  "title": "BackupManifest",
+  "type": "object"
+}

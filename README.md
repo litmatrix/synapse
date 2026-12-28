@@ -178,7 +178,26 @@ uv run synapse collections link-run <collection-id> <run-id>
 uv run synapse collections link-run <collection-id> <local-run-id> --local
 uv run synapse collections show <collection-id>
 uv run synapse collections archive <collection-id>
-uv run synapse collections delete <collection-id> --hard
+# Hard delete requires a state-bound dry-run token (no mutation on dry-run)
+uv run synapse collections delete <collection-id> --hard --dry-run
+uv run synapse collections delete <collection-id> --hard --confirm-token <token>
+
+# Safe workspace/library/run export, validated transactional import (no secrets)
+uv run synapse export workspace --output ./workspace.zip
+uv run synapse export library --output ./library.zip --include-run-metadata
+uv run synapse export run <run-id> --output ./run.zip --kind pipeline
+uv run synapse export run <local-run-id> --output ./local-run.zip --local
+uv run synapse import ./workspace.zip --dry-run
+uv run synapse import ./workspace.zip --extract-artifacts ./data/restored-artifacts
+
+# Audited hard-delete dry-run/execute for any supported target kind
+uv run synapse delete collection <collection-id> --dry-run
+uv run synapse delete collection <collection-id> --confirm-token <token>
+
+# SQLite online backup, integrity verification, and migration-aware atomic restore
+uv run synapse backup create --output ./data/backups/synapse.db
+uv run synapse backup verify ./data/backups/synapse.db
+uv run synapse backup restore ./data/backups/synapse.db --target ./data/restored.db
 
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
@@ -201,6 +220,11 @@ uv run synapse eval --patterns --output-dir ./data/evaluation --json
 uv run synapse corpus list --json
 uv run synapse corpus run "How can coolant flow prevent thermal runaway?" --json
 uv run synapse collections show <collection-id> --json
+uv run synapse export workspace --output ./workspace.zip --json
+uv run synapse import ./workspace.zip --dry-run --json
+uv run synapse delete collection <collection-id> --dry-run --json
+uv run synapse backup create --output ./data/backups/synapse.db --json
+uv run synapse backup verify ./data/backups/synapse.db --json
 ```
 
 Human output remains the default and is unchanged. Machine-readable
@@ -228,6 +252,34 @@ a standalone bundle without database access.
 with deterministic config, evidence, and model-output sections and reports
 whether differences are expected from config/evidence changes, pure model-output
 variance, or unexpected deterministic drift.
+
+## Safe Export, Backup, and Deletion Audit
+
+- `synapse export workspace|library|run` writes deterministic `0600`
+  `synapse-export-v1` zip archives (`manifest.json`, `data/records.json`,
+  optional checksummed artifacts). Exports redact secret-like keys, remove
+  machine paths, exclude raw `llm_calls` messages/responses always, and exclude
+  `http_cache` unless `--include-raw-cache` is explicit (query/header/body
+  secrets are still redacted and the manifest records the policy).
+- `synapse import` fully validates schema version, checksums, sizes, record
+  columns/types, and FK closure before writes; imports run transactionally and
+  preserve IDs, timestamps, positions, notes, tags, and run links. Conflicts
+  fail with zero partial writes; `--dry-run` validates without mutation.
+- Hard deletions use a state-bound dry-run manifest (`deletion-dry-run-v1`) with
+  exact affected/retained row counts/IDs and a confirmation token. Execution
+  recomputes state, rejects stale or invalid tokens, cascades in one
+  transaction, and verifies SQLite FK/orphan cleanliness. Run artifacts are
+  retained unless `--delete-artifacts` is explicit.
+- `synapse backup create` uses SQLite's online backup API, writes a `0600`
+  snapshot plus `backup-manifest-v1` SHA-256/size/revision/count metadata.
+  `verify` checks manifest, checksum, SQLite `integrity_check`,
+  `foreign_key_check`, and schema revision. `restore` validates to a temporary
+  file, migrates older revisions to head (rejecting newer-than-head), verifies
+  counts/integrity/FKs, and atomically replaces only with explicit `--replace`.
+  Backups are full local snapshots and may contain sensitive cache/LLM metadata;
+  no environment API keys are stored in the DB.
+- The dashboard Library danger zone shows a dry-run affected/retained preview
+  and requires a matching token/confirmation before permanent deletion.
 
 ## Dashboard
 
@@ -577,7 +629,10 @@ for `--json` output:
   `local-run-v1`, `audit-export-v1`, `audit-verification-v1`, `diff-v1`,
   `evidence-trail-v1`, `eval-v1`, `pattern-eval-v1`, `collection-list-v1`,
   `collection-detail-v1`, `saved-paper-list-v1`, `tag-list-v1`,
-  `note-list-v1`, and `library-mutation-v1`.
+  `note-list-v1`, `library-mutation-v1`, `export-result-v1`,
+  `import-result-v1`, `deletion-dry-run-v1`, `deletion-audit-v1`,
+  `backup-manifest-v1`, `backup-result-v1`, `backup-verification-v1`, and
+  `restore-result-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1035,6 +1090,9 @@ src/synapse/
 ├── services/
 │   ├── __init__.py
 │   ├── audit.py       # audit bundle export/verify service (no LLM/network)
+│   ├── backup.py      # validated SQLite online backup, verify, atomic restore
+│   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
+│   ├── export.py      # redacted versioned workspace/library/run export/import
 │   ├── diff.py        # read-only pipeline/local snapshot loading and diffs
 │   ├── dashboard.py   # UI-facing run/dossier service layer (no Streamlit)
 │   ├── library.py     # collections, saved papers, tags, notes, and run links service

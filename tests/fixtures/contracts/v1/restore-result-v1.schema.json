@@ -1,0 +1,77 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "backup_sha256": {
+      "title": "Backup Sha256",
+      "type": "string"
+    },
+    "final_schema_revision": {
+      "title": "Final Schema Revision",
+      "type": "string"
+    },
+    "foreign_keys_ok": {
+      "default": true,
+      "title": "Foreign Keys Ok",
+      "type": "boolean"
+    },
+    "integrity_ok": {
+      "default": true,
+      "title": "Integrity Ok",
+      "type": "boolean"
+    },
+    "migrated": {
+      "default": false,
+      "title": "Migrated",
+      "type": "boolean"
+    },
+    "replaced": {
+      "default": false,
+      "title": "Replaced",
+      "type": "boolean"
+    },
+    "restored": {
+      "default": true,
+      "title": "Restored",
+      "type": "boolean"
+    },
+    "schema_version": {
+      "const": "restore-result-v1",
+      "default": "restore-result-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_backup": {
+      "title": "Source Backup",
+      "type": "string"
+    },
+    "source_schema_revision": {
+      "title": "Source Schema Revision",
+      "type": "string"
+    },
+    "table_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Table Counts",
+      "type": "object"
+    },
+    "target_path": {
+      "title": "Target Path",
+      "type": "string"
+    },
+    "target_sha256": {
+      "title": "Target Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_backup",
+    "target_path",
+    "source_schema_revision",
+    "final_schema_revision",
+    "backup_sha256",
+    "target_sha256"
+  ],
+  "title": "RestoreResult",
+  "type": "object"
+}

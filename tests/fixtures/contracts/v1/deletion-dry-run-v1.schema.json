@@ -1,0 +1,135 @@
+{
+  "$defs": {
+    "DeletionTableImpact": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "row_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Row Ids",
+          "type": "array"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "count"
+      ],
+      "title": "DeletionTableImpact",
+      "type": "object"
+    },
+    "DeletionTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "collection",
+            "saved_paper",
+            "tag",
+            "note",
+            "run",
+            "local_run"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "operation": {
+          "const": "hard_delete",
+          "default": "hard_delete",
+          "title": "Operation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label"
+      ],
+      "title": "DeletionTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "affected": {
+      "items": {
+        "$ref": "#/$defs/DeletionTableImpact"
+      },
+      "title": "Affected",
+      "type": "array"
+    },
+    "affected_total": {
+      "default": 0,
+      "title": "Affected Total",
+      "type": "integer"
+    },
+    "blocked_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Blocked Reasons",
+      "type": "array"
+    },
+    "confirmation_token": {
+      "title": "Confirmation Token",
+      "type": "string"
+    },
+    "retained": {
+      "items": {
+        "$ref": "#/$defs/DeletionTableImpact"
+      },
+      "title": "Retained",
+      "type": "array"
+    },
+    "retained_total": {
+      "default": 0,
+      "title": "Retained Total",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "deletion-dry-run-v1",
+      "default": "deletion-dry-run-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "state_fingerprint": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "State Fingerprint",
+      "type": "string"
+    },
+    "target": {
+      "$ref": "#/$defs/DeletionTarget"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "target",
+    "state_fingerprint",
+    "confirmation_token"
+  ],
+  "title": "DeletionDryRun",
+  "type": "object"
+}

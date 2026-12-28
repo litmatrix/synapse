@@ -15,6 +15,8 @@ from synapse.services import (
     CollectionCreate,
     CollectionKind,
     DashboardService,
+    DeletionDryRun,
+    DeletionService,
     DiffQuery,
     DiffReport,
     EvidenceTrailQuery,
@@ -2648,21 +2650,53 @@ def _render_library_tab(service: LibraryService) -> None:
                         else:
                             _library_flash(f"Archived {collection.id}.")
             with action_col2, st.expander("Danger zone"):
-                confirm_delete = st.checkbox(
-                    "Confirm permanent delete",
-                    key="library_hard_delete_confirm",
-                )
+                preview_key = f"library_delete_preview_{collection.id}"
                 if st.button(
-                    "Delete permanently",
-                    key="library_hard_delete_button",
-                    disabled=not confirm_delete,
+                    "Preview permanent delete",
+                    key="library_hard_delete_preview_button",
                 ):
                     try:
-                        service.delete_collection(collection.id, hard=True)
+                        manifest = DeletionService(engine=service.engine).prepare_delete(
+                            "collection", collection.id
+                        )
                     except Exception as exc:
                         st.error(str(exc))
                     else:
-                        _library_flash(f"Deleted {collection.id} permanently.")
+                        st.session_state[preview_key] = manifest.model_dump(mode="json")
+                preview_payload = st.session_state.get(preview_key)
+                if preview_payload:
+                    try:
+                        delete_preview = DeletionDryRun.model_validate(preview_payload)
+                    except Exception:
+                        delete_preview = None
+                    if delete_preview is not None:
+                        st.warning(
+                            f"Permanent delete will remove {delete_preview.affected_total} rows "
+                            f"and retain {delete_preview.retained_total} rows."
+                        )
+                        for impact in delete_preview.affected:
+                            st.caption(f"remove {impact.table}: {impact.count}")
+                        confirm_delete = st.checkbox(
+                            "Confirm permanent delete",
+                            key="library_hard_delete_confirm",
+                        )
+                        if st.button(
+                            "Delete permanently",
+                            key="library_hard_delete_button",
+                            disabled=not confirm_delete,
+                        ):
+                            try:
+                                DeletionService(engine=service.engine).execute_delete(
+                                    "collection",
+                                    collection.id,
+                                    delete_preview.confirmation_token,
+                                )
+                            except Exception as exc:
+                                st.session_state.pop(preview_key, None)
+                                st.error(str(exc))
+                            else:
+                                st.session_state.pop(preview_key, None)
+                                _library_flash(f"Deleted {collection.id} permanently.")
 
             st.markdown("#### Saved papers in collection")
             if detail.papers:

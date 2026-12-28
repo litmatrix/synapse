@@ -54,6 +54,8 @@ Already implemented and reusable:
 - local corpus ingestion, OCR, graphs, reports, and pattern benchmarks,
 - local library: collections/projects/reading lists, saved papers, tags, notes,
   run links, CLI, and dashboard Library tab,
+- safe data ownership: versioned redacted workspace/library/run export/import,
+  state-bound deletion dry-run manifests, and validated SQLite backup/restore,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -191,6 +193,12 @@ back to the exact supporting and opposing evidence.
 - Dry-run matches actual cascade effects; hard-delete tests verify no orphan
   rows when foreign keys are enabled.
 - Backup/restore tests verify schema version and checksums.
+
+**Status:** Implemented in `services/export.py`, `services/deletion.py`,
+`services/backup.py`, CLI `export`/`import`/`delete`/`backup` (plus audited
+`collections delete --hard`), and dashboard Library danger-zone preview; see
+`tests/services/test_export_service.py`, `test_deletion_service.py`,
+`test_backup_service.py`, and `tests/test_safe_data_cli.py`.
 
 ---
 
