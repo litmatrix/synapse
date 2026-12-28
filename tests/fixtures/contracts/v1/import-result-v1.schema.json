@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifacts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Artifacts",
+      "type": "array"
+    },
+    "dry_run": {
+      "default": false,
+      "title": "Dry Run",
+      "type": "boolean"
+    },
+    "export_kind": {
+      "enum": [
+        "workspace",
+        "library",
+        "run"
+      ],
+      "title": "Export Kind",
+      "type": "string"
+    },
+    "imported_counts": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Imported Counts",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "import-result-v1",
+      "default": "import-result-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_path": {
+      "title": "Source Path",
+      "type": "string"
+    },
+    "total_rows": {
+      "default": 0,
+      "title": "Total Rows",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "source_path",
+    "export_kind"
+  ],
+  "title": "ImportResult",
+  "type": "object"
+}

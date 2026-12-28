@@ -71,9 +71,11 @@ from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunne
 from synapse.services import (
     CollectionCreate,
     CollectionUpdate,
+    DeletionError,
     DiffError,
     DiffQuery,
     DiffReport,
+    ExportError,
     IngestionJobSummary,
     LocalCorpusError,
     LocalCorpusService,
@@ -86,6 +88,18 @@ from synapse.services import (
     create_audit_service,
     create_library_service,
     create_local_corpus_service,
+    execute_delete,
+    export_library,
+    export_run,
+    export_workspace,
+    import_export,
+    prepare_delete,
+)
+from synapse.services.backup import (
+    BackupError,
+    create_backup,
+    restore_backup,
+    verify_backup,
 )
 
 console = Console()
@@ -114,6 +128,18 @@ audit_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(audit_app, name="audit")
+export_app = typer.Typer(
+    name="export",
+    help="Create safe redacted workspace, library, and run export archives.",
+    no_args_is_help=True,
+)
+app.add_typer(export_app, name="export")
+backup_app = typer.Typer(
+    name="backup",
+    help="Create, verify, and safely restore SQLite database backups.",
+    no_args_is_help=True,
+)
+app.add_typer(backup_app, name="backup")
 
 
 @app.callback(invoke_without_command=True)
@@ -1432,6 +1458,65 @@ def _with_library_service(action: Any) -> Any:
         service.close()
 
 
+def _with_database_engine(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    ensure_runtime_dirs(settings)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        return action(engine)
+    finally:
+        engine.dispose()
+
+
+def _print_deletion_manifest(manifest: Any) -> None:
+    target = manifest.target
+    summary_console.print(f"Deletion dry-run for {target.kind} {target.id}: {target.label}")
+    summary_console.print(
+        f"Affected rows: {manifest.affected_total} | retained rows: {manifest.retained_total}"
+    )
+    for impact in manifest.affected:
+        preview = ", ".join(impact.row_ids[:5])
+        suffix = f": {preview}" if preview else ""
+        summary_console.print(f"  remove {impact.table} ({impact.count}){suffix}")
+    for impact in manifest.retained:
+        summary_console.print(f"  retain {impact.table} ({impact.count})")
+    for warning in manifest.warnings:
+        summary_console.print(f"Warning: {warning}")
+    summary_console.print(f"State fingerprint: {manifest.state_fingerprint}")
+    summary_console.print(f"Confirmation token: {manifest.confirmation_token}")
+
+
+def _print_deletion_audit(audit: Any) -> None:
+    target = audit.target
+    summary_console.print(
+        f"Deleted {target.kind} {target.id}: {target.label} ({audit.affected_total} rows removed)."
+    )
+    for impact in audit.removed:
+        summary_console.print(f"  removed {impact.table}: {impact.count}")
+    for impact in audit.retained:
+        summary_console.print(f"  retained {impact.table}: {impact.count}")
+    if audit.artifacts_removed:
+        summary_console.print("Removed artifacts: " + ", ".join(audit.artifacts_removed))
+
+
+def _print_export_result(result: Any) -> None:
+    manifest = result.manifest
+    summary_console.print(f"Exported {result.export_kind} archive: {result.output_path}")
+    summary_console.print(
+        f"Rows: {sum(manifest.counts.values())} across {len(manifest.counts)} tables | "
+        f"files: {len(manifest.files)} | payload sha256: {manifest.payload_sha256}"
+    )
+    summary_console.print(
+        f"Redaction: secrets={manifest.redaction.secret_values_redacted} "
+        f"raw_llm_calls_excluded={manifest.redaction.raw_llm_calls_excluded} "
+        f"raw_http_cache_included={manifest.redaction.raw_http_cache_included}"
+    )
+    for warning in manifest.warnings:
+        summary_console.print(f"Warning: {warning}")
+
+
 @library_app.command("create")
 def library_create(
     name: str = typer.Argument(..., help="Collection, project, or reading-list name."),
@@ -1629,25 +1714,66 @@ def library_unarchive(
 def library_delete(
     collection_id: str = typer.Argument(...),
     hard: bool = typer.Option(False, "--hard", help="Permanently delete instead of archiving."),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="With --hard, print the deletion manifest and confirmation token only.",
+    ),
+    confirm_token: str | None = typer.Option(
+        None,
+        "--confirm-token",
+        help="State-bound token from --hard --dry-run required to execute hard delete.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
-    """Archive a collection by default, or permanently delete it with --hard."""
+    """Archive a collection by default, or safely hard-delete it using a dry-run token."""
     try:
-        _with_library_service(lambda service: service.delete_collection(collection_id, hard=hard))
+        if hard:
+            if dry_run:
+                manifest = _with_database_engine(
+                    lambda engine: prepare_delete(engine, "collection", collection_id)
+                )
+                if json_output:
+                    _emit_json_success("collections delete", manifest)
+                else:
+                    _print_deletion_manifest(manifest)
+                return
+            audit = _with_database_engine(
+                lambda engine: execute_delete(engine, "collection", collection_id, confirm_token)
+            )
+            if json_output:
+                _emit_json_success("collections delete", audit)
+            else:
+                _print_deletion_audit(audit)
+            return
+        if dry_run or confirm_token is not None:
+            raise CliInputError(
+                "invalid_argument",
+                "--dry-run and --confirm-token require --hard for collection deletion",
+            )
+        _with_library_service(lambda service: service.delete_collection(collection_id, hard=False))
         if json_output:
             _emit_json_success(
                 "collections delete",
                 build_library_mutation_contract(
                     command="collections delete",
-                    action="delete" if hard else "archive",
+                    action="archive",
                     resource_kind="collection",
                     resource_id=collection_id,
                 ),
             )
-        elif hard:
-            summary_console.print(f"Deleted {collection_id} permanently.")
         else:
             summary_console.print(f"Archived {collection_id}.")
+    except DeletionError as exc:
+        _exit_domain_error(
+            exc,
+            command="collections delete",
+            json_output=json_output,
+            not_found_code="collection_not_found",
+            fallback_code="invalid_argument",
+            human_message=f"Error ({exc.code}): {exc}",
+            details={"kind": "collection", "id": collection_id},
+        )
     except (LookupError, ValueError, ValidationError) as exc:
         _library_command_error(exc, "collections delete", json_output, "collection_not_found")
 
@@ -1706,10 +1832,32 @@ def library_saved(
 @library_app.command("unsave-paper")
 def library_unsave_paper(
     saved_paper_id: str = typer.Argument(...),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show deletion manifest only."),
+    confirm_token: str | None = typer.Option(
+        None, "--confirm-token", help="State-bound token for audited hard delete."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Remove a saved paper and its memberships, tags, and notes."""
     try:
+        if dry_run or confirm_token is not None:
+            if dry_run:
+                result: Any = _with_database_engine(
+                    lambda engine: prepare_delete(engine, "saved_paper", saved_paper_id)
+                )
+            else:
+                result = _with_database_engine(
+                    lambda engine: execute_delete(
+                        engine, "saved_paper", saved_paper_id, confirm_token
+                    )
+                )
+            if json_output:
+                _emit_json_success("collections unsave-paper", result)
+            elif dry_run:
+                _print_deletion_manifest(result)
+            else:
+                _print_deletion_audit(result)
+            return
         _with_library_service(lambda service: service.unsave_paper(saved_paper_id))
         if json_output:
             _emit_json_success(
@@ -1723,6 +1871,15 @@ def library_unsave_paper(
             )
         else:
             summary_console.print(f"Unsaved {saved_paper_id}.")
+    except DeletionError as exc:
+        _exit_domain_error(
+            exc,
+            command="collections unsave-paper",
+            json_output=json_output,
+            not_found_code="saved_paper_not_found",
+            fallback_code="invalid_argument",
+            human_message=f"Error ({exc.code}): {exc}",
+        )
     except (LookupError, ValueError, ValidationError) as exc:
         _library_command_error(
             exc, "collections unsave-paper", json_output, "saved_paper_not_found"
@@ -1957,10 +2114,30 @@ def library_untag_collection(
 @library_app.command("delete-tag")
 def library_delete_tag(
     tag_id: str = typer.Argument(...),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show deletion manifest only."),
+    confirm_token: str | None = typer.Option(
+        None, "--confirm-token", help="State-bound token for audited hard delete."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Delete a tag and detach it from all targets."""
     try:
+        if dry_run or confirm_token is not None:
+            if dry_run:
+                result: Any = _with_database_engine(
+                    lambda engine: prepare_delete(engine, "tag", tag_id)
+                )
+            else:
+                result = _with_database_engine(
+                    lambda engine: execute_delete(engine, "tag", tag_id, confirm_token)
+                )
+            if json_output:
+                _emit_json_success("collections delete-tag", result)
+            elif dry_run:
+                _print_deletion_manifest(result)
+            else:
+                _print_deletion_audit(result)
+            return
         _with_library_service(lambda service: service.delete_tag(tag_id))
         if json_output:
             _emit_json_success(
@@ -1974,6 +2151,15 @@ def library_delete_tag(
             )
         else:
             summary_console.print(f"Deleted tag {tag_id}.")
+    except DeletionError as exc:
+        _exit_domain_error(
+            exc,
+            command="collections delete-tag",
+            json_output=json_output,
+            not_found_code="tag_not_found",
+            fallback_code="invalid_argument",
+            human_message=f"Error ({exc.code}): {exc}",
+        )
     except (LookupError, ValueError, ValidationError) as exc:
         _library_command_error(exc, "collections delete-tag", json_output, "tag_not_found")
 
@@ -2087,10 +2273,30 @@ def library_update_note(
 @library_app.command("delete-note")
 def library_delete_note(
     note_id: str = typer.Argument(...),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show deletion manifest only."),
+    confirm_token: str | None = typer.Option(
+        None, "--confirm-token", help="State-bound token for audited hard delete."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """Delete a note."""
     try:
+        if dry_run or confirm_token is not None:
+            if dry_run:
+                result: Any = _with_database_engine(
+                    lambda engine: prepare_delete(engine, "note", note_id)
+                )
+            else:
+                result = _with_database_engine(
+                    lambda engine: execute_delete(engine, "note", note_id, confirm_token)
+                )
+            if json_output:
+                _emit_json_success("collections delete-note", result)
+            elif dry_run:
+                _print_deletion_manifest(result)
+            else:
+                _print_deletion_audit(result)
+            return
         _with_library_service(lambda service: service.delete_note(note_id))
         if json_output:
             _emit_json_success(
@@ -2104,6 +2310,15 @@ def library_delete_note(
             )
         else:
             summary_console.print(f"Deleted note {note_id}.")
+    except DeletionError as exc:
+        _exit_domain_error(
+            exc,
+            command="collections delete-note",
+            json_output=json_output,
+            not_found_code="note_not_found",
+            fallback_code="invalid_argument",
+            human_message=f"Error ({exc.code}): {exc}",
+        )
     except (LookupError, ValueError, ValidationError) as exc:
         _library_command_error(exc, "collections delete-note", json_output, "note_not_found")
 
@@ -2493,6 +2708,463 @@ def audit_verify_bundle(
             json_output=json_output,
             fallback_code="invalid_audit_bundle",
             human_message=f"Error: {exc}",
+        )
+
+
+def _normalize_sqlite_arg(value: str | None, default_url: str) -> str:
+    if value is None:
+        return default_url
+    if value.startswith("sqlite:"):
+        return value
+    return f"sqlite:///{Path(value)}"
+
+
+def _data_command_error(
+    exc: Exception,
+    *,
+    command: str,
+    json_output: bool,
+    not_found_code: str = "not_found",
+    fallback_code: str = "export_invalid",
+) -> None:
+    code = getattr(exc, "code", None)
+    human = f"Error [{code}]: {exc}" if isinstance(code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code=not_found_code,
+        fallback_code=fallback_code,
+        human_message=human,
+    )
+
+
+@export_app.command("workspace")
+def export_workspace_command(
+    output: Path = typer.Option(  # noqa: B008
+        ...,
+        "--output",
+        "-o",
+        help="Output .zip archive path.",
+    ),
+    include_run_metadata: bool = typer.Option(
+        False,
+        "--include-run-metadata",
+        help="Include full referenced run child tables/dossiers.",
+    ),
+    include_artifacts: bool = typer.Option(
+        False,
+        "--include-artifacts",
+        help="Include referenced run report/audit artifacts.",
+    ),
+    include_raw_cache: bool = typer.Option(
+        False,
+        "--include-raw-cache",
+        help="Include redacted HTTP cache rows (raw LLM calls remain excluded).",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Export workspace library data plus referenced papers and runs."""
+    try:
+        result = _with_database_engine(
+            lambda engine: export_workspace(
+                engine,
+                output,
+                include_run_metadata=include_run_metadata,
+                include_artifacts=include_artifacts,
+                include_raw_cache=include_raw_cache,
+            )
+        )
+        if json_output:
+            _emit_json_success("export workspace", result)
+        else:
+            _print_export_result(result)
+    except (ExportError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc, command="export workspace", json_output=json_output, fallback_code="export_invalid"
+        )
+
+
+@export_app.command("library")
+def export_library_command(
+    output: Path = typer.Option(  # noqa: B008
+        ...,
+        "--output",
+        "-o",
+        help="Output .zip archive path.",
+    ),
+    include_run_metadata: bool = typer.Option(
+        False,
+        "--include-run-metadata",
+        help="Include full referenced run child tables/dossiers.",
+    ),
+    include_artifacts: bool = typer.Option(
+        False,
+        "--include-artifacts",
+        help="Include referenced run report/audit artifacts.",
+    ),
+    include_raw_cache: bool = typer.Option(
+        False,
+        "--include-raw-cache",
+        help="Include redacted HTTP cache rows (raw LLM calls remain excluded).",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Export library collections, saved papers, tags, notes, and run links."""
+    try:
+        result = _with_database_engine(
+            lambda engine: export_library(
+                engine,
+                output,
+                include_run_metadata=include_run_metadata,
+                include_artifacts=include_artifacts,
+                include_raw_cache=include_raw_cache,
+            )
+        )
+        if json_output:
+            _emit_json_success("export library", result)
+        else:
+            _print_export_result(result)
+    except (ExportError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc, command="export library", json_output=json_output, fallback_code="export_invalid"
+        )
+
+
+@export_app.command("run")
+def export_run_command(
+    run_id: str = typer.Argument(..., help="Pipeline or local corpus run id."),
+    output: Path = typer.Option(  # noqa: B008
+        ...,
+        "--output",
+        "-o",
+        help="Output .zip archive path.",
+    ),
+    kind: str = typer.Option(
+        "auto",
+        "--kind",
+        help="Run kind: auto, pipeline, or local.",
+    ),
+    local: bool = typer.Option(False, "--local", help="Export a local corpus run."),
+    include_artifacts: bool = typer.Option(
+        True,
+        "--include-artifacts/--no-include-artifacts",
+        help="Include referenced run report/audit artifacts.",
+    ),
+    include_raw_cache: bool = typer.Option(
+        False,
+        "--include-raw-cache",
+        help="Include redacted HTTP cache rows (raw LLM calls remain excluded).",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Export one pipeline or local run with report and provenance metadata."""
+    try:
+        resolved_kind = "local" if local else kind.strip().casefold()
+        if resolved_kind not in {"auto", "pipeline", "local"}:
+            raise CliInputError(
+                "invalid_argument", "run kind must be one of: auto, pipeline, local"
+            )
+        run_kind: Any = resolved_kind
+        result = _with_database_engine(
+            lambda engine: export_run(
+                engine,
+                run_id,
+                output,
+                run_kind=run_kind,
+                include_artifacts=include_artifacts,
+                include_raw_cache=include_raw_cache,
+            )
+        )
+        if json_output:
+            _emit_json_success("export run", result)
+        else:
+            _print_export_result(result)
+    except (ExportError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc,
+            command="export run",
+            json_output=json_output,
+            not_found_code="run_not_found",
+            fallback_code="export_invalid",
+        )
+
+
+@app.command("import")
+def import_export_command(
+    archive_path: Path = typer.Argument(  # noqa: B008
+        ..., help="Path to a synapse-export-v1 .zip archive."
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Validate the archive and check conflicts without writing data.",
+    ),
+    extract_artifacts: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--extract-artifacts",
+        help="Optional directory to extract validated export artifacts into.",
+    ),
+    overwrite_artifacts: bool = typer.Option(
+        False,
+        "--overwrite-artifacts",
+        help="Allow replacing existing extracted artifact files.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Validate and transactionally import a Synapse export archive."""
+    try:
+        result = _with_database_engine(
+            lambda engine: import_export(
+                engine,
+                archive_path,
+                dry_run=dry_run,
+                extract_artifacts=extract_artifacts,
+                overwrite_artifacts=overwrite_artifacts,
+            )
+        )
+        if json_output:
+            _emit_json_success("import", result)
+        else:
+            action = "Validated" if result.dry_run else "Imported"
+            summary_console.print(
+                f"{action} {result.export_kind} export {result.source_path}: "
+                f"{result.total_rows} rows across {len(result.imported_counts)} tables."
+            )
+            for table, count in sorted(result.imported_counts.items()):
+                summary_console.print(f"  {table}: {count}")
+            if result.artifacts:
+                summary_console.print("Extracted artifacts: " + ", ".join(result.artifacts))
+    except (ExportError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc,
+            command="import",
+            json_output=json_output,
+            not_found_code="export_invalid",
+            fallback_code="export_invalid",
+        )
+
+
+@app.command("delete")
+def delete_target_command(
+    target_kind: str = typer.Argument(
+        ..., help="Target kind: collection, saved_paper, tag, note, run, or local_run."
+    ),
+    target_id: str = typer.Argument(..., help="Target record id."),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Show exact affected/retained rows and a confirmation token without deleting.",
+    ),
+    confirm_token: str | None = typer.Option(
+        None,
+        "--confirm-token",
+        help="State-bound token from --dry-run required to execute the hard delete.",
+    ),
+    delete_artifacts: bool = typer.Option(
+        False,
+        "--delete-artifacts",
+        help="Also delete run/local-run report and audit artifact files.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Preview or execute an audited hard delete."""
+    try:
+        if dry_run:
+            manifest = _with_database_engine(
+                lambda engine: prepare_delete(engine, target_kind, target_id)
+            )
+            if json_output:
+                _emit_json_success("delete", manifest)
+            else:
+                _print_deletion_manifest(manifest)
+            return
+        audit = _with_database_engine(
+            lambda engine: execute_delete(
+                engine,
+                target_kind,
+                target_id,
+                confirm_token,
+                delete_artifacts=delete_artifacts,
+            )
+        )
+        if json_output:
+            _emit_json_success("delete", audit)
+        else:
+            _print_deletion_audit(audit)
+    except DeletionError as exc:
+        _exit_domain_error(
+            exc,
+            command="delete",
+            json_output=json_output,
+            not_found_code="delete_target_not_found",
+            fallback_code="invalid_argument",
+            human_message=f"Error ({exc.code}): {exc}",
+            details={"kind": target_kind, "id": target_id},
+        )
+    except (LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc,
+            command="delete",
+            json_output=json_output,
+            not_found_code="delete_target_not_found",
+            fallback_code="invalid_argument",
+        )
+
+
+@backup_app.command("create")
+def backup_create_command(
+    output: Path = typer.Option(  # noqa: B008
+        ...,
+        "--output",
+        "-o",
+        help="Backup database file output path.",
+    ),
+    manifest: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--manifest",
+        help="Optional companion manifest path.",
+    ),
+    db_url: str | None = typer.Option(
+        None,
+        "--db-url",
+        help="SQLite URL or path to back up (defaults to configured database).",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Create a consistent SQLite online backup with a checksummed manifest."""
+    try:
+        source = _normalize_sqlite_arg(db_url, get_settings().db.url)
+        result = create_backup(source, output, manifest_path=manifest)
+        if json_output:
+            _emit_json_success("backup create", result)
+        else:
+            summary_console.print(f"Created backup: {result.backup_path}")
+            summary_console.print(f"Manifest: {result.manifest_path}")
+            summary_console.print(
+                f"Revision: {result.manifest.db_schema_revision} | "
+                f"bytes: {result.manifest.bytes} | "
+                f"sha256: {result.manifest.backup_sha256}"
+            )
+    except (BackupError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc, command="backup create", json_output=json_output, fallback_code="backup_invalid"
+        )
+
+
+def _backup_verification_error_code(report: Any) -> str:
+    codes = set(report.error_codes)
+    if "schema_too_new" in codes:
+        return "backup_schema_too_new"
+    if "checksum_mismatch" in codes or "size_mismatch" in codes:
+        return "backup_checksum_mismatch"
+    return "backup_invalid"
+
+
+@backup_app.command("verify")
+def backup_verify_command(
+    backup_path: Path = typer.Argument(  # noqa: B008
+        ..., help="Path to a SQLite backup file."
+    ),
+    manifest: Path | None = typer.Option(  # noqa: B008
+        None, "--manifest", help="Optional companion manifest path."
+    ),
+    expected_sha256: str | None = typer.Option(
+        None,
+        "--expected-sha256",
+        help="Optional externally anchored expected backup SHA-256.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Verify backup checksum, manifest, SQLite integrity, FKs, and schema revision."""
+    try:
+        report = verify_backup(
+            backup_path,
+            manifest_path=manifest,
+            expected_sha256=expected_sha256,
+        )
+        if json_output:
+            if report.verified:
+                _emit_json_success("backup verify", report)
+            else:
+                _emit_json_failure(
+                    "backup verify",
+                    make_cli_error(
+                        _backup_verification_error_code(report),
+                        "backup verification failed: " + ", ".join(report.error_codes),
+                        details={"error_codes": report.error_codes},
+                    ),
+                    data=report,
+                )
+        else:
+            if report.verified:
+                summary_console.print(f"Backup verified: {report.backup_path}")
+                summary_console.print(
+                    f"Revision: {report.db_schema_revision} | bytes: {report.bytes} | "
+                    f"sha256: {report.backup_sha256}"
+                )
+            else:
+                summary_console.print(f"Backup verification failed: {report.backup_path}")
+                for error in report.errors:
+                    summary_console.print(f"- {error.code}: {error.message}")
+        if not report.verified:
+            raise typer.Exit(code=1)
+    except typer.Exit:
+        raise
+    except (BackupError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc, command="backup verify", json_output=json_output, fallback_code="backup_invalid"
+        )
+
+
+@backup_app.command("restore")
+def backup_restore_command(
+    backup_path: Path = typer.Argument(  # noqa: B008
+        ..., help="Path to a SQLite backup file."
+    ),
+    target: str | None = typer.Option(
+        None,
+        "--target",
+        help="Target SQLite URL or path (defaults to configured database).",
+    ),
+    manifest: Path | None = typer.Option(  # noqa: B008
+        None, "--manifest", help="Optional companion manifest path."
+    ),
+    replace: bool = typer.Option(
+        False,
+        "--replace",
+        help="Explicitly allow atomically replacing an existing target database.",
+    ),
+    expected_sha256: str | None = typer.Option(
+        None,
+        "--expected-sha256",
+        help="Optional externally anchored expected backup SHA-256.",
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Validate, migrate if needed, and atomically restore a SQLite backup."""
+    try:
+        settings = get_settings()
+        target_arg = _normalize_sqlite_arg(target, settings.db.url)
+        result = restore_backup(
+            backup_path,
+            target_arg,
+            manifest_path=manifest,
+            replace=replace,
+            expected_sha256=expected_sha256,
+        )
+        if json_output:
+            _emit_json_success("backup restore", result)
+        else:
+            summary_console.print(f"Restored backup to: {result.target_path}")
+            summary_console.print(
+                f"Schema: {result.source_schema_revision} -> {result.final_schema_revision} "
+                f"(migrated={result.migrated}) | replaced={result.replaced}"
+            )
+            summary_console.print(f"SHA-256: {result.target_sha256}")
+    except (BackupError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _data_command_error(
+            exc, command="backup restore", json_output=json_output, fallback_code="restore_failed"
         )
 
 
