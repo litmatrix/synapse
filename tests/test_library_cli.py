@@ -209,7 +209,24 @@ def test_collections_cli_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     deleted_note = runner.invoke(app, ["collections", "delete-note", note_id])
     assert deleted_note.exit_code == 0, deleted_note.stdout
 
-    deleted = runner.invoke(app, ["collections", "delete", collection_id, "--hard"])
+    blocked_delete = runner.invoke(app, ["collections", "delete", collection_id, "--hard"])
+    assert blocked_delete.exit_code == 1
+    assert "confirmation" in blocked_delete.stdout.lower()
+    preview = runner.invoke(app, ["collections", "delete", collection_id, "--hard", "--dry-run"])
+    assert preview.exit_code == 0, preview.stdout
+    token = re.search(r"Confirmation token: (dd1\.\S+)", preview.stdout)
+    assert token is not None, preview.stdout
+    deleted = runner.invoke(
+        app,
+        [
+            "collections",
+            "delete",
+            collection_id,
+            "--hard",
+            "--confirm-token",
+            token.group(1),
+        ],
+    )
     assert deleted.exit_code == 0, deleted.stdout
     missing = runner.invoke(app, ["collections", "show", collection_id])
     assert missing.exit_code == 1
