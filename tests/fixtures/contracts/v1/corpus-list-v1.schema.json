@@ -1,0 +1,274 @@
+{
+  "$defs": {
+    "CorpusDocumentViewV1": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Authors",
+          "type": "array"
+        },
+        "chunk_count": {
+          "default": 0,
+          "title": "Chunk Count",
+          "type": "integer"
+        },
+        "claim_count": {
+          "default": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "concept_count": {
+          "default": 0,
+          "title": "Concept Count",
+          "type": "integer"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "knowledge_extracted": {
+          "default": false,
+          "title": "Knowledge Extracted",
+          "type": "boolean"
+        },
+        "media_type": {
+          "title": "Media Type",
+          "type": "string"
+        },
+        "ocr_used": {
+          "default": false,
+          "title": "Ocr Used",
+          "type": "boolean"
+        },
+        "publication_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Publication Year"
+        },
+        "reference_count": {
+          "default": 0,
+          "title": "Reference Count",
+          "type": "integer"
+        },
+        "section_count": {
+          "default": 0,
+          "title": "Section Count",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "document_id",
+        "job_id",
+        "filename",
+        "media_type",
+        "title"
+      ],
+      "title": "CorpusDocumentViewV1",
+      "type": "object"
+    },
+    "IngestionJobViewV1": {
+      "additionalProperties": false,
+      "properties": {
+        "byte_size": {
+          "title": "Byte Size",
+          "type": "integer"
+        },
+        "completed_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Completed At"
+        },
+        "content_sha256": {
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "deduplicated": {
+          "default": false,
+          "title": "Deduplicated",
+          "type": "boolean"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "media_type": {
+          "title": "Media Type",
+          "type": "string"
+        },
+        "ocr_used": {
+          "default": false,
+          "title": "Ocr Used",
+          "type": "boolean"
+        },
+        "pages_processed": {
+          "default": 0,
+          "title": "Pages Processed",
+          "type": "integer"
+        },
+        "parsed_metadata": {
+          "additionalProperties": true,
+          "title": "Parsed Metadata",
+          "type": "object"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "total_pages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Pages"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "job_id",
+        "filename",
+        "media_type",
+        "content_sha256",
+        "byte_size",
+        "status"
+      ],
+      "title": "IngestionJobViewV1",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/$defs/CorpusDocumentViewV1"
+      },
+      "title": "Documents",
+      "type": "array"
+    },
+    "jobs": {
+      "items": {
+        "$ref": "#/$defs/IngestionJobViewV1"
+      },
+      "title": "Jobs",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "corpus-list-v1",
+      "default": "corpus-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "CorpusListV1",
+  "type": "object"
+}

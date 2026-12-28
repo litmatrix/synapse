@@ -2683,6 +2683,7 @@ ui = [
 [package.dev-dependencies]
 dev = [
     { name = "bandit" },
+    { name = "jsonschema" },
     { name = "mypy" },
     { name = "pip-audit" },
     { name = "pytest" },
@@ -2725,6 +2726,7 @@ provides-extras = ["ui", "postgres", "analysis", "ner"]
 [package.metadata.requires-dev]
 dev = [
     { name = "bandit", specifier = ">=1.9.4" },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mypy", specifier = ">=2.5.0" },
     { name = "pip-audit", specifier = ">=2.10.1" },
     { name = "pytest", specifier = ">=9.2.0" },

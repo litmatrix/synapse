@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "TagSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "normalized_name": {
+          "title": "Normalized Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "normalized_name",
+        "created_at"
+      ],
+      "title": "TagSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "tag-list-v1",
+      "default": "tag-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "$ref": "#/$defs/TagSummary"
+      },
+      "title": "Tags",
+      "type": "array"
+    }
+  },
+  "title": "TagListViewV1",
+  "type": "object"
+}

@@ -1,0 +1,862 @@
+{
+  "$defs": {
+    "EvalCaseResult": {
+      "additionalProperties": false,
+      "properties": {
+        "before_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Before Year"
+        },
+        "cached": {
+          "default": false,
+          "title": "Cached",
+          "type": "boolean"
+        },
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "citation_valid_count": {
+          "default": 0,
+          "title": "Citation Valid Count",
+          "type": "integer"
+        },
+        "citation_validity": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citation Validity"
+        },
+        "citations_checked": {
+          "default": 0,
+          "title": "Citations Checked",
+          "type": "integer"
+        },
+        "citations_traceable": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citations Traceable"
+        },
+        "concept_recall_at_k": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concept Recall At K"
+        },
+        "confidence_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence Score"
+        },
+        "config_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Config Hash"
+        },
+        "disjointness": {
+          "additionalProperties": true,
+          "title": "Disjointness",
+          "type": "object"
+        },
+        "dossier_json_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dossier Json Path"
+        },
+        "dossier_markdown_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dossier Markdown Path"
+        },
+        "entity_a": {
+          "title": "Entity A",
+          "type": "string"
+        },
+        "entity_c": {
+          "title": "Entity C",
+          "type": "string"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "expected_novel": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Expected Novel"
+        },
+        "first_hit_rank": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Hit Rank"
+        },
+        "golden_concepts_in_corpus": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Golden Concepts In Corpus",
+          "type": "array"
+        },
+        "hypothesis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis"
+        },
+        "incremental_cost_usd": {
+          "default": 0.0,
+          "title": "Incremental Cost Usd",
+          "type": "number"
+        },
+        "input_tokens": {
+          "default": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "invalid_pmids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Invalid Pmids",
+          "type": "array"
+        },
+        "llm_calls": {
+          "default": 0,
+          "title": "Llm Calls",
+          "type": "integer"
+        },
+        "novelty_false_positive": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Novelty False Positive"
+        },
+        "novelty_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Novelty Score"
+        },
+        "novelty_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Novelty Status"
+        },
+        "output_tokens": {
+          "default": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "positive": {
+          "title": "Positive",
+          "type": "boolean"
+        },
+        "recovery_at_k": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recovery At K"
+        },
+        "resumed": {
+          "default": false,
+          "title": "Resumed",
+          "type": "boolean"
+        },
+        "run_cost_usd": {
+          "default": 0.0,
+          "title": "Run Cost Usd",
+          "type": "number"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "top_bridges": {
+          "items": {
+            "$ref": "#/$defs/TopBridgeResult"
+          },
+          "title": "Top Bridges",
+          "type": "array"
+        },
+        "traceability_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Traceability Rate"
+        },
+        "traceable_count": {
+          "default": 0,
+          "title": "Traceable Count",
+          "type": "integer"
+        },
+        "unmatched_golden_concepts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unmatched Golden Concepts",
+          "type": "array"
+        },
+        "verification": {
+          "additionalProperties": true,
+          "title": "Verification",
+          "type": "object"
+        },
+        "wall_time_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wall Time Seconds"
+        }
+      },
+      "required": [
+        "case_id",
+        "entity_a",
+        "entity_c",
+        "before_year",
+        "positive",
+        "expected_novel",
+        "status"
+      ],
+      "title": "EvalCaseResult",
+      "type": "object"
+    },
+    "EvaluationMetrics": {
+      "additionalProperties": false,
+      "properties": {
+        "case_success_rate": {
+          "title": "Case Success Rate",
+          "type": "number"
+        },
+        "citation_valid_count": {
+          "title": "Citation Valid Count",
+          "type": "integer"
+        },
+        "citation_validity": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citation Validity"
+        },
+        "citations_checked": {
+          "title": "Citations Checked",
+          "type": "integer"
+        },
+        "completed_cases": {
+          "title": "Completed Cases",
+          "type": "integer"
+        },
+        "evaluation_incremental_cost_usd": {
+          "title": "Evaluation Incremental Cost Usd",
+          "type": "number"
+        },
+        "failed_cases": {
+          "title": "Failed Cases",
+          "type": "integer"
+        },
+        "k": {
+          "title": "K",
+          "type": "integer"
+        },
+        "mean_concept_recall_at_k": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Concept Recall At K"
+        },
+        "mean_cost_per_completed_case_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Cost Per Completed Case Usd"
+        },
+        "mean_first_hit_rank": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean First Hit Rank"
+        },
+        "negative_cases": {
+          "title": "Negative Cases",
+          "type": "integer"
+        },
+        "negative_completed": {
+          "title": "Negative Completed",
+          "type": "integer"
+        },
+        "novelty_false_positive_cases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Novelty False Positive Cases",
+          "type": "array"
+        },
+        "novelty_false_positive_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Novelty False Positive Rate"
+        },
+        "per_case_recovery_at_k": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "Per Case Recovery At K",
+          "type": "object"
+        },
+        "positive_cases": {
+          "title": "Positive Cases",
+          "type": "integer"
+        },
+        "positive_completed": {
+          "title": "Positive Completed",
+          "type": "integer"
+        },
+        "recovery_at_k": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recovery At K"
+        },
+        "total_cases": {
+          "title": "Total Cases",
+          "type": "integer"
+        },
+        "total_cost_usd": {
+          "title": "Total Cost Usd",
+          "type": "number"
+        },
+        "total_input_tokens": {
+          "title": "Total Input Tokens",
+          "type": "integer"
+        },
+        "total_llm_calls": {
+          "title": "Total Llm Calls",
+          "type": "integer"
+        },
+        "total_output_tokens": {
+          "title": "Total Output Tokens",
+          "type": "integer"
+        },
+        "traceability_rate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Traceability Rate"
+        }
+      },
+      "required": [
+        "k",
+        "total_cases",
+        "completed_cases",
+        "failed_cases",
+        "case_success_rate",
+        "positive_cases",
+        "positive_completed",
+        "negative_cases",
+        "negative_completed",
+        "citations_checked",
+        "citation_valid_count",
+        "total_cost_usd",
+        "evaluation_incremental_cost_usd",
+        "total_llm_calls",
+        "total_input_tokens",
+        "total_output_tokens"
+      ],
+      "title": "EvaluationMetrics",
+      "type": "object"
+    },
+    "GoldenCase": {
+      "additionalProperties": false,
+      "properties": {
+        "a_synonyms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "A Synonyms",
+          "type": "array"
+        },
+        "after_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Year"
+        },
+        "before_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Year"
+        },
+        "bridge_top_k": {
+          "default": 20,
+          "minimum": 1,
+          "title": "Bridge Top K",
+          "type": "integer"
+        },
+        "c_synonyms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "C Synonyms",
+          "type": "array"
+        },
+        "citation_check_limit": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Citation Check Limit",
+          "type": "integer"
+        },
+        "entity_a_text": {
+          "minLength": 1,
+          "title": "Entity A Text",
+          "type": "string"
+        },
+        "entity_c_text": {
+          "minLength": 1,
+          "title": "Entity C Text",
+          "type": "string"
+        },
+        "expected_novel": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Novel"
+        },
+        "golden_concepts": {
+          "items": {
+            "$ref": "#/$defs/GoldenConcept"
+          },
+          "title": "Golden Concepts",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "llm_max_calls": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 8,
+          "title": "Llm Max Calls"
+        },
+        "llm_max_cost_usd": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 1.0,
+          "title": "Llm Max Cost Usd"
+        },
+        "max_direct_ids": {
+          "default": 200,
+          "minimum": 0,
+          "title": "Max Direct Ids",
+          "type": "integer"
+        },
+        "max_papers_per_side": {
+          "default": 200,
+          "minimum": 1,
+          "title": "Max Papers Per Side",
+          "type": "integer"
+        },
+        "max_search_ids": {
+          "default": 2000,
+          "minimum": 1,
+          "title": "Max Search Ids",
+          "type": "integer"
+        },
+        "positive": {
+          "default": true,
+          "title": "Positive",
+          "type": "boolean"
+        },
+        "source_note": {
+          "default": "",
+          "title": "Source Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "entity_a_text",
+        "entity_c_text"
+      ],
+      "title": "GoldenCase",
+      "type": "object"
+    },
+    "GoldenConcept": {
+      "additionalProperties": false,
+      "properties": {
+        "aliases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "canonical_name": {
+          "minLength": 1,
+          "title": "Canonical Name",
+          "type": "string"
+        },
+        "curies": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Curies",
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "canonical_name"
+      ],
+      "title": "GoldenConcept",
+      "type": "object"
+    },
+    "TopBridgeResult": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_id": {
+          "title": "Entity Id",
+          "type": "string"
+        },
+        "matched_concepts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Matched Concepts",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "paper_count_a": {
+          "title": "Paper Count A",
+          "type": "integer"
+        },
+        "paper_count_c": {
+          "title": "Paper Count C",
+          "type": "integer"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "integer"
+        },
+        "score": {
+          "title": "Score",
+          "type": "number"
+        }
+      },
+      "required": [
+        "rank",
+        "entity_id",
+        "name",
+        "score",
+        "paper_count_a",
+        "paper_count_c"
+      ],
+      "title": "TopBridgeResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "case_definitions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/GoldenCase"
+      },
+      "title": "Case Definitions",
+      "type": "object"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/EvalCaseResult"
+      },
+      "title": "Cases",
+      "type": "array"
+    },
+    "definitions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Definitions",
+      "type": "object"
+    },
+    "generated_at": {
+      "title": "Generated At",
+      "type": "string"
+    },
+    "git_commit": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Git Commit"
+    },
+    "k": {
+      "title": "K",
+      "type": "integer"
+    },
+    "methodology_version": {
+      "const": "eval-v1",
+      "default": "eval-v1",
+      "title": "Methodology Version",
+      "type": "string"
+    },
+    "metrics": {
+      "$ref": "#/$defs/EvaluationMetrics"
+    },
+    "package_version": {
+      "title": "Package Version",
+      "type": "string"
+    },
+    "provenance": {
+      "additionalProperties": true,
+      "title": "Provenance",
+      "type": "object"
+    },
+    "reproducibility_hash": {
+      "title": "Reproducibility Hash",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "eval-v1",
+      "default": "eval-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "generated_at",
+    "package_version",
+    "k",
+    "metrics",
+    "cases",
+    "case_definitions",
+    "provenance",
+    "reproducibility_hash"
+  ],
+  "title": "EvaluationReport",
+  "type": "object"
+}

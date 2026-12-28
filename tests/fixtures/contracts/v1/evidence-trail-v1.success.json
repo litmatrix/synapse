@@ -1,0 +1,35 @@
+{
+  "counts": {
+    "dangling": 0,
+    "documents": 0,
+    "graph_nodes": 0,
+    "missing": 0,
+    "quote_chars": 0,
+    "quotes": 0,
+    "records": 0,
+    "records_available": 0,
+    "roots": 0,
+    "roots_available": 0,
+    "unverified": 0,
+    "verified": 0
+  },
+  "integrity_ok": true,
+  "issues": [],
+  "query": {
+    "focus": "all",
+    "focus_id": null,
+    "include_unverified": true,
+    "max_evidence_per_root": 20,
+    "max_quote_chars": 800,
+    "max_roots": 25,
+    "max_total_chars": 50000,
+    "max_total_records": 200,
+    "strict_dangling": false
+  },
+  "roots": [],
+  "schema_version": "evidence-trail-v1",
+  "subject_id": "run-1",
+  "subject_kind": "pipeline_run",
+  "truncated": false,
+  "truncation_reasons": []
+}

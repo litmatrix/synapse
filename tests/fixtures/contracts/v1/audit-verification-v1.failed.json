@@ -1,0 +1,21 @@
+{
+  "bundle_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "bundle_schema_version": "audit-bundle-v1",
+  "checks": [
+    "bundle_hash"
+  ],
+  "error_codes": [
+    "artifact_hash_mismatch"
+  ],
+  "errors": [
+    {
+      "code": "artifact_hash_mismatch",
+      "location": "dossier.md",
+      "message": "artifact dossier.md sha256 mismatch"
+    }
+  ],
+  "expected_bundle_hash": null,
+  "schema_version": "audit-verification-v1",
+  "subject_id": "run-1",
+  "verified": false
+}

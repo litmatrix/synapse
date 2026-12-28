@@ -1,0 +1,950 @@
+{
+  "$defs": {
+    "EvidenceChain": {
+      "additionalProperties": false,
+      "properties": {
+        "attributes": {
+          "additionalProperties": true,
+          "title": "Attributes",
+          "type": "object"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceGraphContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/EvidenceIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRecord"
+          },
+          "title": "Records",
+          "type": "array"
+        },
+        "root_id": {
+          "title": "Root Id",
+          "type": "string"
+        },
+        "root_kind": {
+          "enum": [
+            "hypothesis",
+            "chain_step",
+            "protocol_item",
+            "claim",
+            "bridge",
+            "bridge_path",
+            "pattern",
+            "structured_plan_item"
+          ],
+          "title": "Root Kind",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "unverified",
+            "missing_quote",
+            "missing_document",
+            "dangling_reference"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_id",
+        "root_kind",
+        "title",
+        "status"
+      ],
+      "title": "EvidenceChain",
+      "type": "object"
+    },
+    "EvidenceClaimView": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Key"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Object"
+        },
+        "polarity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Polarity"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predicate"
+        },
+        "qualifiers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        }
+      },
+      "title": "EvidenceClaimView",
+      "type": "object"
+    },
+    "EvidenceDocumentView": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Authors",
+          "type": "array"
+        },
+        "content_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content Hash"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "filename": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filename"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "journal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Journal"
+        },
+        "kind": {
+          "enum": [
+            "paper",
+            "document"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "paper_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paper Id"
+        },
+        "pmid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pmid"
+        },
+        "side": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Side"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "EvidenceDocumentView",
+      "type": "object"
+    },
+    "EvidenceGraphContext": {
+      "additionalProperties": false,
+      "properties": {
+        "bridge_entity_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bridge Entity Id"
+        },
+        "bridge_rank": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bridge Rank"
+        },
+        "community_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Community Ids",
+          "type": "array"
+        },
+        "edge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceGraphEdge"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kinds": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Kinds",
+          "type": "array"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "node_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Node Ids",
+          "type": "array"
+        },
+        "path_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path Hash"
+        },
+        "path_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path Kind"
+        },
+        "path_rank": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path Rank"
+        },
+        "step_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Index"
+        }
+      },
+      "title": "EvidenceGraphContext",
+      "type": "object"
+    },
+    "EvidenceGraphEdge": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "predicate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predicate"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "weight": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weight"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "kind"
+      ],
+      "title": "EvidenceGraphEdge",
+      "type": "object"
+    },
+    "EvidenceIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference"
+        },
+        "severity": {
+          "default": "warning",
+          "enum": [
+            "warning",
+            "error"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "EvidenceIssue",
+      "type": "object"
+    },
+    "EvidenceQuoteView": {
+      "additionalProperties": false,
+      "description": "A bounded quote with grounding metadata and stable source locator.",
+      "properties": {
+        "chunk_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk Index"
+        },
+        "document_end_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document End Offset"
+        },
+        "document_start_offset": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Start Offset"
+        },
+        "end_char": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End Char"
+        },
+        "grounding_status": {
+          "default": "not_checked",
+          "enum": [
+            "verified_exact",
+            "verified_normalized",
+            "unverified",
+            "unresolved",
+            "not_checked"
+          ],
+          "title": "Grounding Status",
+          "type": "string"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "quote_sha256": {
+          "title": "Quote Sha256",
+          "type": "string"
+        },
+        "section_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Section Index"
+        },
+        "source_locator": {
+          "title": "Source Locator",
+          "type": "string"
+        },
+        "start_char": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start Char"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        },
+        "verification_method": {
+          "default": "not_checked",
+          "enum": [
+            "exact",
+            "normalized_whitespace",
+            "not_found",
+            "not_checked"
+          ],
+          "title": "Verification Method",
+          "type": "string"
+        },
+        "verified": {
+          "default": false,
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text",
+        "quote_sha256",
+        "source_locator"
+      ],
+      "title": "EvidenceQuoteView",
+      "type": "object"
+    },
+    "EvidenceRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "attributes": {
+          "additionalProperties": true,
+          "title": "Attributes",
+          "type": "object"
+        },
+        "claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceClaimView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "document": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceDocumentView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceGraphContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/EvidenceIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceQuoteView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "record_id": {
+          "title": "Record Id",
+          "type": "string"
+        },
+        "relation": {
+          "title": "Relation",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "unverified",
+            "missing_quote",
+            "missing_document",
+            "dangling_reference"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "record_id",
+        "relation",
+        "status"
+      ],
+      "title": "EvidenceRecord",
+      "type": "object"
+    },
+    "EvidenceTrailCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "dangling": {
+          "default": 0,
+          "title": "Dangling",
+          "type": "integer"
+        },
+        "documents": {
+          "default": 0,
+          "title": "Documents",
+          "type": "integer"
+        },
+        "graph_nodes": {
+          "default": 0,
+          "title": "Graph Nodes",
+          "type": "integer"
+        },
+        "missing": {
+          "default": 0,
+          "title": "Missing",
+          "type": "integer"
+        },
+        "quote_chars": {
+          "default": 0,
+          "title": "Quote Chars",
+          "type": "integer"
+        },
+        "quotes": {
+          "default": 0,
+          "title": "Quotes",
+          "type": "integer"
+        },
+        "records": {
+          "default": 0,
+          "title": "Records",
+          "type": "integer"
+        },
+        "records_available": {
+          "default": 0,
+          "title": "Records Available",
+          "type": "integer"
+        },
+        "roots": {
+          "default": 0,
+          "title": "Roots",
+          "type": "integer"
+        },
+        "roots_available": {
+          "default": 0,
+          "title": "Roots Available",
+          "type": "integer"
+        },
+        "unverified": {
+          "default": 0,
+          "title": "Unverified",
+          "type": "integer"
+        },
+        "verified": {
+          "default": 0,
+          "title": "Verified",
+          "type": "integer"
+        }
+      },
+      "title": "EvidenceTrailCounts",
+      "type": "object"
+    },
+    "EvidenceTrailQuery": {
+      "additionalProperties": false,
+      "description": "Bounded, deterministic query controls for one evidence trail.",
+      "properties": {
+        "focus": {
+          "default": "all",
+          "enum": [
+            "all",
+            "hypothesis",
+            "chain_step",
+            "protocol_item",
+            "claim",
+            "bridge",
+            "bridge_path",
+            "pattern",
+            "structured_plan_item"
+          ],
+          "title": "Focus",
+          "type": "string"
+        },
+        "focus_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Focus Id"
+        },
+        "include_unverified": {
+          "default": true,
+          "title": "Include Unverified",
+          "type": "boolean"
+        },
+        "max_evidence_per_root": {
+          "default": 20,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Evidence Per Root",
+          "type": "integer"
+        },
+        "max_quote_chars": {
+          "default": 800,
+          "maximum": 5000,
+          "minimum": 100,
+          "title": "Max Quote Chars",
+          "type": "integer"
+        },
+        "max_roots": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Roots",
+          "type": "integer"
+        },
+        "max_total_chars": {
+          "default": 50000,
+          "maximum": 500000,
+          "minimum": 1000,
+          "title": "Max Total Chars",
+          "type": "integer"
+        },
+        "max_total_records": {
+          "default": 200,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Total Records",
+          "type": "integer"
+        },
+        "strict_dangling": {
+          "default": false,
+          "title": "Strict Dangling",
+          "type": "boolean"
+        }
+      },
+      "title": "EvidenceTrailQuery",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "counts": {
+      "$ref": "#/$defs/EvidenceTrailCounts"
+    },
+    "integrity_ok": {
+      "default": true,
+      "title": "Integrity Ok",
+      "type": "boolean"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/EvidenceIssue"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "query": {
+      "$ref": "#/$defs/EvidenceTrailQuery"
+    },
+    "roots": {
+      "items": {
+        "$ref": "#/$defs/EvidenceChain"
+      },
+      "title": "Roots",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "evidence-trail-v1",
+      "default": "evidence-trail-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "subject_id": {
+      "title": "Subject Id",
+      "type": "string"
+    },
+    "subject_kind": {
+      "enum": [
+        "pipeline_run",
+        "local_run"
+      ],
+      "title": "Subject Kind",
+      "type": "string"
+    },
+    "truncated": {
+      "default": false,
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "truncation_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Truncation Reasons",
+      "type": "array"
+    }
+  },
+  "required": [
+    "subject_kind",
+    "subject_id",
+    "query"
+  ],
+  "title": "EvidenceTrailView",
+  "type": "object"
+}

@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "CollectionKind": {
+      "enum": [
+        "project",
+        "collection",
+        "reading_list"
+      ],
+      "title": "CollectionKind",
+      "type": "string"
+    },
+    "CollectionSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "title": "Archived",
+          "type": "boolean"
+        },
+        "archived_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Archived At"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CollectionKind"
+        },
+        "local_run_count": {
+          "default": 0,
+          "title": "Local Run Count",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "note_count": {
+          "default": 0,
+          "title": "Note Count",
+          "type": "integer"
+        },
+        "paper_count": {
+          "default": 0,
+          "title": "Paper Count",
+          "type": "integer"
+        },
+        "pipeline_run_count": {
+          "default": 0,
+          "title": "Pipeline Run Count",
+          "type": "integer"
+        },
+        "tag_count": {
+          "default": 0,
+          "title": "Tag Count",
+          "type": "integer"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "description",
+        "archived",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "CollectionSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "collections": {
+      "items": {
+        "$ref": "#/$defs/CollectionSummary"
+      },
+      "title": "Collections",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "collection-list-v1",
+      "default": "collection-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "CollectionListViewV1",
+  "type": "object"
+}

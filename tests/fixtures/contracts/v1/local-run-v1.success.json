@@ -1,0 +1,24 @@
+{
+  "audit_bundle_hash": null,
+  "audit_bundle_path": null,
+  "audit_bundle_schema_version": null,
+  "created_at": null,
+  "document_ids": [
+    1
+  ],
+  "domain_profile": "engineering",
+  "error": null,
+  "finished_at": null,
+  "hypothesis_count": 1,
+  "pattern_count": 1,
+  "query": "How does coolant flow prevent thermal runaway?",
+  "report": null,
+  "report_json_path": null,
+  "report_markdown_path": null,
+  "run_id": "local-1",
+  "schema_version": "local-run-v1",
+  "started_at": null,
+  "status": "completed",
+  "warning_count": 0,
+  "warnings": []
+}

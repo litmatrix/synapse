@@ -1,0 +1,152 @@
+{
+  "$defs": {
+    "SavedPaperSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "authors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Authors",
+          "type": "array"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "note_count": {
+          "default": 0,
+          "title": "Note Count",
+          "type": "integer"
+        },
+        "paper_id": {
+          "title": "Paper Id",
+          "type": "integer"
+        },
+        "pmid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pmid"
+        },
+        "pub_year": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pub Year"
+        },
+        "saved_at": {
+          "title": "Saved At",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/$defs/TagSummary"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "paper_id",
+        "title",
+        "source",
+        "saved_at"
+      ],
+      "title": "SavedPaperSummary",
+      "type": "object"
+    },
+    "TagSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Color"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "normalized_name": {
+          "title": "Normalized Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "normalized_name",
+        "created_at"
+      ],
+      "title": "TagSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "saved_papers": {
+      "items": {
+        "$ref": "#/$defs/SavedPaperSummary"
+      },
+      "title": "Saved Papers",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "saved-paper-list-v1",
+      "default": "saved-paper-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "SavedPaperListViewV1",
+  "type": "object"
+}

@@ -1,0 +1,516 @@
+{
+  "$defs": {
+    "ArtifactChecksumChange": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "enum": [
+            "added",
+            "removed",
+            "changed"
+          ],
+          "title": "Change",
+          "type": "string"
+        },
+        "left_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left Bytes"
+        },
+        "left_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left Sha256"
+        },
+        "right_bytes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right Bytes"
+        },
+        "right_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right Sha256"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "change"
+      ],
+      "title": "ArtifactChecksumChange",
+      "type": "object"
+    },
+    "DiffCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "default": 0,
+          "title": "Added",
+          "type": "integer"
+        },
+        "artifacts": {
+          "default": 0,
+          "title": "Artifacts",
+          "type": "integer"
+        },
+        "available": {
+          "default": 0,
+          "title": "Available",
+          "type": "integer"
+        },
+        "changed": {
+          "default": 0,
+          "title": "Changed",
+          "type": "integer"
+        },
+        "config": {
+          "default": 0,
+          "title": "Config",
+          "type": "integer"
+        },
+        "evidence": {
+          "default": 0,
+          "title": "Evidence",
+          "type": "integer"
+        },
+        "model_output": {
+          "default": 0,
+          "title": "Model Output",
+          "type": "integer"
+        },
+        "removed": {
+          "default": 0,
+          "title": "Removed",
+          "type": "integer"
+        },
+        "sections": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Sections",
+          "type": "object"
+        },
+        "total": {
+          "default": 0,
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "title": "DiffCounts",
+      "type": "object"
+    },
+    "DiffDigestSet": {
+      "additionalProperties": false,
+      "properties": {
+        "config_fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Config Fingerprint"
+        },
+        "corpus_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Corpus Hash"
+        },
+        "deterministic_output_digest": {
+          "title": "Deterministic Output Digest",
+          "type": "string"
+        },
+        "evidence_digest": {
+          "title": "Evidence Digest",
+          "type": "string"
+        },
+        "model_output_digest": {
+          "title": "Model Output Digest",
+          "type": "string"
+        },
+        "section_hashes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Section Hashes",
+          "type": "object"
+        },
+        "snapshot_hash": {
+          "title": "Snapshot Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_digest",
+        "deterministic_output_digest",
+        "model_output_digest",
+        "snapshot_hash"
+      ],
+      "title": "DiffDigestSet",
+      "type": "object"
+    },
+    "DiffEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
+        "after_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Sha256"
+        },
+        "after_truncated": {
+          "default": false,
+          "title": "After Truncated",
+          "type": "boolean"
+        },
+        "before": {
+          "anyOf": [
+            {},
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
+        },
+        "before_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Sha256"
+        },
+        "before_truncated": {
+          "default": false,
+          "title": "Before Truncated",
+          "type": "boolean"
+        },
+        "category": {
+          "enum": [
+            "config",
+            "evidence",
+            "model_output"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "change": {
+          "enum": [
+            "added",
+            "removed",
+            "changed"
+          ],
+          "title": "Change",
+          "type": "string"
+        },
+        "deterministic": {
+          "default": false,
+          "title": "Deterministic",
+          "type": "boolean"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "section": {
+          "title": "Section",
+          "type": "string"
+        }
+      },
+      "required": [
+        "category",
+        "section",
+        "path",
+        "change"
+      ],
+      "title": "DiffEntry",
+      "type": "object"
+    },
+    "DiffHashes": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/DiffDigestSet"
+        },
+        "right": {
+          "$ref": "#/$defs/DiffDigestSet"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "title": "DiffHashes",
+      "type": "object"
+    },
+    "DiffSubject": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "pipeline_run",
+            "local_run"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "title": "Label",
+          "type": "string"
+        },
+        "status": {
+          "default": "completed",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "DiffSubject",
+      "type": "object"
+    },
+    "ReproducibilityAssessment": {
+      "additionalProperties": false,
+      "properties": {
+        "config_changed": {
+          "default": false,
+          "title": "Config Changed",
+          "type": "boolean"
+        },
+        "corpus_changed": {
+          "default": false,
+          "title": "Corpus Changed",
+          "type": "boolean"
+        },
+        "deterministic_output_changed": {
+          "default": false,
+          "title": "Deterministic Output Changed",
+          "type": "boolean"
+        },
+        "deterministically_reproducible": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deterministically Reproducible"
+        },
+        "evidence_changed": {
+          "default": false,
+          "title": "Evidence Changed",
+          "type": "boolean"
+        },
+        "expected_differences": {
+          "default": false,
+          "title": "Expected Differences",
+          "type": "boolean"
+        },
+        "model_output_changed": {
+          "default": false,
+          "title": "Model Output Changed",
+          "type": "boolean"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "identical",
+            "expected_config_change",
+            "expected_evidence_change",
+            "model_output_variance",
+            "unexpected_drift",
+            "indeterminate"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "unexpected_differences": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unexpected Differences",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ReproducibilityAssessment",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "artifact_changes": {
+      "items": {
+        "$ref": "#/$defs/ArtifactChecksumChange"
+      },
+      "title": "Artifact Changes",
+      "type": "array"
+    },
+    "config_changes": {
+      "items": {
+        "$ref": "#/$defs/DiffEntry"
+      },
+      "title": "Config Changes",
+      "type": "array"
+    },
+    "counts": {
+      "$ref": "#/$defs/DiffCounts"
+    },
+    "evidence_changes": {
+      "items": {
+        "$ref": "#/$defs/DiffEntry"
+      },
+      "title": "Evidence Changes",
+      "type": "array"
+    },
+    "hashes": {
+      "$ref": "#/$defs/DiffHashes"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "left": {
+      "$ref": "#/$defs/DiffSubject"
+    },
+    "model_output_changes": {
+      "items": {
+        "$ref": "#/$defs/DiffEntry"
+      },
+      "title": "Model Output Changes",
+      "type": "array"
+    },
+    "reproducibility": {
+      "$ref": "#/$defs/ReproducibilityAssessment"
+    },
+    "right": {
+      "$ref": "#/$defs/DiffSubject"
+    },
+    "schema_version": {
+      "const": "diff-v1",
+      "default": "diff-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "subject_kind": {
+      "enum": [
+        "pipeline_run",
+        "local_run"
+      ],
+      "title": "Subject Kind",
+      "type": "string"
+    },
+    "truncated": {
+      "default": false,
+      "title": "Truncated",
+      "type": "boolean"
+    },
+    "truncation_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Truncation Reasons",
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "subject_kind",
+    "left",
+    "right",
+    "reproducibility",
+    "hashes"
+  ],
+  "title": "DiffReport",
+  "type": "object"
+}
