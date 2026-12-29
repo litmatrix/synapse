@@ -12,6 +12,13 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from synapse import __version__
+from synapse.agent import (
+    AgentError,
+    McpStdioServer,
+    build_openapi_schema,
+    create_agent_runtime,
+    create_http_server,
+)
 from synapse.config import ensure_runtime_dirs, get_settings
 from synapse.contracts import (
     CliEnvelope,
@@ -140,6 +147,18 @@ backup_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(backup_app, name="backup")
+mcp_app = typer.Typer(
+    name="mcp",
+    help="Run the bounded local MCP stdio server or inspect its tool catalog.",
+    no_args_is_help=True,
+)
+app.add_typer(mcp_app, name="mcp")
+api_app = typer.Typer(
+    name="api",
+    help="Run the optional local HTTP agent API and export its OpenAPI schema.",
+    no_args_is_help=True,
+)
+app.add_typer(api_app, name="api")
 
 
 @app.callback(invoke_without_command=True)
@@ -3165,6 +3184,137 @@ def backup_restore_command(
     except (BackupError, LookupError, ValueError, OSError, ValidationError) as exc:
         _data_command_error(
             exc, command="backup restore", json_output=json_output, fallback_code="restore_failed"
+        )
+
+
+def _with_agent_runtime(action: Any) -> Any:
+    settings = get_settings()
+    runtime = create_agent_runtime(settings)
+    try:
+        return action(runtime)
+    finally:
+        runtime.close()
+
+
+@mcp_app.command("tools")
+def mcp_tools(
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List bounded MCP tool names, scopes, and schemas."""
+    try:
+        catalog = _with_agent_runtime(lambda runtime: runtime.catalog())
+        if json_output:
+            _emit_json_success("mcp tools", catalog)
+            return
+        for tool in catalog.tools:
+            mode = "read-only" if tool.read_only else "mutation"
+            summary_console.print(
+                f"{tool.name} | scope={tool.required_scope} | {mode} | {tool.description}"
+            )
+    except (AgentError, ValueError, OSError) as exc:
+        _data_command_error(
+            exc,
+            command="mcp tools",
+            json_output=json_output,
+            fallback_code="validation_error",
+        )
+
+
+@mcp_app.command("serve")
+def mcp_serve() -> None:
+    """Serve MCP JSON-RPC over stdio (stdout is protocol-only; logs go to stderr)."""
+    settings = get_settings()
+    runtime = create_agent_runtime(settings)
+    try:
+        server = McpStdioServer(runtime)
+        server.serve()
+    except AgentError as exc:
+        typer.echo(f"Error [{exc.code}]: {exc.message}", err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt:
+        pass
+    finally:
+        runtime.close()
+
+
+@api_app.command("serve")
+def api_serve(
+    host: str | None = typer.Option(
+        None,
+        "--host",
+        help="Bind host (defaults to configured loopback host).",
+    ),
+    port: int | None = typer.Option(
+        None,
+        "--port",
+        min=0,
+        max=65535,
+        help="Bind port (defaults to configured agent API port).",
+    ),
+    allow_remote: bool = typer.Option(
+        False,
+        "--allow-remote",
+        help="Explicitly allow binding to a non-loopback address.",
+    ),
+) -> None:
+    """Serve the optional token-authenticated local HTTP agent API."""
+    settings = get_settings()
+    runtime = create_agent_runtime(settings)
+    try:
+        runtime.authorizer.configured_token()
+        server = create_http_server(
+            runtime,
+            host=host,
+            port=port,
+            allow_remote=allow_remote,
+        )
+        raw_host, bound_port = server.server_address[:2]
+        bound_host = raw_host.decode("utf-8") if isinstance(raw_host, bytes) else str(raw_host)
+        summary_console.print(
+            f"Serving Synapse local agent API on http://{bound_host}:{bound_port}"
+        )
+        try:
+            server.serve_forever(poll_interval=0.2)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+    except AgentError as exc:
+        typer.echo(f"Error [{exc.code}]: {exc.message}", err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        runtime.close()
+
+
+@api_app.command("schema")
+def api_schema(
+    output: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--output",
+        "-o",
+        help="Optional output path for the OpenAPI 3.1 JSON document.",
+    ),
+) -> None:
+    """Print or write the OpenAPI 3.1 schema generated from the agent tool catalog."""
+    try:
+        runtime = create_agent_runtime(get_settings())
+        try:
+            schema = build_openapi_schema(runtime)
+        finally:
+            runtime.close()
+        rendered = json.dumps(schema, indent=2, sort_keys=True) + "\n"
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(rendered, encoding="utf-8")
+            summary_console.print(f"Wrote OpenAPI schema: {output}")
+        else:
+            typer.echo(rendered, nl=False)
+    except (AgentError, ValueError, OSError) as exc:
+        _data_command_error(
+            exc,
+            command="api schema",
+            json_output=False,
+            fallback_code="validation_error",
         )
 
 
