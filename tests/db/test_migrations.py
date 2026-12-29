@@ -19,6 +19,7 @@ from synapse.db.migrations import alembic_config, run_migrations
 from synapse.db.models import Entity, EntityCooccurrence
 
 EXPECTED_TABLES = {
+    "agent_audit_events",
     "alembic_version",
     "bridge_paths",
     "citation_edges",
@@ -95,7 +96,7 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
     assert triggers >= EXPECTED_TRIGGERS
-    assert version == "0014"
+    assert version == "0015"
 
 
 def test_downgrade_and_reupgrade(db_url: str) -> None:

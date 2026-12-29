@@ -48,7 +48,7 @@ def test_backup_verify_and_restore_roundtrip_with_wal(tmp_path: Path) -> None:
         backup_path = tmp_path / "backups" / "snapshot.db"
         result = create_backup(engine, backup_path)
         assert result.backup_path == str(backup_path)
-        assert result.manifest.db_schema_revision == "0014"
+        assert result.manifest.db_schema_revision == "0015"
         assert result.manifest.table_counts["collections"] == 1
         assert backup_path.stat().st_mode & 0o777 == 0o600
         manifest_path = Path(result.manifest_path)
@@ -76,8 +76,8 @@ def test_backup_verify_and_restore_roundtrip_with_wal(tmp_path: Path) -> None:
         assert restored.restored is True
         assert restored.migrated is False
         assert restored.replaced is True
-        assert restored.final_schema_revision == "0014"
-        assert restored.source_schema_revision == "0014"
+        assert restored.final_schema_revision == "0015"
+        assert restored.source_schema_revision == "0015"
         assert restored.target_sha256 == result.manifest.backup_sha256
         assert restored.table_counts["collections"] == 1
 
@@ -150,13 +150,13 @@ def test_restore_migrates_older_revision_to_head(tmp_path: Path) -> None:
     report = verify_backup(backup_path)
     assert report.verified is True
     assert report.db_schema_revision == "0013"
-    assert report.supported_schema_revision == "0014"
+    assert report.supported_schema_revision == "0015"
 
     target_path = tmp_path / "migrated.db"
     restored = restore_backup(backup_path, target_path)
     assert restored.migrated is True
     assert restored.source_schema_revision == "0013"
-    assert restored.final_schema_revision == "0014"
+    assert restored.final_schema_revision == "0015"
     restored_engine = create_db_engine(_db_url(target_path))
     try:
         columns = {col["name"] for col in inspect(restored_engine).get_columns("runs")}
@@ -204,7 +204,7 @@ def test_backup_service_wrapper_defaults(tmp_path: Path, monkeypatch: pytest.Mon
     service = BackupService()
     backup_path = tmp_path / "service-backup.db"
     created = service.create_backup(backup_path)
-    assert created.manifest.db_schema_revision == "0014"
+    assert created.manifest.db_schema_revision == "0015"
     assert service.verify_backup(backup_path).verified is True
     target_path = tmp_path / "service-restored.db"
     restored = service.restore_backup(backup_path, target_path)
