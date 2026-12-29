@@ -199,6 +199,15 @@ uv run synapse backup create --output ./data/backups/synapse.db
 uv run synapse backup verify ./data/backups/synapse.db
 uv run synapse backup restore ./data/backups/synapse.db --target ./data/restored.db
 
+# Local MCP stdio server and optional local HTTP agent API (bearer token required)
+export SYNAPSE_AGENT_API__AUTH_TOKEN=replace-with-a-long-local-token
+# Optional scopes default to ["read"]; use a JSON list to enable write/run
+uv run synapse mcp tools
+uv run synapse mcp tools --json
+uv run synapse mcp serve
+uv run synapse api schema --output ./data/openapi.json
+uv run synapse api serve --host 127.0.0.1 --port 8765
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -280,6 +289,39 @@ variance, or unexpected deterministic drift.
   no environment API keys are stored in the DB.
 - The dashboard Library danger zone shows a dry-run affected/retained preview
   and requires a matching token/confirmation before permanent deletion.
+
+## Local Agent API (MCP + optional HTTP)
+
+`synapse mcp serve` exposes a bounded MCP stdio JSON-RPC server and
+`synapse api serve` exposes an optional loopback-local HTTP API; both wrap the
+same strict tool registry over existing services. Configure a local bearer
+token with `SYNAPSE_AGENT_API__AUTH_TOKEN` (stored as `SecretStr`, redacted by
+`synapse config`) and explicit scopes with
+`SYNAPSE_AGENT_API__SCOPES='["read","write","run"]'` (default is `read` only).
+
+- Read tools cover stored paper/local-document search, claims and evidence
+  spans, runs/dossiers, evidence trails, patterns, bridge paths, communities,
+  diffs, run audit verification, validation plans, and library views.
+- Write tools create/update collections, save/add papers, create/tag
+  collections/papers, create/update notes, and link/unlink runs; destructive
+  delete/import/backup/export tools are intentionally not exposed.
+- Run tools (`run_pipeline`, `run_local_discovery`) require the `run` scope and
+  explicit `max_llm_calls` and `max_cost_usd` budgets; read tools never invoke
+  LLMs or network providers.
+- Every list tool has strict input validation (`extra=forbid`), bounded
+  `limit` (max 100), and opaque filter-bound cursors; the registry enforces a
+  global `max_response_bytes` cap with explicit truncation warnings.
+- HTTP requires `Authorization: Bearer <token>`, defaults to `127.0.0.1:8765`,
+  refuses non-loopback binds unless `--allow-remote`/config opt-in is set, has
+  no permissive CORS, and exposes `GET /healthz`, `GET /openapi.json`,
+  `GET /v1/tools`, and `POST /v1/tools/<tool_name>`. OpenAPI 3.1 paths and MCP
+  `tools/list` schemas come from the same Pydantic tool models.
+- Per-token token-bucket rate limiting returns `rate_limit_exceeded` (HTTP
+  `429` + `Retry-After`). Invocation metadata is audited in
+  `agent_audit_events` (migration `0015`) with token fingerprints and argument
+  hashes only; raw tokens/arguments/results/secrets are never stored.
+- Tests use local fake providers and in-memory/local-loopback transports only;
+  no tests hit real URLs.
 
 ## Dashboard
 
@@ -631,8 +673,9 @@ for `--json` output:
   `collection-detail-v1`, `saved-paper-list-v1`, `tag-list-v1`,
   `note-list-v1`, `library-mutation-v1`, `export-result-v1`,
   `import-result-v1`, `deletion-dry-run-v1`, `deletion-audit-v1`,
-  `backup-manifest-v1`, `backup-result-v1`, `backup-verification-v1`, and
-  `restore-result-v1`.
+  `backup-manifest-v1`, `backup-result-v1`, `backup-verification-v1`,
+  `restore-result-v1`, `agent-tool-catalog-v1`, `agent-result-v1`, and
+  `agent-error-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1087,6 +1130,20 @@ src/synapse/
 │   ├── biomedical.py  # default biomedical domain pack
 │   ├── engineering.py # engineering/scientific local-corpus domain pack
 │   └── registry.py    # domain profile lookup/registration
+├── agent/
+│   ├── __init__.py
+│   ├── audit.py       # redacted invocation audit events
+│   ├── auth.py        # local bearer token and explicit scopes
+│   ├── catalog.py     # tool spec and versioned catalog
+│   ├── errors.py      # stable agent error/status mapping
+│   ├── http_api.py    # optional stdlib local HTTP API + OpenAPI 3.1
+│   ├── limits.py      # opaque cursors and truncation helpers
+│   ├── mcp_server.py  # MCP-compatible JSON-RPC stdio server
+│   ├── rate_limit.py  # per-token token-bucket limiter
+│   ├── registry.py    # auth/scope/rate-limit/audit enforcement
+│   ├── runtime.py     # shared engine/services and fake-provider hooks
+│   ├── schemas.py     # strict versioned input/output models
+│   └── tools.py       # bounded read/write/run tool handlers
 ├── services/
 │   ├── __init__.py
 │   ├── audit.py       # audit bundle export/verify service (no LLM/network)

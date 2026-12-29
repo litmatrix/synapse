@@ -135,6 +135,33 @@ rejects newer-than-head backups, revalidates integrity/FKs/counts, and
 atomically replaces the target only when `--replace` is explicit (cleaning WAL
 sidecars). No new database migration is required.
 
+## Local agent API (MCP and optional HTTP)
+
+`synapse.agent` exposes existing services through a strict versioned tool
+catalog (`agent-tool-catalog-v1`) with no new runtime dependencies:
+
+- `schemas.py` defines `extra="forbid"` input/output models, cursor-bound list
+  pages, versioned result/error envelopes, and tool schemas shared by MCP and
+  OpenAPI. List limits are capped at 100 and response bytes at the configured
+  budget with explicit `truncated` metadata.
+- `auth.py` verifies one local bearer token with constant-time comparison and
+  enforces explicit `read`/`write`/`run` scopes. HTTP binds to loopback by
+  default and refuses remote binds without an explicit opt-in; no wildcard CORS
+  is enabled.
+- `rate_limit.py` is a thread-safe per-token token bucket with injectable
+  clock; `audit.py` persists redacted metadata (token fingerprint, argument
+  hash, duration, result bytes, status) to `agent_audit_events` (migration
+  `0015`) and never raw tokens/arguments/results.
+- `tools.py` wraps library, local-corpus, dashboard/dossier, evidence-trail,
+  diff, audit, validation-plan, and run services. Destructive operations are
+  excluded; `run_pipeline`/`run_local_discovery` require explicit LLM call and
+  cost budgets and accept injected fake provider factories for offline tests.
+- `mcp_server.py` implements MCP initialize/tools/list/tools/call over stdio
+  with stdout reserved for JSON-RPC, while `http_api.py` serves `/healthz`,
+  `/openapi.json`, `/v1/tools`, and `POST /v1/tools/<tool>` with stable HTTP
+  status mapping and `Retry-After` for rate limits. `build_openapi_schema`
+  generates OpenAPI 3.1 from the same Pydantic models used by MCP.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical
