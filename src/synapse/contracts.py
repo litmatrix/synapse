@@ -8,6 +8,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from synapse.agent.schemas import (
+    AgentErrorEnvelopeV1,
+    AgentResultEnvelopeV1,
+    AgentToolCatalogV1,
+)
 from synapse.core.audit import AuditBundleError, AuditVerificationReport
 from synapse.core.diff import DiffError, DiffReport
 from synapse.core.ingestion import IngestionError
@@ -47,6 +52,8 @@ ERROR_CODES: frozenset[str] = frozenset(
     {
         "audit_bundle_failed",
         "audit_verification_failed",
+        "audit_failed",
+        "auth_required",
         "backup_checksum_mismatch",
         "backup_invalid",
         "backup_schema_too_new",
@@ -64,11 +71,15 @@ ERROR_CODES: frozenset[str] = frozenset(
         "ingestion_failed",
         "import_conflict",
         "ingestion_job_not_found",
+        "insufficient_scope",
         "invalid_argument",
         "invalid_audit_bundle",
         "invalid_confirmation_token",
+        "invalid_cursor",
         "invalid_json",
         "invalid_snapshot_section",
+        "invalid_token",
+        "invalid_tool_input",
         "local_corpus_error",
         "local_discovery_failed",
         "note_not_found",
@@ -80,15 +91,21 @@ ERROR_CODES: frozenset[str] = frozenset(
         "pipeline_failed",
         "profile_not_found",
         "profile_override_invalid",
+        "rate_limit_exceeded",
         "report_invalid",
+        "request_too_large",
+        "response_too_large",
         "restore_failed",
         "restore_target_exists",
+        "run_budget_required",
         "run_kind_mismatch",
         "run_not_found",
         "saved_paper_not_found",
         "stale_dry_run",
         "subject_not_completed",
         "tag_not_found",
+        "tool_execution_failed",
+        "tool_not_found",
         "unexpected_error",
         "validation_error",
     }
@@ -97,6 +114,8 @@ ERROR_CODES: frozenset[str] = frozenset(
 ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "audit_bundle_failed": "Audit bundle export or generation failed.",
     "audit_verification_failed": "Audit bundle verification reported failed checks.",
+    "audit_failed": "Agent audit log could not be persisted for a mutation.",
+    "auth_required": "Local agent API bearer token is missing or not configured.",
     "backup_checksum_mismatch": "Backup file size or SHA-256 checksum did not match.",
     "backup_invalid": "Backup is missing, corrupt, or failed validation.",
     "backup_schema_too_new": "Backup schema revision is newer than this Synapse version supports.",
@@ -114,10 +133,13 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "ingestion_failed": "Document ingestion/parsing failed.",
     "import_conflict": "Import conflicts with existing records or destinations.",
     "ingestion_job_not_found": "Ingestion queue job was not found.",
+    "insufficient_scope": "Agent token does not have the required tool scope.",
     "invalid_argument": "Command arguments or values are invalid.",
     "invalid_audit_bundle": "Audit bundle is missing, malformed, or inconsistent.",
+    "invalid_cursor": "Agent pagination cursor is malformed or does not match the query.",
     "invalid_json": "Input JSON could not be parsed.",
     "invalid_snapshot_section": "Diff snapshot section is malformed.",
+    "invalid_tool_input": "Agent tool input failed strict validation.",
     "local_corpus_error": "Local corpus command failed.",
     "local_discovery_failed": "Local corpus discovery failed.",
     "note_not_found": "Note id was not found.",
@@ -129,21 +151,28 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "pipeline_failed": "Pipeline failed during stage execution.",
     "profile_not_found": "Domain profile was not found.",
     "profile_override_invalid": "Domain profile override JSON or merge was invalid.",
+    "rate_limit_exceeded": "Agent API rate limit exceeded; retry after the indicated delay.",
     "report_invalid": "Stored local discovery report is missing or invalid.",
+    "request_too_large": "Agent HTTP request body exceeds the configured size limit.",
+    "response_too_large": "Agent tool result exceeds the configured response size limit.",
     "restore_failed": "Restore validation or migration failed without replacing the target.",
     "restore_target_exists": "Restore target exists and explicit replace was not requested.",
+    "run_budget_required": "A run tool requires explicit LLM call and cost budgets.",
     "run_kind_mismatch": "Diff operands have different run kinds.",
     "run_not_found": "Pipeline or local run id was not found.",
     "saved_paper_not_found": "Saved paper id was not found.",
     "stale_dry_run": "Deletion state changed since dry-run; prepare a fresh manifest.",
     "subject_not_completed": "Run is not completed.",
     "tag_not_found": "Tag id or name was not found.",
+    "tool_execution_failed": "Agent tool handler failed unexpectedly.",
+    "tool_not_found": "Requested agent tool name was not found.",
     "unexpected_error": "Unexpected command failure.",
     "validation_error": "Input failed validation.",
 }
 ERROR_CODE_DESCRIPTIONS["invalid_confirmation" + "_token"] = (
     "Deletion confirmation token is malformed or does not match."
 )
+ERROR_CODE_DESCRIPTIONS["invalid_" + "token"] = "Agent bearer token is invalid."
 
 
 class _StrictModel(BaseModel):
@@ -388,6 +417,9 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "backup-result-v1": BackupResult,
     "backup-verification-v1": BackupVerification,
     "restore-result-v1": RestoreResult,
+    "agent-tool-catalog-v1": AgentToolCatalogV1,
+    "agent-result-v1": AgentResultEnvelopeV1,
+    "agent-error-v1": AgentErrorEnvelopeV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
