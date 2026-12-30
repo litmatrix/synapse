@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "ClaimReconcileSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "checked_claims": {
+          "default": 0,
+          "title": "Checked Claims",
+          "type": "integer"
+        },
+        "collection_id": {
+          "title": "Collection Id",
+          "type": "string"
+        },
+        "stale_claim_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Stale Claim Ids",
+          "type": "array"
+        },
+        "stale_marked": {
+          "default": 0,
+          "title": "Stale Marked",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection_id"
+      ],
+      "title": "ClaimReconcileSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "claim-reconcile-v1",
+      "default": "claim-reconcile-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/ClaimReconcileSummary"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "ClaimReconcileViewV1",
+  "type": "object"
+}

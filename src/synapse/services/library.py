@@ -18,6 +18,7 @@ from synapse.db.models import (
     Collection,
     CollectionLocalRun,
     CollectionRun,
+    LedgerClaim,
     LocalRun,
     Note,
     Paper,
@@ -34,7 +35,7 @@ from synapse.db.repositories import (
 )
 from synapse.pipeline.logging import configure_logging
 
-NoteTargetKind = Literal["collection", "saved_paper", "run", "local_run"]
+NoteTargetKind = Literal["collection", "saved_paper", "run", "local_run", "ledger_claim"]
 
 
 class _StrictModel(BaseModel):
@@ -113,6 +114,7 @@ class NoteCreate(_StrictModel):
     saved_paper_id: str | None = None
     run_id: str | None = None
     local_run_id: str | None = None
+    ledger_claim_id: str | None = None
 
     @field_validator("body")
     @classmethod
@@ -137,9 +139,10 @@ class NoteCreate(_StrictModel):
             self.saved_paper_id,
             self.run_id,
             self.local_run_id,
+            self.ledger_claim_id,
         ]
         if sum(1 for target in targets if target is not None) != 1:
-            raise ValueError("note must target exactly one collection, saved paper, or run")
+            raise ValueError("note must target exactly one collection, saved paper, run, or claim")
         return self
 
 
@@ -268,6 +271,8 @@ def _note_target(note: Note) -> tuple[NoteTargetKind, str]:
         return "run", note.run_id
     if note.local_run_id is not None:
         return "local_run", note.local_run_id
+    if note.ledger_claim_id is not None:
+        return "ledger_claim", note.ledger_claim_id
     raise ValueError(f"note {note.id} has no target")
 
 
@@ -688,6 +693,11 @@ class LibraryService:
                 and session.get(LocalRun, payload.local_run_id) is None
             ):
                 raise LookupError(f"local run not found: {payload.local_run_id}")
+            elif payload.ledger_claim_id is not None:
+                claim = session.get(LedgerClaim, payload.ledger_claim_id)
+                if claim is None:
+                    raise LookupError(f"claim not found: {payload.ledger_claim_id}")
+                self._require_active_collection(collection_repo, claim.collection_id)
             note = NoteRepository(session).create(
                 body=payload.body,
                 title=payload.title,
@@ -695,9 +705,14 @@ class LibraryService:
                 saved_paper_id=payload.saved_paper_id,
                 run_id=payload.run_id,
                 local_run_id=payload.local_run_id,
+                ledger_claim_id=payload.ledger_claim_id,
             )
             if payload.collection_id is not None:
                 collection_repo.touch(payload.collection_id)
+            if payload.ledger_claim_id is not None:
+                claim = session.get(LedgerClaim, payload.ledger_claim_id)
+                if claim is not None:
+                    claim.updated_at = utcnow()
             return _note_summary(note)
 
     def update_note(self, note_id: str, payload: NoteUpdate) -> NoteSummary:
@@ -712,6 +727,10 @@ class LibraryService:
             )
             if updated.collection_id is not None:
                 CollectionRepository(session).touch(updated.collection_id)
+            if updated.ledger_claim_id is not None:
+                claim = session.get(LedgerClaim, updated.ledger_claim_id)
+                if claim is not None:
+                    claim.updated_at = utcnow()
             return _note_summary(updated)
 
     def delete_note(self, note_id: str) -> None:
@@ -719,9 +738,14 @@ class LibraryService:
             note_repo = NoteRepository(session)
             note = note_repo.require(note_id)
             collection_id = note.collection_id
+            claim_id = note.ledger_claim_id
             note_repo.delete(note_id)
             if collection_id is not None:
                 CollectionRepository(session).touch(collection_id)
+            if claim_id is not None:
+                claim = session.get(LedgerClaim, claim_id)
+                if claim is not None:
+                    claim.updated_at = utcnow()
 
     def list_notes(
         self,
@@ -730,12 +754,14 @@ class LibraryService:
         saved_paper_id: str | None = None,
         run_id: str | None = None,
         local_run_id: str | None = None,
+        ledger_claim_id: str | None = None,
     ) -> list[NoteSummary]:
         targets = [
             ("collection", collection_id),
             ("saved_paper", saved_paper_id),
             ("run", run_id),
             ("local_run", local_run_id),
+            ("ledger_claim", ledger_claim_id),
         ]
         selected = [(kind, target_id) for kind, target_id in targets if target_id is not None]
         if len(selected) != 1:
@@ -750,6 +776,8 @@ class LibraryService:
                 raise LookupError(f"run not found: {target_id}")
             elif target_kind == "local_run" and session.get(LocalRun, target_id) is None:
                 raise LookupError(f"local run not found: {target_id}")
+            elif target_kind == "ledger_claim" and session.get(LedgerClaim, target_id) is None:
+                raise LookupError(f"claim not found: {target_id}")
             return [
                 _note_summary(note)
                 for note in NoteRepository(session).list_for_target(target_kind, target_id)

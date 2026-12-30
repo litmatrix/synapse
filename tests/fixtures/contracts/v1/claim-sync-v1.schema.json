@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "ClaimSyncSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "collection_id": {
+          "title": "Collection Id",
+          "type": "string"
+        },
+        "created_claims": {
+          "default": 0,
+          "title": "Created Claims",
+          "type": "integer"
+        },
+        "evidence_links_added": {
+          "default": 0,
+          "title": "Evidence Links Added",
+          "type": "integer"
+        },
+        "existing_claims": {
+          "default": 0,
+          "title": "Existing Claims",
+          "type": "integer"
+        },
+        "pattern_links_added": {
+          "default": 0,
+          "title": "Pattern Links Added",
+          "type": "integer"
+        },
+        "processed_document_claims": {
+          "default": 0,
+          "title": "Processed Document Claims",
+          "type": "integer"
+        },
+        "run_links_added": {
+          "default": 0,
+          "title": "Run Links Added",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "collection_id"
+      ],
+      "title": "ClaimSyncSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "claim-sync-v1",
+      "default": "claim-sync-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/$defs/ClaimSyncSummary"
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "title": "ClaimSyncViewV1",
+  "type": "object"
+}

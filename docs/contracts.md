@@ -80,8 +80,16 @@ Invariants:
 | `agent-tool-catalog-v1` | `synapse mcp tools --json` and `GET /v1/tools` |
 | `agent-result-v1` | MCP `tools/call` structured content and HTTP `POST /v1/tools/<tool>` success envelopes |
 | `agent-error-v1` | HTTP agent API failure envelopes (with stable `error.code`) |
+| `claim-list-v1` | `synapse claims list --json` |
+| `claim-detail-v1` | `synapse claims show --json` |
+| `claim-mutation-v1` | `synapse claims create/status/note/link-* --json` |
+| `claim-history-v1` | `synapse claims history --json` |
+| `claim-sync-v1` | `synapse claims sync --json` |
+| `claim-reconcile-v1` | `synapse claims reconcile --json` |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
+`note-list-v1` and library/collection note views accept the additive
+`ledger_claim` note target kind for reviewer notes on claim ledger entries.
 `run-summary-v1` and `local-run-v1` include an optional `collection_scope`
 (`collection-scope-v1`) object for opt-in collection/project scoped runs; it is
 `null`/absent for default full-corpus runs, preserving existing payload
@@ -107,6 +115,11 @@ renamed or reused.
 | `backup_invalid` | Backup is missing, corrupt, or failed validation. |
 | `backup_schema_too_new` | Backup schema revision is newer than this Synapse version supports. |
 | `backup_unsupported_database` | Backup/restore only supports file-backed SQLite databases. |
+| `claim_conflict` | A canonical claim already exists in the collection. |
+| `claim_evidence_missing` | Claim evidence span or source document claim was not found. |
+| `claim_link_conflict` | Claim target link is invalid or conflicts with an existing role. |
+| `claim_not_found` | Claim ledger id was not found. |
+| `collection_archived` | Collection is archived and read-only for ledger mutations. |
 | `collection_not_found` | Collection id was not found. |
 | `confirmation_required` | A dry-run confirmation token is required for this hard delete. |
 | `delete_target_not_found` | Deletion target id was not found. |
@@ -127,6 +140,7 @@ renamed or reused.
 | `invalid_cursor` | Agent pagination cursor is malformed or does not match the query. |
 | `invalid_json` | Input JSON could not be parsed. |
 | `invalid_snapshot_section` | Diff snapshot section is malformed. |
+| `invalid_status_transition` | Claim status transition is not allowed or lacks required evidence/reason. |
 | `invalid_token` | Agent bearer token is invalid. |
 | `invalid_tool_input` | Agent tool input failed strict validation. |
 | `local_corpus_error` | Local corpus command failed. |

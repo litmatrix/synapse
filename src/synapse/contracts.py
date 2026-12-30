@@ -28,6 +28,17 @@ from synapse.services.backup import (
     BackupVerification,
     RestoreResult,
 )
+from synapse.services.claim_ledger import (
+    ClaimDetail,
+    ClaimEvidenceView,
+    ClaimHistoryVerification,
+    ClaimLinkView,
+    ClaimNoteView,
+    ClaimReconcileSummary,
+    ClaimStatusEventView,
+    ClaimSummary,
+    ClaimSyncSummary,
+)
 from synapse.services.deletion import DeletionAudit, DeletionDryRun
 from synapse.services.evidence_trail import EvidenceTrailView
 from synapse.services.export import ExportResult, ImportResult
@@ -59,6 +70,11 @@ ERROR_CODES: frozenset[str] = frozenset(
         "backup_invalid",
         "backup_schema_too_new",
         "backup_unsupported_database",
+        "claim_conflict",
+        "claim_evidence_missing",
+        "claim_link_conflict",
+        "claim_not_found",
+        "collection_archived",
         "collection_not_found",
         "confirmation_required",
         "delete_target_not_found",
@@ -74,6 +90,7 @@ ERROR_CODES: frozenset[str] = frozenset(
         "ingestion_job_not_found",
         "insufficient_scope",
         "invalid_argument",
+        "invalid_status_transition",
         "invalid_audit_bundle",
         "invalid_confirmation_token",
         "invalid_cursor",
@@ -121,6 +138,11 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "backup_invalid": "Backup is missing, corrupt, or failed validation.",
     "backup_schema_too_new": "Backup schema revision is newer than this Synapse version supports.",
     "backup_unsupported_database": "Backup/restore only supports file-backed SQLite databases.",
+    "claim_conflict": "A canonical claim already exists in the collection.",
+    "claim_evidence_missing": "Claim evidence span or source document claim was not found.",
+    "claim_link_conflict": "Claim target link is invalid or conflicts with an existing role.",
+    "claim_not_found": "Claim ledger id was not found.",
+    "collection_archived": "Collection is archived and read-only for ledger mutations.",
     "collection_not_found": "Collection id was not found.",
     "confirmation_required": "A dry-run confirmation token is required for this hard delete.",
     "delete_target_not_found": "Deletion target id was not found.",
@@ -138,6 +160,7 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "invalid_argument": "Command arguments or values are invalid.",
     "invalid_audit_bundle": "Audit bundle is missing, malformed, or inconsistent.",
     "invalid_cursor": "Agent pagination cursor is malformed or does not match the query.",
+    "invalid_status_transition": "Claim status transition is not allowed or lacks required evidence/reason.",
     "invalid_json": "Input JSON could not be parsed.",
     "invalid_snapshot_section": "Diff snapshot section is malformed.",
     "invalid_tool_input": "Agent tool input failed strict validation.",
@@ -398,6 +421,46 @@ class LibraryMutationV1(_StrictModel):
     run: CollectionRunSummary | None = None
 
 
+class ClaimListViewV1(_StrictModel):
+    schema_version: Literal["claim-list-v1"] = "claim-list-v1"
+    collection_id: str
+    claims: list[ClaimSummary] = Field(default_factory=list)
+
+
+class ClaimDetailViewV1(_StrictModel):
+    schema_version: Literal["claim-detail-v1"] = "claim-detail-v1"
+    claim: ClaimSummary
+    evidence: list[ClaimEvidenceView] = Field(default_factory=list)
+    links: list[ClaimLinkView] = Field(default_factory=list)
+    notes: list[ClaimNoteView] = Field(default_factory=list)
+    status_history: list[ClaimStatusEventView] = Field(default_factory=list)
+    history_verified: bool = True
+
+
+class ClaimMutationViewV1(_StrictModel):
+    schema_version: Literal["claim-mutation-v1"] = "claim-mutation-v1"
+    command: str
+    action: str
+    resource_id: str | None = None
+    detail: ClaimDetail | None = None
+
+
+class ClaimHistoryViewV1(_StrictModel):
+    schema_version: Literal["claim-history-v1"] = "claim-history-v1"
+    verification: ClaimHistoryVerification
+    events: list[ClaimStatusEventView] = Field(default_factory=list)
+
+
+class ClaimSyncViewV1(_StrictModel):
+    schema_version: Literal["claim-sync-v1"] = "claim-sync-v1"
+    summary: ClaimSyncSummary
+
+
+class ClaimReconcileViewV1(_StrictModel):
+    schema_version: Literal["claim-reconcile-v1"] = "claim-reconcile-v1"
+    summary: ClaimReconcileSummary
+
+
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "cli-json-v1": CliEnvelope,
     "run-summary-v1": RunSummaryV1,
@@ -423,6 +486,12 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "agent-tool-catalog-v1": AgentToolCatalogV1,
     "agent-result-v1": AgentResultEnvelopeV1,
     "agent-error-v1": AgentErrorEnvelopeV1,
+    "claim-list-v1": ClaimListViewV1,
+    "claim-detail-v1": ClaimDetailViewV1,
+    "claim-mutation-v1": ClaimMutationViewV1,
+    "claim-history-v1": ClaimHistoryViewV1,
+    "claim-sync-v1": ClaimSyncViewV1,
+    "claim-reconcile-v1": ClaimReconcileViewV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
@@ -698,3 +767,13 @@ def build_library_mutation_contract(
         note=note,
         run=run,
     )
+
+
+def build_claim_detail_contract(detail: ClaimDetail) -> ClaimDetailViewV1:
+    return ClaimDetailViewV1.model_validate(detail.model_dump(mode="json"))
+
+
+def build_claim_list_contract(
+    collection_id: str, claims: Sequence[ClaimSummary]
+) -> ClaimListViewV1:
+    return ClaimListViewV1(collection_id=collection_id, claims=list(claims))

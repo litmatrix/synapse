@@ -45,6 +45,21 @@ from synapse.services.backup import (
     restore_backup,
     verify_backup,
 )
+from synapse.services.claim_ledger import (
+    ALLOWED_STATUS_TRANSITIONS,
+    ClaimDetail,
+    ClaimEvidenceView,
+    ClaimHistoryVerification,
+    ClaimLedgerError,
+    ClaimLedgerService,
+    ClaimLinkView,
+    ClaimNoteView,
+    ClaimReconcileSummary,
+    ClaimStatusEventView,
+    ClaimSummary,
+    ClaimSyncSummary,
+    create_claim_ledger_service,
+)
 from synapse.services.collection_scope import (
     ScopePurpose,
     resolve_collection_scope,
@@ -145,6 +160,19 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "ALLOWED_STATUS_TRANSITIONS",
+    "ClaimDetail",
+    "ClaimEvidenceView",
+    "ClaimHistoryVerification",
+    "ClaimLedgerError",
+    "ClaimLedgerService",
+    "ClaimLinkView",
+    "ClaimNoteView",
+    "ClaimReconcileSummary",
+    "ClaimStatusEventView",
+    "ClaimSummary",
+    "ClaimSyncSummary",
+    "create_claim_ledger_service",
     "CollectionScopeMember",
     "CollectionScopeSnapshot",
     "ScopePurpose",

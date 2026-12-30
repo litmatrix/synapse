@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -169,6 +169,38 @@ def _collect_impacts(
                 )
             }
         )
+        claim_ids = _ids(
+            session,
+            "ledger_claims",
+            _models.LedgerClaim.collection_id == target_id,
+        )
+        claim_evidence_ids: list[str] = []
+        claim_link_ids: list[str] = []
+        claim_event_ids: list[str] = []
+        if claim_ids:
+            claim_evidence_ids = _ids(
+                session,
+                "ledger_claim_evidence",
+                _models.LedgerClaimEvidence.ledger_claim_id.in_(claim_ids),
+            )
+            claim_link_ids = _ids(
+                session,
+                "ledger_claim_links",
+                _models.LedgerClaimLink.ledger_claim_id.in_(claim_ids),
+            )
+            claim_event_ids = _ids(
+                session,
+                "ledger_claim_status_events",
+                _models.LedgerClaimStatusEvent.ledger_claim_id.in_(claim_ids),
+            )
+        note_filter = (
+            or_(
+                _models.Note.collection_id == target_id,
+                _models.Note.ledger_claim_id.in_(claim_ids),
+            )
+            if claim_ids
+            else _models.Note.collection_id == target_id
+        )
         affected.extend(
             [
                 _impact("collections", [target_id]),
@@ -181,12 +213,16 @@ def _collect_impacts(
                         _models.CollectionTag.collection_id == target_id,
                     ),
                 ),
+                _impact("ledger_claims", claim_ids),
+                _impact("ledger_claim_evidence", claim_evidence_ids),
+                _impact("ledger_claim_links", claim_link_ids),
+                _impact("ledger_claim_status_events", claim_event_ids),
                 _impact(
                     "notes",
                     _ids(
                         session,
                         "notes",
-                        _models.Note.collection_id == target_id,
+                        note_filter,
                     ),
                 ),
                 _impact(
@@ -268,6 +304,14 @@ def _collect_impacts(
                         session,
                         "notes",
                         _models.Note.saved_paper_id == target_id,
+                    ),
+                ),
+                _impact(
+                    "ledger_claim_links",
+                    _ids(
+                        session,
+                        "ledger_claim_links",
+                        _models.LedgerClaimLink.saved_paper_id == target_id,
                     ),
                 ),
             ]
@@ -438,6 +482,21 @@ def _collect_impacts(
                         _models.CollectionRun.run_id == target_id,
                     ),
                 ),
+                _impact(
+                    "ledger_claim_links",
+                    _ids(
+                        session,
+                        "ledger_claim_links",
+                        or_(
+                            _models.LedgerClaimLink.run_id == target_id,
+                            _models.LedgerClaimLink.hypothesis_id.in_(
+                                select(_models.Hypothesis.id).where(
+                                    _models.Hypothesis.run_id == target_id
+                                )
+                            ),
+                        ),
+                    ),
+                ),
             ]
         )
         retained.extend(
@@ -492,6 +551,14 @@ def _collect_impacts(
                         session,
                         "collection_local_runs",
                         _models.CollectionLocalRun.local_run_id == target_id,
+                    ),
+                ),
+                _impact(
+                    "ledger_claim_links",
+                    _ids(
+                        session,
+                        "ledger_claim_links",
+                        _models.LedgerClaimLink.local_run_id == target_id,
                     ),
                 ),
             ]

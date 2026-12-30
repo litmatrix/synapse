@@ -1,0 +1,541 @@
+{
+  "$defs": {
+    "ClaimDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/ClaimSummary"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/ClaimEvidenceView"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "history_verified": {
+          "default": true,
+          "title": "History Verified",
+          "type": "boolean"
+        },
+        "links": {
+          "items": {
+            "$ref": "#/$defs/ClaimLinkView"
+          },
+          "title": "Links",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/ClaimNoteView"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "status_history": {
+          "items": {
+            "$ref": "#/$defs/ClaimStatusEventView"
+          },
+          "title": "Status History",
+          "type": "array"
+        }
+      },
+      "required": [
+        "claim"
+      ],
+      "title": "ClaimDetail",
+      "type": "object"
+    },
+    "ClaimEvidenceView": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk_index": {
+          "title": "Chunk Index",
+          "type": "integer"
+        },
+        "claim_evidence_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Evidence Id"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "document_claim_id": {
+          "title": "Document Claim Id",
+          "type": "integer"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "page": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Page"
+        },
+        "quote": {
+          "title": "Quote",
+          "type": "string"
+        },
+        "quote_hash": {
+          "title": "Quote Hash",
+          "type": "string"
+        },
+        "rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rationale"
+        },
+        "stance": {
+          "title": "Stance",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "document_claim_id",
+        "stance",
+        "document_id",
+        "chunk_index",
+        "quote",
+        "quote_hash",
+        "created_at"
+      ],
+      "title": "ClaimEvidenceView",
+      "type": "object"
+    },
+    "ClaimLinkView": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "hypothesis_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis Id"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "link_metadata": {
+          "additionalProperties": true,
+          "title": "Link Metadata",
+          "type": "object"
+        },
+        "local_run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Run Id"
+        },
+        "paper_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Paper Id"
+        },
+        "pattern_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern Id"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Run Id"
+        },
+        "saved_paper_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Saved Paper Id"
+        },
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "target_kind": {
+          "title": "Target Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "target_kind",
+        "target_id",
+        "role",
+        "created_at"
+      ],
+      "title": "ClaimLinkView",
+      "type": "object"
+    },
+    "ClaimNoteView": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "title": "Body",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "body",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "ClaimNoteView",
+      "type": "object"
+    },
+    "ClaimStatusEventView": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "event_hash": {
+          "title": "Event Hash",
+          "type": "string"
+        },
+        "evidence_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Evidence Counts",
+          "type": "object"
+        },
+        "evidence_state_hash": {
+          "title": "Evidence State Hash",
+          "type": "string"
+        },
+        "from_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Status"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "previous_event_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Event Hash"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "reviewer": {
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "sequence": {
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "to_status": {
+          "title": "To Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sequence",
+        "to_status",
+        "reason",
+        "reviewer",
+        "evidence_state_hash",
+        "event_hash",
+        "created_at"
+      ],
+      "title": "ClaimStatusEventView",
+      "type": "object"
+    },
+    "ClaimSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_key": {
+          "title": "Claim Key",
+          "type": "string"
+        },
+        "collection_id": {
+          "title": "Collection Id",
+          "type": "string"
+        },
+        "context_count": {
+          "default": 0,
+          "title": "Context Count",
+          "type": "integer"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "evidence_count": {
+          "default": 0,
+          "title": "Evidence Count",
+          "type": "integer"
+        },
+        "evidence_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Evidence Counts",
+          "type": "object"
+        },
+        "evidence_state_hash": {
+          "title": "Evidence State Hash",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "link_count": {
+          "default": 0,
+          "title": "Link Count",
+          "type": "integer"
+        },
+        "note_count": {
+          "default": 0,
+          "title": "Note Count",
+          "type": "integer"
+        },
+        "object": {
+          "title": "Object",
+          "type": "string"
+        },
+        "object_normalized": {
+          "title": "Object Normalized",
+          "type": "string"
+        },
+        "opposing_count": {
+          "default": 0,
+          "title": "Opposing Count",
+          "type": "integer"
+        },
+        "polarity": {
+          "title": "Polarity",
+          "type": "string"
+        },
+        "predicate": {
+          "title": "Predicate",
+          "type": "string"
+        },
+        "predicate_normalized": {
+          "title": "Predicate Normalized",
+          "type": "string"
+        },
+        "qualifiers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "status_changed_at": {
+          "title": "Status Changed At",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "subject_normalized": {
+          "title": "Subject Normalized",
+          "type": "string"
+        },
+        "supporting_count": {
+          "default": 0,
+          "title": "Supporting Count",
+          "type": "integer"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "collection_id",
+        "claim_key",
+        "subject",
+        "predicate",
+        "object",
+        "subject_normalized",
+        "predicate_normalized",
+        "object_normalized",
+        "polarity",
+        "status",
+        "status_changed_at",
+        "evidence_state_hash",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "ClaimSummary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "title": "Action",
+      "type": "string"
+    },
+    "command": {
+      "title": "Command",
+      "type": "string"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClaimDetail"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "resource_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Resource Id"
+    },
+    "schema_version": {
+      "const": "claim-mutation-v1",
+      "default": "claim-mutation-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command",
+    "action"
+  ],
+  "title": "ClaimMutationViewV1",
+  "type": "object"
+}

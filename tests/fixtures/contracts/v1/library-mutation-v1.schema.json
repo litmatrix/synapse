@@ -243,7 +243,8 @@
             "collection",
             "saved_paper",
             "run",
-            "local_run"
+            "local_run",
+            "ledger_claim"
           ],
           "title": "Target Kind",
           "type": "string"

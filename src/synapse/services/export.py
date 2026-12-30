@@ -112,6 +112,10 @@ _TABLE_ORDER: tuple[str, ...] = (
     "tags",
     "saved_paper_tags",
     "collection_tags",
+    "ledger_claims",
+    "ledger_claim_evidence",
+    "ledger_claim_links",
+    "ledger_claim_status_events",
     "notes",
     "collection_runs",
     "collection_local_runs",
@@ -126,6 +130,10 @@ _LIBRARY_TABLES = (
     "tags",
     "saved_paper_tags",
     "collection_tags",
+    "ledger_claims",
+    "ledger_claim_evidence",
+    "ledger_claim_links",
+    "ledger_claim_status_events",
     "notes",
     "collection_runs",
     "collection_local_runs",
@@ -795,6 +803,91 @@ def _build_export(
     )
 
 
+def _include_ledger_dependencies(
+    session: Session,
+    records: dict[str, list[dict[str, Any]]],
+    stats: dict[str, int],
+) -> None:
+    if not any(
+        records.get(table)
+        for table in (
+            "ledger_claims",
+            "ledger_claim_evidence",
+            "ledger_claim_links",
+            "ledger_claim_status_events",
+        )
+    ):
+        return
+    doc_claim_ids = {
+        int(row["document_claim_id"])
+        for row in records.get("ledger_claim_evidence", [])
+        if row.get("document_claim_id") is not None
+    }
+    span_ids = {
+        int(row["claim_evidence_id"])
+        for row in records.get("ledger_claim_evidence", [])
+        if row.get("claim_evidence_id") is not None
+    }
+    paper_ids: set[int] = {
+        int(row["paper_id"])
+        for row in records.get("ledger_claim_links", [])
+        if row.get("paper_id") is not None
+    }
+    if doc_claim_ids:
+        doc_claims = _fetch(
+            session,
+            "document_claims",
+            where=_models.DocumentClaim.id.in_(sorted(doc_claim_ids)),
+        )
+        if doc_claims:
+            _merge_table_rows(
+                records,
+                "document_claims",
+                _serialize_rows("document_claims", doc_claims, stats, include_raw_cache=False),
+            )
+            paper_ids.update(int(row.document_id) for row in doc_claims)
+    if span_ids:
+        spans = _fetch(
+            session,
+            "claim_evidence",
+            where=_models.ClaimEvidence.id.in_(sorted(span_ids)),
+        )
+        if spans:
+            _merge_table_rows(
+                records,
+                "claim_evidence",
+                _serialize_rows("claim_evidence", spans, stats, include_raw_cache=False),
+            )
+            paper_ids.update(int(row.document_id) for row in spans)
+    existing_paper_ids = {int(row["id"]) for row in records.get("papers", [])}
+    new_paper_ids = sorted(paper_ids - existing_paper_ids)
+    if new_paper_ids:
+        papers = _fetch(session, "papers", where=_models.Paper.id.in_(new_paper_ids))
+        if papers:
+            _merge_table_rows(
+                records,
+                "papers",
+                _serialize_rows("papers", papers, stats, include_raw_cache=False),
+            )
+    hypothesis_ids = {
+        str(row["hypothesis_id"])
+        for row in records.get("ledger_claim_links", [])
+        if row.get("hypothesis_id") is not None
+    }
+    if hypothesis_ids:
+        hypotheses = _fetch(
+            session,
+            "hypotheses",
+            where=_models.Hypothesis.id.in_(sorted(hypothesis_ids)),
+        )
+        if hypotheses:
+            _merge_table_rows(
+                records,
+                "hypotheses",
+                _serialize_rows("hypotheses", hypotheses, stats, include_raw_cache=False),
+            )
+
+
 def _collect_library(
     session: Session,
     stats: dict[str, int],
@@ -808,6 +901,7 @@ def _collect_library(
         if rows:
             records[table] = _serialize_rows(table, rows, stats, include_raw_cache=False)
     _included_papers(session, records, stats)
+    _include_ledger_dependencies(session, records, stats)
 
     run_ids = sorted(
         {
@@ -815,6 +909,16 @@ def _collect_library(
             for run_id in [
                 *(link["run_id"] for link in records.get("collection_runs", [])),
                 *(note["run_id"] for note in records.get("notes", []) if note.get("run_id")),
+                *(
+                    link["run_id"]
+                    for link in records.get("ledger_claim_links", [])
+                    if link.get("run_id")
+                ),
+                *(
+                    hypothesis["run_id"]
+                    for hypothesis in records.get("hypotheses", [])
+                    if hypothesis.get("run_id")
+                ),
             ]
         }
     )
@@ -831,6 +935,11 @@ def _collect_library(
                     note["local_run_id"]
                     for note in records.get("notes", [])
                     if note.get("local_run_id")
+                ),
+                *(
+                    link["local_run_id"]
+                    for link in records.get("ledger_claim_links", [])
+                    if link.get("local_run_id")
                 ),
             ]
         }
