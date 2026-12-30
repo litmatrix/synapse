@@ -21,11 +21,17 @@ from synapse.agent import (
 )
 from synapse.config import ensure_runtime_dirs, get_settings
 from synapse.contracts import (
+    ClaimHistoryViewV1,
+    ClaimMutationViewV1,
+    ClaimReconcileViewV1,
+    ClaimSyncViewV1,
     CliEnvelope,
     CliError,
     CliInputError,
     build_audit_export_contract,
     build_audit_verification_contract,
+    build_claim_detail_contract,
+    build_claim_list_contract,
     build_collection_detail_contract,
     build_collection_list_contract,
     build_corpus_list,
@@ -76,6 +82,8 @@ from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
 from synapse.services import (
+    ClaimLedgerError,
+    ClaimLedgerService,
     CollectionCreate,
     CollectionScopeSnapshot,
     CollectionUpdate,
@@ -94,6 +102,7 @@ from synapse.services import (
     build_local_run_diff,
     build_pipeline_run_diff,
     create_audit_service,
+    create_claim_ledger_service,
     create_library_service,
     create_local_corpus_service,
     execute_delete,
@@ -161,6 +170,12 @@ api_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(api_app, name="api")
+claims_app = typer.Typer(
+    name="claims",
+    help="Manage project/collection claim ledger, evidence links, and review statuses.",
+    no_args_is_help=True,
+)
+app.add_typer(claims_app, name="claims")
 
 
 @app.callback(invoke_without_command=True)
@@ -2246,9 +2261,10 @@ def library_note(
     saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
     run_id: str | None = typer.Option(None, "--run-id"),
     local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    claim_id: str | None = typer.Option(None, "--claim-id"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
-    """Create a note attached to exactly one collection, saved paper, or run."""
+    """Create a note attached to exactly one collection, saved paper, run, or claim."""
     try:
         payload = NoteCreate(
             body=body,
@@ -2257,6 +2273,7 @@ def library_note(
             saved_paper_id=saved_paper_id,
             run_id=run_id,
             local_run_id=local_run_id,
+            ledger_claim_id=claim_id,
         )
         note = _with_library_service(lambda service: service.create_note(payload))
         if json_output:
@@ -2284,6 +2301,7 @@ def library_notes(
     saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
     run_id: str | None = typer.Option(None, "--run-id"),
     local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    claim_id: str | None = typer.Option(None, "--claim-id"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
 ) -> None:
     """List notes for one target."""
@@ -2294,6 +2312,7 @@ def library_notes(
                 saved_paper_id=saved_paper_id,
                 run_id=run_id,
                 local_run_id=local_run_id,
+                ledger_claim_id=claim_id,
             )
         )
         if json_output:
@@ -3370,6 +3389,469 @@ def api_schema(
             command="api schema",
             json_output=False,
             fallback_code="validation_error",
+        )
+
+
+def _with_claim_ledger_service(action: Any) -> Any:
+    settings = get_settings()
+    service = create_claim_ledger_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+def _print_claim_detail(detail: Any) -> None:
+    claim = detail.claim
+    summary_console.print(
+        f"{claim.id} | {claim.status} | {claim.subject} {claim.predicate} {claim.object} | "
+        f"polarity={claim.polarity} | key={claim.claim_key}"
+    )
+    summary_console.print(
+        f"Evidence: supporting={claim.supporting_count} opposing={claim.opposing_count} "
+        f"context={claim.context_count} notes={claim.note_count} links={claim.link_count} | "
+        f"history_verified={detail.history_verified}"
+    )
+    for item in detail.evidence:
+        summary_console.print(
+            f"  evidence {item.id} [{item.stance}] doc_claim={item.document_claim_id} "
+            f"document={item.document_id}: {item.quote[:160]}"
+        )
+    for link in detail.links:
+        summary_console.print(f"  link {link.id} [{link.role}] {link.target_kind}={link.target_id}")
+    for note in detail.notes:
+        summary_console.print(f"  note {note.id}: {note.title or '-'} | {note.body[:160]}")
+    for event in detail.status_history:
+        summary_console.print(
+            f"  history #{event.sequence}: {event.from_status or '-'} -> {event.to_status} "
+            f"by {event.reviewer}: {event.reason} (hash={event.event_hash[:12]})"
+        )
+
+
+def _claim_command_error(
+    exc: Exception,
+    command: str,
+    json_output: bool,
+    *,
+    not_found_code: str = "claim_not_found",
+) -> None:
+    human_code = getattr(exc, "code", None)
+    human = f"Error [{human_code}]: {exc}" if isinstance(human_code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code=not_found_code,
+        fallback_code="invalid_argument",
+        human_message=human,
+    )
+
+
+@claims_app.command("create")
+def claims_create(
+    collection_id: str = typer.Argument(...),
+    subject: str = typer.Option(..., "--subject"),
+    predicate: str = typer.Option(..., "--predicate"),
+    object_: str = typer.Option(..., "--object"),
+    polarity: str = typer.Option("positive", "--polarity"),
+    qualifier: list[str] | None = typer.Option(None, "--qualifier"),  # noqa: B008
+    reviewer: str = typer.Option("local", "--reviewer"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Create a canonical claim in a collection's ledger."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: service.create_claim(
+                collection_id,
+                subject=subject,
+                predicate=predicate,
+                object_=object_,
+                polarity=polarity,
+                qualifiers=qualifier or [],
+                reviewer=reviewer,
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "claims create",
+                ClaimMutationViewV1(
+                    command="claims create",
+                    action="create",
+                    resource_id=detail.claim.id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(
+            exc, "claims create", json_output, not_found_code="collection_not_found"
+        )
+
+
+@claims_app.command("list")
+def claims_list(
+    collection_id: str = typer.Argument(...),
+    status: str | None = typer.Option(None, "--status"),
+    query: str | None = typer.Option(None, "--query"),
+    has_opposing: bool | None = typer.Option(None, "--has-opposing/--no-has-opposing"),
+    include_archived: bool = typer.Option(False, "--include-archived"),
+    limit: int = typer.Option(100, "--limit", min=1, max=500),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List claims in a collection with status/evidence filters."""
+    try:
+        claims = _with_claim_ledger_service(
+            lambda service: service.list_claims(
+                collection_id,
+                status=status,
+                query=query,
+                has_opposing=has_opposing,
+                include_archived=include_archived,
+                limit=limit,
+            )
+        )
+        if json_output:
+            _emit_json_success("claims list", build_claim_list_contract(collection_id, claims))
+            return
+        if not claims:
+            summary_console.print("No claims.")
+            return
+        for claim in claims:
+            summary_console.print(
+                f"{claim.id} | {claim.status} | {claim.subject} {claim.predicate} "
+                f"{claim.object} | support={claim.supporting_count} "
+                f"oppose={claim.opposing_count} notes={claim.note_count} | {claim.claim_key[:12]}"
+            )
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims list", json_output, not_found_code="collection_not_found")
+
+
+@claims_app.command("show")
+def claims_show(
+    claim_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Show a claim with evidence, links, notes, and status history."""
+    try:
+        detail = _with_claim_ledger_service(lambda service: service.get_claim(claim_id))
+        if json_output:
+            _emit_json_success("claims show", build_claim_detail_contract(detail))
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims show", json_output)
+
+
+@claims_app.command("status")
+def claims_status(
+    claim_id: str = typer.Argument(...),
+    to_status: str = typer.Option(..., "--to", help="Target claim status."),
+    reason: str = typer.Option(..., "--reason", help="Required review reason."),
+    reviewer: str = typer.Option("local", "--reviewer"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Review and transition a claim status with append-only history."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: service.transition_status(
+                claim_id,
+                to_status,
+                reason=reason,
+                reviewer=reviewer,
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "claims status",
+                ClaimMutationViewV1(
+                    command="claims status",
+                    action="status",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims status", json_output)
+
+
+@claims_app.command("history")
+def claims_history(
+    claim_id: str = typer.Argument(...),
+    verify: bool = typer.Option(True, "--verify/--no-verify"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Show and verify a claim's append-only status event history."""
+    try:
+        detail = _with_claim_ledger_service(lambda service: service.get_claim(claim_id))
+        verification = _with_claim_ledger_service(lambda service: service.verify_history(claim_id))
+        if json_output:
+            _emit_json_success(
+                "claims history",
+                ClaimHistoryViewV1(
+                    verification=verification,
+                    events=detail.status_history,
+                ),
+            )
+            return
+        for event in detail.status_history:
+            summary_console.print(
+                f"#{event.sequence} {event.from_status or '-'} -> {event.to_status} "
+                f"by {event.reviewer} at {event.created_at}: {event.reason} "
+                f"hash={event.event_hash}"
+            )
+        if verify:
+            summary_console.print(
+                f"History verified: {verification.verified} ({verification.event_count} events)"
+            )
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims history", json_output)
+
+
+@claims_app.command("note")
+def claims_note(
+    claim_id: str = typer.Argument(...),
+    body: str = typer.Option(..., "--body"),
+    title: str | None = typer.Option(None, "--title"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Attach a reviewer note to a claim."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: service.add_note(claim_id, body=body, title=title)
+        )
+        if json_output:
+            _emit_json_success(
+                "claims note",
+                ClaimMutationViewV1(
+                    command="claims note",
+                    action="note",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims note", json_output)
+
+
+@claims_app.command("link-evidence")
+def claims_link_evidence(
+    claim_id: str = typer.Argument(...),
+    document_claim_id: int = typer.Option(..., "--document-claim-id", min=1),
+    stance: str = typer.Option("supporting", "--stance"),
+    claim_evidence_id: int | None = typer.Option(None, "--claim-evidence-id", min=1),
+    rationale: str | None = typer.Option(None, "--rationale"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Link extracted document claim evidence to a ledger claim."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: service.link_evidence(
+                claim_id,
+                document_claim_id,
+                stance=stance,
+                claim_evidence_id=claim_evidence_id,
+                rationale=rationale,
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "claims link-evidence",
+                ClaimMutationViewV1(
+                    command="claims link-evidence",
+                    action="link_evidence",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims link-evidence", json_output)
+
+
+@claims_app.command("link-paper")
+def claims_link_paper(
+    claim_id: str = typer.Argument(...),
+    saved_paper_id: str | None = typer.Option(None, "--saved-paper-id"),
+    paper_id: int | None = typer.Option(None, "--paper-id", min=1),
+    role: str = typer.Option("reference", "--role"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Link a saved paper or paper to a ledger claim."""
+    try:
+        if (saved_paper_id is None) == (paper_id is None):
+            raise CliInputError(
+                "invalid_argument", "provide exactly one of --saved-paper-id or --paper-id"
+            )
+
+        def action(service: ClaimLedgerService) -> Any:
+            if saved_paper_id is not None:
+                return service.link_saved_paper(claim_id, saved_paper_id, role=role)
+            if paper_id is None:
+                raise CliInputError("invalid_argument", "missing --paper-id")
+            return service.link_paper(claim_id, paper_id, role=role)
+
+        detail = _with_claim_ledger_service(action)
+        if json_output:
+            _emit_json_success(
+                "claims link-paper",
+                ClaimMutationViewV1(
+                    command="claims link-paper",
+                    action="link_paper",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims link-paper", json_output)
+
+
+@claims_app.command("link-run")
+def claims_link_run(
+    claim_id: str = typer.Argument(...),
+    run_id: str = typer.Option(..., "--run-id"),
+    local: bool = typer.Option(False, "--local"),
+    role: str = typer.Option("reference", "--role"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Link a pipeline or local run to a ledger claim."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: (
+                service.link_local_run(claim_id, run_id, role=role)
+                if local
+                else service.link_run(claim_id, run_id, role=role)
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "claims link-run",
+                ClaimMutationViewV1(
+                    command="claims link-run",
+                    action="link_run",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims link-run", json_output)
+
+
+@claims_app.command("link-hypothesis")
+def claims_link_hypothesis(
+    claim_id: str = typer.Argument(...),
+    hypothesis_id: str = typer.Option(..., "--hypothesis-id"),
+    role: str = typer.Option("reference", "--role"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Link a stored hypothesis to a ledger claim."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: service.link_hypothesis(claim_id, hypothesis_id, role=role)
+        )
+        if json_output:
+            _emit_json_success(
+                "claims link-hypothesis",
+                ClaimMutationViewV1(
+                    command="claims link-hypothesis",
+                    action="link_hypothesis",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims link-hypothesis", json_output)
+
+
+@claims_app.command("link-pattern")
+def claims_link_pattern(
+    claim_id: str = typer.Argument(...),
+    local_run_id: str = typer.Option(..., "--local-run-id"),
+    pattern_id: str = typer.Option(..., "--pattern-id"),
+    role: str = typer.Option("reference", "--role"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Link a detected local-run pattern to a ledger claim."""
+    try:
+        detail = _with_claim_ledger_service(
+            lambda service: service.link_pattern(claim_id, local_run_id, pattern_id, role=role)
+        )
+        if json_output:
+            _emit_json_success(
+                "claims link-pattern",
+                ClaimMutationViewV1(
+                    command="claims link-pattern",
+                    action="link_pattern",
+                    resource_id=claim_id,
+                    detail=detail,
+                ),
+            )
+        else:
+            _print_claim_detail(detail)
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims link-pattern", json_output)
+
+
+@claims_app.command("sync")
+def claims_sync(
+    collection_id: str = typer.Argument(...),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Sync extracted document claims/run links into a collection ledger."""
+    try:
+        summary = _with_claim_ledger_service(
+            lambda service: service.sync_collection_claims(
+                collection_id, run_id=run_id, local_run_id=local_run_id
+            )
+        )
+        if json_output:
+            _emit_json_success("claims sync", ClaimSyncViewV1(summary=summary))
+            return
+        summary_console.print(
+            f"Synced {collection_id}: processed={summary.processed_document_claims} "
+            f"created={summary.created_claims} existing={summary.existing_claims} "
+            f"evidence_links={summary.evidence_links_added} "
+            f"run_links={summary.run_links_added} pattern_links={summary.pattern_links_added}"
+        )
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(exc, "claims sync", json_output, not_found_code="collection_not_found")
+
+
+@claims_app.command("reconcile")
+def claims_reconcile(
+    collection_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Detect evidence changes and mark affected claims stale with audited events."""
+    try:
+        summary = _with_claim_ledger_service(
+            lambda service: service.reconcile_collection(collection_id)
+        )
+        if json_output:
+            _emit_json_success("claims reconcile", ClaimReconcileViewV1(summary=summary))
+            return
+        summary_console.print(
+            f"Reconciled {collection_id}: checked={summary.checked_claims} "
+            f"stale_marked={summary.stale_marked}"
+        )
+        for claim_id in summary.stale_claim_ids:
+            summary_console.print(f"  stale: {claim_id}")
+    except (ClaimLedgerError, LookupError, ValueError, ValidationError) as exc:
+        _claim_command_error(
+            exc, "claims reconcile", json_output, not_found_code="collection_not_found"
         )
 
 
