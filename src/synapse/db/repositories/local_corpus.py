@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
 from uuid import uuid4
@@ -452,6 +452,9 @@ class LocalRunRepository:
         domain_profile: str,
         document_ids: Sequence[int],
         run_id: str | None = None,
+        scope_collection_id: str | None = None,
+        scope_fingerprint: str | None = None,
+        scope_provenance: Mapping[str, Any] | None = None,
     ) -> LocalRun:
         now = utcnow()
         run = LocalRun(
@@ -461,6 +464,9 @@ class LocalRunRepository:
             document_ids=list(document_ids),
             status="running",
             report=None,
+            scope_collection_id=scope_collection_id,
+            scope_fingerprint=scope_fingerprint,
+            scope_provenance=dict(scope_provenance or {}) if scope_provenance is not None else None,
             report_json_path=None,
             report_markdown_path=None,
             warnings=[],
