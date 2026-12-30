@@ -1505,3 +1505,57 @@ def test_dashboard_corpus_scope_selector_requires_local_documents(
     )
     run_button = next(button for button in at.button if button.key == "corpus_run_button")
     assert run_button.disabled is True
+
+
+def test_dashboard_claims_tab_creates_filters_and_reviews_claims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from synapse.services import CollectionCreate, CollectionKind, LibraryService
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        library = LibraryService(engine=engine)
+        active = library.create_collection(
+            CollectionCreate(name="Claims Project", kind=CollectionKind.PROJECT)
+        )
+        archived = library.create_collection(CollectionCreate(name="Archived Claims"))
+        library.archive_collection(archived.id)
+        active_id, archived_id = active.id, archived.id
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert "Claims" in [getattr(tab, "label", str(tab)) for tab in at.tabs]
+    at.selectbox(key="claims_collection_selector").select(active_id).run()
+    at.text_input(key="claim_new_subject").input("Coolant Flow")
+    at.text_input(key="claim_new_predicate").input("prevents")
+    at.text_input(key="claim_new_object").input("Thermal Runaway")
+    at.button(key="claim_create_button").click().run()
+    assert not at.exception
+    assert any("Created claim" in success.value for success in at.success)
+    assert "Coolant Flow" in _dataframe_text(at)
+    assert at.selectbox(key="claims_claim_selector").value
+
+    at.selectbox(key="claims_review_status").select("supported")
+    at.text_input(key="claims_review_reason").input("Grounded review support.")
+    at.button(key="claims_status_button").click().run()
+    assert not at.exception
+    assert any("Claim status updated to supported." in success.value for success in at.success)
+    at.run()
+    assert "supported" in _dataframe_text(at)
+
+    at.text_input(key="claims_note_title").input("Reviewer note")
+    at.text_area(key="claims_note_body").input("Check the quote spans.")
+    at.button(key="claims_add_note_button").click().run()
+    assert not at.exception
+    assert any("Reviewer note added." in success.value for success in at.success)
+
+    # Archived collection selectors make claim mutations read-only.
+    at.selectbox(key="claims_collection_selector").select(archived_id).run()
+    assert not at.exception
+    assert any("read-only" in warning.value for warning in at.warning)
+    assert at.button(key="claim_create_button").disabled is True

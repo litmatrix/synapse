@@ -12,6 +12,7 @@ from synapse.services import (
     CitationMapEdge,
     CitationMapNode,
     CitationMapView,
+    ClaimLedgerService,
     CollectionCreate,
     CollectionKind,
     DashboardService,
@@ -29,6 +30,7 @@ from synapse.services import (
     RunListItem,
     RunProgress,
     RunRequest,
+    create_claim_ledger_service,
     create_dashboard_service,
     create_library_service,
     create_local_corpus_service,
@@ -2664,6 +2666,284 @@ def _render_corpus_tab(
     _render_local_run_detail(service, selected_run_id, library_service)
 
 
+def _render_claims_tab(
+    service: ClaimLedgerService,
+    library_service: LibraryService | None,
+) -> None:
+    st.header("Claims")
+    st.caption(
+        "Project/collection claim ledger with canonical identities, linked evidence, "
+        "reviewer notes, status transitions, and verified audit history."
+    )
+    if library_service is None:
+        st.error("Library service is unavailable; cannot load collections for claims.")
+        return
+    try:
+        collections = library_service.list_collections(include_archived=True)
+    except Exception as exc:
+        st.error(f"Could not load collections: {exc}")
+        return
+    if not collections:
+        st.info("No collections yet. Create one in the Library tab to start a claim ledger.")
+        return
+    labels = {
+        item.id: f"{item.kind.value} · {item.name}{' (archived)' if item.archived else ''}"
+        for item in collections
+    }
+    collection_ids = [item.id for item in collections]
+    if st.session_state.get("claims_collection_selector") not in collection_ids:
+        st.session_state["claims_collection_selector"] = collection_ids[0]
+    collection_id = st.selectbox(
+        "Select collection/project",
+        options=collection_ids,
+        format_func=lambda cid: labels.get(cid, cid),
+        key="claims_collection_selector",
+    )
+    selected_collection = next(item for item in collections if item.id == collection_id)
+    archived = selected_collection.archived
+    if archived:
+        st.warning("This collection is archived; claim ledger is read-only until unarchived.")
+    with st.expander("Add claim", expanded=False):
+        subject = st.text_input("Subject", key="claim_new_subject")
+        predicate = st.text_input("Predicate", key="claim_new_predicate")
+        object_ = st.text_input("Object", key="claim_new_object")
+        polarity = st.selectbox(
+            "Polarity",
+            options=["positive", "negative", "neutral", "mixed"],
+            key="claim_new_polarity",
+        )
+        qualifiers_raw = st.text_input("Qualifiers (comma-separated)", key="claim_new_qualifiers")
+        with st.expander("Reviewer / initial reason"):
+            reviewer = st.text_input("Reviewer", value="local", key="claim_new_reviewer")
+        if st.button("Create claim", key="claim_create_button", disabled=archived):
+            try:
+                detail = service.create_claim(
+                    collection_id,
+                    subject=subject,
+                    predicate=predicate,
+                    object_=object_,
+                    polarity=polarity,
+                    qualifiers=[item.strip() for item in qualifiers_raw.split(",") if item.strip()],
+                    reviewer=reviewer or "local",
+                )
+            except Exception as exc:
+                st.error(f"Could not create claim: {exc}")
+            else:
+                st.success(f"Created claim {detail.claim.id}.")
+                st.session_state["claims_claim_selector"] = detail.claim.id
+
+    filter_col1, filter_col2, filter_col3 = st.columns([2, 2, 1])
+    with filter_col1:
+        status_filter = st.selectbox(
+            "Status filter",
+            options=["all", "proposed", "supported", "contested", "validated", "rejected", "stale"],
+            key="claims_status_filter",
+        )
+    with filter_col2:
+        query_filter = st.text_input("Search claims", key="claims_query_filter")
+    with filter_col3:
+        has_opposing = st.checkbox("Has opposing", key="claims_has_opposing")
+    try:
+        claims = service.list_claims(
+            collection_id,
+            status=None if status_filter == "all" else status_filter,
+            query=query_filter or None,
+            has_opposing=True if has_opposing else None,
+            include_archived=True,
+            limit=200,
+        )
+    except Exception as exc:
+        st.error(f"Could not list claims: {exc}")
+        return
+    if not claims:
+        st.info("No claims match the current filters.")
+    else:
+        st.dataframe(
+            [
+                {
+                    "Claim ID": item.id,
+                    "Status": item.status,
+                    "Subject": item.subject,
+                    "Predicate": item.predicate,
+                    "Object": item.object,
+                    "Polarity": item.polarity,
+                    "Supporting": item.supporting_count,
+                    "Opposing": item.opposing_count,
+                    "Notes": item.note_count,
+                    "Updated": item.updated_at,
+                }
+                for item in claims
+            ],
+            hide_index=True,
+        )
+        claim_ids = [item.id for item in claims]
+        if st.session_state.get("claims_claim_selector") not in claim_ids:
+            st.session_state["claims_claim_selector"] = claim_ids[0]
+        selected_claim_id = st.selectbox(
+            "Select claim",
+            options=claim_ids,
+            format_func=lambda cid: next(
+                (
+                    f"{item.status} · {item.subject} {item.predicate} {item.object}"
+                    for item in claims
+                    if item.id == cid
+                ),
+                cid,
+            ),
+            key="claims_claim_selector",
+        )
+        try:
+            detail = service.get_claim(selected_claim_id)
+        except Exception as exc:
+            st.error(f"Could not load claim: {exc}")
+            return
+        claim = detail.claim
+        st.markdown(f"### {claim.subject} {claim.predicate} {claim.object}")
+        st.caption(
+            f"`{claim.id}` · status **{claim.status}** · polarity `{claim.polarity}` · "
+            f"key `{claim.claim_key}` · history verified `{detail.history_verified}`"
+        )
+        metric_cols = st.columns(6)
+        metric_cols[0].metric("Supporting", claim.supporting_count)
+        metric_cols[1].metric("Opposing", claim.opposing_count)
+        metric_cols[2].metric("Context", claim.context_count)
+        metric_cols[3].metric("Evidence", claim.evidence_count)
+        metric_cols[4].metric("Links", claim.link_count)
+        metric_cols[5].metric("Notes", claim.note_count)
+
+        review_col1, review_col2 = st.columns([2, 2])
+        with review_col1:
+            if st.button("Sync extracted claims", key="claims_sync_button", disabled=archived):
+                try:
+                    summary = service.sync_collection_claims(collection_id)
+                except Exception as exc:
+                    st.error(f"Could not sync claims: {exc}")
+                else:
+                    st.success(
+                        f"Synced claims: created {summary.created_claims}, "
+                        f"existing {summary.existing_claims}, "
+                        f"evidence links {summary.evidence_links_added}."
+                    )
+        with review_col2:
+            if st.button(
+                "Reconcile evidence / mark stale",
+                key="claims_reconcile_button",
+                disabled=archived,
+            ):
+                try:
+                    summary = service.reconcile_collection(collection_id)
+                except Exception as exc:
+                    st.error(f"Could not reconcile claims: {exc}")
+                else:
+                    st.success(
+                        f"Reconciled {summary.checked_claims} claims; "
+                        f"marked {summary.stale_marked} stale."
+                    )
+
+        st.markdown("#### Evidence links")
+        if detail.evidence:
+            st.dataframe(
+                [
+                    {
+                        "Stance": item.stance,
+                        "Document": item.document_id,
+                        "Chunk": item.chunk_index,
+                        "Document claim": item.document_claim_id,
+                        "Quote": item.quote,
+                    }
+                    for item in detail.evidence
+                ],
+                hide_index=True,
+            )
+        else:
+            st.write("No linked evidence.")
+
+        st.markdown("#### Target links")
+        if detail.links:
+            st.dataframe(
+                [
+                    {
+                        "Role": link.role,
+                        "Kind": link.target_kind,
+                        "Target": link.target_id,
+                        "Pattern": link.pattern_id or "-",
+                    }
+                    for link in detail.links
+                ],
+                hide_index=True,
+            )
+        else:
+            st.write("No linked papers, runs, hypotheses, or patterns.")
+
+        st.markdown("#### Reviewer notes")
+        if detail.notes:
+            st.dataframe(
+                [
+                    {
+                        "Note": note.id,
+                        "Title": note.title or "-",
+                        "Body": note.body,
+                        "Created": note.created_at,
+                    }
+                    for note in detail.notes
+                ],
+                hide_index=True,
+            )
+        else:
+            st.write("No reviewer notes.")
+        note_title = st.text_input("Note title", key="claims_note_title")
+        note_body = st.text_area("Reviewer note", key="claims_note_body")
+        if st.button("Add reviewer note", key="claims_add_note_button", disabled=archived):
+            try:
+                service.add_note(selected_claim_id, body=note_body, title=note_title or None)
+            except Exception as exc:
+                st.error(f"Could not add note: {exc}")
+            else:
+                st.success("Reviewer note added.")
+
+        st.markdown("#### Review status")
+        new_status = st.selectbox(
+            "New status",
+            options=["supported", "contested", "validated", "rejected", "stale"],
+            key="claims_review_status",
+        )
+        review_reason = st.text_input("Reason (required)", key="claims_review_reason")
+        review_reviewer = st.text_input("Reviewer", value="local", key="claims_review_reviewer")
+        if st.button(
+            "Record status transition",
+            key="claims_status_button",
+            disabled=archived,
+        ):
+            try:
+                service.transition_status(
+                    selected_claim_id,
+                    new_status,
+                    reason=review_reason,
+                    reviewer=review_reviewer or "local",
+                )
+            except Exception as exc:
+                st.error(f"Status transition rejected: {exc}")
+            else:
+                st.success(f"Claim status updated to {new_status}.")
+
+        st.markdown("#### Status history")
+        st.dataframe(
+            [
+                {
+                    "Sequence": event.sequence,
+                    "From": event.from_status or "-",
+                    "To": event.to_status,
+                    "Reason": event.reason,
+                    "Reviewer": event.reviewer,
+                    "At": event.created_at,
+                    "Event hash": event.event_hash[:16],
+                }
+                for event in detail.status_history
+            ],
+            hide_index=True,
+        )
+
+
 def _library_flash(message: str) -> None:
     st.session_state["flash_message"] = message
     st.rerun()
@@ -3139,6 +3419,13 @@ except Exception as exc:
     library_service = None
     library_init_error = str(exc)
 
+try:
+    claim_service = create_claim_ledger_service()
+    claim_init_error: str | None = None
+except Exception as exc:
+    claim_service = None
+    claim_init_error = str(exc)
+
 (
     run_tab,
     dossier_tab,
@@ -3149,6 +3436,7 @@ except Exception as exc:
     compare_tab,
     corpus_tab,
     library_tab,
+    claims_tab,
 ) = st.tabs(
     [
         "Run New",
@@ -3160,6 +3448,7 @@ except Exception as exc:
         "Compare",
         "Corpus",
         "Library",
+        "Claims",
     ]
 )
 
@@ -3215,6 +3504,12 @@ with corpus_tab:
     if local_service is not None:
         _render_corpus_tab(local_service, library_service)
 
+
+with claims_tab:
+    if claim_service is None:
+        st.error(f"Claims service unavailable: {claim_init_error}")
+    else:
+        _render_claims_tab(claim_service, library_service)
 
 with library_tab:
     if library_service is not None:
