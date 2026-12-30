@@ -133,6 +133,33 @@ class ClaimTargetKind(StrEnum):
     PATTERN = "pattern"
 
 
+class AlertScopeKind(StrEnum):
+    COLLECTION = "collection"
+    QUERY = "query"
+
+
+class AlertSourceKind(StrEnum):
+    COLLECTION = "collection"
+    LOCAL_RUN = "local_run"
+    PIPELINE_RUN = "pipeline_run"
+
+
+class AlertKind(StrEnum):
+    NEW_SUPPORTING_EVIDENCE = "new_supporting_evidence"
+    NEW_OPPOSING_EVIDENCE = "new_opposing_evidence"
+    NEW_CONTRADICTION = "new_contradiction"
+    GAP_FILLED = "gap_filled"
+    NEW_TRANSFER_CANDIDATE = "new_transfer_candidate"
+    SOURCE_DOCUMENT_CHANGED = "source_document_changed"
+    SOURCE_DOCUMENT_RETRACTED = "source_document_retracted"
+
+
+class AlertStatus(StrEnum):
+    OPEN = "open"
+    ACKNOWLEDGED = "acknowledged"
+    DISMISSED = "dismissed"
+
+
 def enum_type(enum_cls: type[StrEnum], name: str) -> SAEnum:
     """Build a portable VARCHAR-backed enum column type using member values."""
     return SAEnum(
