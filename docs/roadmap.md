@@ -64,6 +64,10 @@ Already implemented and reusable:
 - longitudinal claim ledger: canonical project claims, stance-aware evidence/
   target links, review notes, hash-chained status history, sync/reconcile, CLI
   and dashboard review controls,
+- new-evidence alerts and delta updates: deterministic collection/query
+  baselines, supporting/opposing/contradiction/gap/transfer/source deltas,
+  provenance-rich alert feed/review lifecycle, CLI/`audit diff`, and dashboard
+  Alerts tab,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -331,6 +335,14 @@ conclusions.
 - Fixture-based delta tests cover each alert type and negative/no-op cases.
 - Repeated update with unchanged corpus produces no alerts.
 - Alert provenance points to exact records/quotes; config/caches respected.
+
+**Status:** Implemented in `core/alerts.py`, `services/alerts.py`, migration
+`0018`, export/deletion integration, CLI `synapse alerts ...` /
+`synapse audit diff --baseline-id`, and dashboard **Alerts** tab. Tests cover
+baseline idempotency, volatile-field invariance, exact fixture deltas for all
+alert kinds, query config incompatibility and refresh, provenance/hash
+validation, lifecycle and archived guards, collection cascade/export roundtrip,
+versioned CLI contracts/error codes, and dashboard capture/filter/review flows.
 
 ### P1.5 Library import/export connectors
 

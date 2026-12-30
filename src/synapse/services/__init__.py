@@ -1,5 +1,17 @@
 """Application service layer consumed by user interfaces."""
 
+from synapse.core.alerts import (
+    ALERT_BASELINE_SCHEMA_VERSION,
+    ALERT_COMPARISON_SCHEMA_VERSION,
+    ALERT_KINDS,
+    ALERT_RECORD_SCHEMA_VERSION,
+    AlertCandidate,
+    AlertDeltaResult,
+    AlertError,
+    alert_sort_key,
+    classify_alert_deltas,
+    compute_snapshot_hash,
+)
 from synapse.core.citation_map import (
     CitationMapCluster,
     CitationMapEdge,
@@ -25,6 +37,14 @@ from synapse.core.diff import (
     ReproducibilityAssessment,
 )
 from synapse.db.base import CollectionKind
+from synapse.services.alerts import (
+    AlertBaselineDetail,
+    AlertBaselineSummary,
+    AlertComparisonResult,
+    AlertRecordView,
+    AlertService,
+    create_alert_service,
+)
 from synapse.services.audit import (
     AuditExportResult,
     AuditService,
@@ -160,6 +180,22 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "ALERT_BASELINE_SCHEMA_VERSION",
+    "ALERT_COMPARISON_SCHEMA_VERSION",
+    "ALERT_KINDS",
+    "ALERT_RECORD_SCHEMA_VERSION",
+    "AlertBaselineDetail",
+    "AlertBaselineSummary",
+    "AlertCandidate",
+    "AlertComparisonResult",
+    "AlertDeltaResult",
+    "AlertError",
+    "AlertRecordView",
+    "AlertService",
+    "alert_sort_key",
+    "classify_alert_deltas",
+    "compute_snapshot_hash",
+    "create_alert_service",
     "ALLOWED_STATUS_TRANSITIONS",
     "ClaimDetail",
     "ClaimEvidenceView",

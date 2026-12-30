@@ -912,6 +912,117 @@ class CollectionLocalRun(Base):
     linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class AlertBaseline(Base):
+    __tablename__ = "alert_baselines"
+    __table_args__ = (
+        UniqueConstraint("scope_key", "snapshot_hash"),
+        CheckConstraint("scope_kind IN ('collection','query')", name="valid_scope_kind"),
+        CheckConstraint(
+            "source_kind IN ('collection','local_run','pipeline_run')",
+            name="valid_source_kind",
+        ),
+        Index("ix_alert_baselines_collection_id_scope_kind", "collection_id", "scope_kind"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    collection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=True
+    )
+    scope_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    query: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="collection")
+    source_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_local_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class AlertComparison(Base):
+    __tablename__ = "alert_comparisons"
+    __table_args__ = (
+        UniqueConstraint("baseline_id", "new_snapshot_hash"),
+        Index("ix_alert_comparisons_collection_id", "collection_id"),
+        Index("ix_alert_comparisons_baseline_id", "baseline_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    baseline_id: Mapped[str] = mapped_column(
+        ForeignKey("alert_baselines.id", ondelete="CASCADE"), nullable=False
+    )
+    collection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=True
+    )
+    new_snapshot_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    new_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    counts: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    config_provenance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class AlertRecord(Base):
+    __tablename__ = "alert_records"
+    __table_args__ = (
+        CheckConstraint(
+            "alert_kind IN ('new_supporting_evidence','new_opposing_evidence',"
+            "'new_contradiction','gap_filled','new_transfer_candidate',"
+            "'source_document_changed','source_document_retracted')",
+            name="valid_kind",
+        ),
+        CheckConstraint(
+            "status IN ('open','acknowledged','dismissed')",
+            name="valid_status",
+        ),
+        Index(
+            "ix_alert_records_collection_id_status_kind",
+            "collection_id",
+            "status",
+            "alert_kind",
+        ),
+        Index("ix_alert_records_baseline_id_created_at", "baseline_id", "created_at"),
+        Index("ix_alert_records_comparison_id", "comparison_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    alert_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    collection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=True
+    )
+    baseline_id: Mapped[str] = mapped_column(
+        ForeignKey("alert_baselines.id", ondelete="CASCADE"), nullable=False
+    )
+    comparison_id: Mapped[str] = mapped_column(
+        ForeignKey("alert_comparisons.id", ondelete="CASCADE"), nullable=False
+    )
+    alert_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pattern_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    subject: Mapped[str | None] = mapped_column(Text, nullable=True)
+    predicate: Mapped[str | None] = mapped_column(Text, nullable=True)
+    object: Mapped[str | None] = mapped_column(Text, nullable=True)
+    polarity: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    document_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    paper_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    local_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    reviewer: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class AgentAuditEvent(Base):
     """Audit metadata for one authenticated MCP/HTTP/agent tool invocation."""
 

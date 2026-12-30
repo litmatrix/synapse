@@ -215,6 +215,35 @@ claim memory on top of canonical `compute_claim_key` identities. Migration
   dashboard **Claims** tab expose filtering, links, notes, review transitions,
   history verification, sync, and reconcile.
 
+## New-evidence alerts and deltas
+
+`core/alerts.py` provides deterministic `alert-baseline-v1` snapshot hashing,
+config/provenance compatibility checks, exact quote-hash validation, stable
+content-based alert keys, and pure delta classification.
+`services/alerts.py` builds collection/project and query/run snapshots from
+saved/uploaded documents, extracted claims and evidence spans, claim-ledger
+state, and local-run patterns; snapshot hashes exclude volatile timestamps, run
+IDs, cache flags, local paths, and input ordering.
+
+Migration `0018` adds `alert_baselines`, `alert_comparisons`, and
+`alert_records`. Baselines are immutable and idempotent per `(scope_key,
+snapshot_hash)`; comparisons are idempotent per `(baseline_id,
+new_snapshot_hash)`, and alert records carry exact evidence quotes/locators,
+provenance, deterministic `alert_key` deduplication, and
+`open`/`acknowledged`/`dismissed` lifecycle fields. Delta classification emits
+new supporting/opposing evidence, contradictions, filled/resolved gaps, new
+transfer candidates, and changed/retracted/removed source documents. Config or
+profile incompatibility raises `alert_config_incompatible` rather than
+misclassifying semantic changes, and optional `--refresh` stores a new baseline
+without mutating old snapshots.
+
+Archived collections remain read-only for baseline capture, comparison, and
+review mutations while historical alerts stay readable. Collection deletion
+cascades baselines/comparisons/records with exact deletion dry-run impacts;
+paper/run deletion retains historical alerts. Workspace/library export/import
+includes the tables. CLI `synapse alerts ...` and `synapse audit diff` plus the
+dashboard **Alerts** tab expose baseline/compare/feed/review workflows.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical

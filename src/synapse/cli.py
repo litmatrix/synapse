@@ -28,6 +28,12 @@ from synapse.contracts import (
     CliEnvelope,
     CliError,
     CliInputError,
+    build_alert_baseline_contract,
+    build_alert_baseline_list_contract,
+    build_alert_comparison_contract,
+    build_alert_list_contract,
+    build_alert_mutation_contract,
+    build_alert_record_contract,
     build_audit_export_contract,
     build_audit_verification_contract,
     build_claim_detail_contract,
@@ -82,6 +88,7 @@ from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
 from synapse.services import (
+    AlertError,
     ClaimLedgerError,
     ClaimLedgerService,
     CollectionCreate,
@@ -101,6 +108,7 @@ from synapse.services import (
     TagCreate,
     build_local_run_diff,
     build_pipeline_run_diff,
+    create_alert_service,
     create_audit_service,
     create_claim_ledger_service,
     create_library_service,
@@ -176,6 +184,18 @@ claims_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(claims_app, name="claims")
+alerts_app = typer.Typer(
+    name="alerts",
+    help="Capture deterministic baselines and review new-evidence alerts.",
+    no_args_is_help=True,
+)
+alerts_baseline_app = typer.Typer(
+    name="baseline",
+    help="Create and list deterministic alert baselines.",
+    no_args_is_help=True,
+)
+alerts_app.add_typer(alerts_baseline_app, name="baseline")
+app.add_typer(alerts_app, name="alerts")
 
 
 @app.callback(invoke_without_command=True)
@@ -3853,6 +3873,348 @@ def claims_reconcile(
         _claim_command_error(
             exc, "claims reconcile", json_output, not_found_code="collection_not_found"
         )
+
+
+def _with_alert_service(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = create_alert_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+def _alert_command_error(
+    exc: Exception,
+    command: str,
+    json_output: bool,
+) -> None:
+    human_code = getattr(exc, "code", None)
+    human = f"Error [{human_code}]: {exc}" if isinstance(human_code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code="not_found",
+        fallback_code="invalid_argument",
+        human_message=human,
+    )
+
+
+def _print_alert_baseline(baseline: Any) -> None:
+    summary_console.print(
+        f"{baseline.id} | {baseline.scope_kind} | key={baseline.scope_key} | "
+        f"source={baseline.source_kind} | snapshot={baseline.snapshot_hash}"
+    )
+    counts = " ".join(f"{key}={value}" for key, value in sorted(baseline.counts.items()))
+    summary_console.print(f"Counts: {counts}")
+    if baseline.query:
+        summary_console.print(f"Query: {baseline.query}")
+    if baseline.label:
+        summary_console.print(f"Label: {baseline.label}")
+    if baseline.source_run_id:
+        summary_console.print(f"Source run: {baseline.source_run_id}")
+    if baseline.source_local_run_id:
+        summary_console.print(f"Source local run: {baseline.source_local_run_id}")
+
+
+def _print_alert_record(alert: Any) -> None:
+    summary_console.print(f"{alert.id} | {alert.alert_kind} | {alert.status} | {alert.title}")
+    summary_console.print(f"  {alert.summary}")
+    summary_console.print(f"  alert_key={alert.alert_key}")
+    if alert.claim_key:
+        summary_console.print(f"  claim_key={alert.claim_key}")
+    if alert.pattern_id:
+        summary_console.print(f"  pattern_id={alert.pattern_id}")
+    if alert.document_id is not None:
+        summary_console.print(f"  document={alert.document_id} paper={alert.paper_id}")
+    for item in alert.evidence:
+        quote = item.get("quote")
+        if quote:
+            summary_console.print(
+                f"  evidence document={item.get('document_id')} chunk={item.get('chunk_index')} "
+                f"hash={item.get('quote_hash')}: {quote[:160]}"
+            )
+        else:
+            summary_console.print(
+                f"  evidence document={item.get('document_id')} "
+                f"change={item.get('change_type')} hash={item.get('content_hash')}"
+            )
+    provenance = alert.provenance
+    summary_console.print(
+        f"  provenance baseline={provenance.get('baseline_snapshot_hash')} "
+        f"new={provenance.get('new_snapshot_hash')}"
+    )
+    if alert.reviewer or alert.review_note:
+        summary_console.print(f"  review by {alert.reviewer or '-'}: {alert.review_note or '-'}")
+
+
+def _print_alert_comparison(result: Any) -> None:
+    summary_console.print(
+        f"Baseline {result.baseline_id} -> snapshot {result.new_snapshot_hash} "
+        f"(comparison {result.comparison_id}, created={result.created})"
+    )
+    if not result.alerts:
+        summary_console.print("No new alerts.")
+    for alert in result.alerts:
+        _print_alert_record(alert)
+    for warning in result.warnings:
+        summary_console.print(f"Warning: {warning}")
+    if result.refreshed_baseline_id:
+        summary_console.print(f"Refreshed baseline: {result.refreshed_baseline_id}")
+
+
+def _capture_alert_baseline(
+    *,
+    command: str,
+    collection_id: str | None,
+    query: str | None,
+    run_id: str | None,
+    local_run_id: str | None,
+    label: str | None,
+    json_output: bool,
+) -> None:
+    try:
+        baseline = _with_alert_service(
+            lambda service: service.capture_baseline(
+                collection_id,
+                query=query,
+                run_id=run_id,
+                local_run_id=local_run_id,
+                label=label,
+            )
+        )
+        if json_output:
+            _emit_json_success(command, build_alert_baseline_contract(baseline))
+        else:
+            _print_alert_baseline(baseline)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, command, json_output)
+
+
+@alerts_baseline_app.command("create")
+def alerts_baseline_create(
+    collection_id: str | None = typer.Argument(None),
+    query: str | None = typer.Option(None, "--query"),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    label: str | None = typer.Option(None, "--label"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Capture a deterministic collection or query baseline snapshot."""
+    _capture_alert_baseline(
+        command="alerts baseline create",
+        collection_id=collection_id,
+        query=query,
+        run_id=run_id,
+        local_run_id=local_run_id,
+        label=label,
+        json_output=json_output,
+    )
+
+
+@alerts_baseline_app.command("create-query")
+def alerts_baseline_create_query(
+    query: str | None = typer.Option(None, "--query"),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    collection_id: str | None = typer.Option(None, "--collection-id"),
+    label: str | None = typer.Option(None, "--label"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Capture a deterministic query/run baseline snapshot."""
+    _capture_alert_baseline(
+        command="alerts baseline create-query",
+        collection_id=collection_id,
+        query=query,
+        run_id=run_id,
+        local_run_id=local_run_id,
+        label=label,
+        json_output=json_output,
+    )
+
+
+@alerts_baseline_app.command("list")
+def alerts_baseline_list(
+    collection_id: str | None = typer.Option(None, "--collection-id"),
+    query: str | None = typer.Option(None, "--query"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List stored alert baselines."""
+    try:
+        baselines = _with_alert_service(
+            lambda service: service.list_baselines(collection_id, query=query)
+        )
+        if json_output:
+            _emit_json_success(
+                "alerts baseline list", build_alert_baseline_list_contract(baselines)
+            )
+            return
+        if not baselines:
+            summary_console.print("No alert baselines.")
+            return
+        for baseline in baselines:
+            _print_alert_baseline(baseline)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "alerts baseline list", json_output)
+
+
+@alerts_app.command("compare")
+def alerts_compare(
+    baseline_id: str = typer.Argument(...),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    refresh: bool = typer.Option(False, "--refresh", help="Store the new snapshot as a baseline."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Compare a baseline with current state and classify deterministic alerts."""
+    try:
+        result = _with_alert_service(
+            lambda service: service.compare_baseline(
+                baseline_id,
+                run_id=run_id,
+                local_run_id=local_run_id,
+                refresh=refresh,
+            )
+        )
+        if json_output:
+            _emit_json_success("alerts compare", build_alert_comparison_contract(result))
+        else:
+            _print_alert_comparison(result)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "alerts compare", json_output)
+
+
+@alerts_app.command("list")
+def alerts_list(
+    collection_id: str | None = typer.Argument(None),
+    status: str | None = typer.Option(None, "--status"),
+    kind: str | None = typer.Option(None, "--kind"),
+    baseline_id: str | None = typer.Option(None, "--baseline-id"),
+    query: str | None = typer.Option(None, "--query"),
+    limit: int = typer.Option(100, "--limit", min=1, max=500),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List persisted alerts with status/kind/baseline/query filters."""
+    try:
+        alerts = _with_alert_service(
+            lambda service: service.list_alerts(
+                collection_id,
+                status=status or None,
+                kind=kind or None,
+                baseline_id=baseline_id,
+                query=query,
+                limit=limit,
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "alerts list", build_alert_list_contract(alerts, collection_id=collection_id)
+            )
+            return
+        if not alerts:
+            summary_console.print("No alerts.")
+            return
+        for alert in alerts:
+            summary_console.print(
+                f"{alert.id} | {alert.alert_kind} | {alert.status} | {alert.title} | "
+                f"key={alert.alert_key[:12]}"
+            )
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "alerts list", json_output)
+
+
+@alerts_app.command("show")
+def alerts_show(
+    alert_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Show one alert with evidence and provenance."""
+    try:
+        alert = _with_alert_service(lambda service: service.get_alert(alert_id))
+        if json_output:
+            _emit_json_success("alerts show", build_alert_record_contract(alert))
+        else:
+            _print_alert_record(alert)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "alerts show", json_output)
+
+
+@alerts_app.command("ack")
+def alerts_ack(
+    alert_id: str = typer.Argument(...),
+    note: str | None = typer.Option(None, "--note"),
+    reviewer: str = typer.Option("local", "--reviewer"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Acknowledge an open alert."""
+    try:
+        alert = _with_alert_service(
+            lambda service: service.acknowledge_alert(alert_id, reviewer=reviewer, note=note)
+        )
+        if json_output:
+            _emit_json_success(
+                "alerts ack",
+                build_alert_mutation_contract(
+                    command="alerts ack", action="acknowledge", alert=alert
+                ),
+            )
+        else:
+            _print_alert_record(alert)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "alerts ack", json_output)
+
+
+@alerts_app.command("dismiss")
+def alerts_dismiss(
+    alert_id: str = typer.Argument(...),
+    reason: str = typer.Option(..., "--reason", help="Required dismissal reason."),
+    reviewer: str = typer.Option("local", "--reviewer"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Dismiss an alert with a reviewer reason."""
+    try:
+        alert = _with_alert_service(
+            lambda service: service.dismiss_alert(alert_id, reason, reviewer=reviewer)
+        )
+        if json_output:
+            _emit_json_success(
+                "alerts dismiss",
+                build_alert_mutation_contract(
+                    command="alerts dismiss", action="dismiss", alert=alert
+                ),
+            )
+        else:
+            _print_alert_record(alert)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "alerts dismiss", json_output)
+
+
+@audit_app.command("diff")
+def audit_diff(
+    baseline_id: str = typer.Option(..., "--baseline-id", help="Alert baseline to compare."),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    local_run_id: str | None = typer.Option(None, "--local-run-id"),
+    refresh: bool = typer.Option(False, "--refresh"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Compare a baseline and emit new-evidence alerts (synapse audit diff)."""
+    try:
+        result = _with_alert_service(
+            lambda service: service.compare_baseline(
+                baseline_id,
+                run_id=run_id,
+                local_run_id=local_run_id,
+                refresh=refresh,
+            )
+        )
+        if json_output:
+            _emit_json_success("audit diff", build_alert_comparison_contract(result))
+        else:
+            _print_alert_comparison(result)
+    except (AlertError, LookupError, ValueError, ValidationError) as exc:
+        _alert_command_error(exc, "audit diff", json_output)
 
 
 def main() -> None:

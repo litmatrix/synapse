@@ -86,6 +86,11 @@ Invariants:
 | `claim-history-v1` | `synapse claims history --json` |
 | `claim-sync-v1` | `synapse claims sync --json` |
 | `claim-reconcile-v1` | `synapse claims reconcile --json` |
+| `alert-baseline-v1` | `synapse alerts baseline create/create-query/list --json` |
+| `alert-comparison-v1` | `synapse alerts compare --json` and `synapse audit diff --baseline-id ... --json` |
+| `alert-record-v1` | `synapse alerts show --json` |
+| `alert-list-v1` | `synapse alerts list --json` |
+| `alert-mutation-v1` | `synapse alerts ack/dismiss --json` |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
 `note-list-v1` and library/collection note views accept the additive
@@ -107,6 +112,11 @@ renamed or reused.
 
 | Code | Meaning |
 |---|---|
+| `alert_baseline_not_found` | Alert baseline id was not found. |
+| `alert_compare_failed` | Alert snapshot comparison failed or evidence provenance was invalid. |
+| `alert_config_incompatible` | Baseline and new snapshot config/provenance are incompatible. |
+| `alert_not_found` | Alert id or alert key was not found. |
+| `alert_scope_invalid` | Alert baseline/compare scope or arguments are invalid. |
 | `audit_bundle_failed` | Audit bundle export or generation failed. |
 | `audit_failed` | Agent audit log could not be persisted for a mutation. |
 | `audit_verification_failed` | Audit bundle verification reported failed checks. |

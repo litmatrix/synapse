@@ -201,6 +201,32 @@ def _collect_impacts(
             if claim_ids
             else _models.Note.collection_id == target_id
         )
+        alert_baseline_ids = _ids(
+            session,
+            "alert_baselines",
+            _models.AlertBaseline.collection_id == target_id,
+        )
+        alert_comparison_ids = _ids(
+            session,
+            "alert_comparisons",
+            or_(
+                _models.AlertComparison.collection_id == target_id,
+                _models.AlertComparison.baseline_id.in_(alert_baseline_ids),
+            )
+            if alert_baseline_ids
+            else _models.AlertComparison.collection_id == target_id,
+        )
+        alert_record_ids = _ids(
+            session,
+            "alert_records",
+            or_(
+                _models.AlertRecord.collection_id == target_id,
+                _models.AlertRecord.baseline_id.in_(alert_baseline_ids),
+                _models.AlertRecord.comparison_id.in_(alert_comparison_ids),
+            )
+            if alert_baseline_ids or alert_comparison_ids
+            else _models.AlertRecord.collection_id == target_id,
+        )
         affected.extend(
             [
                 _impact("collections", [target_id]),
@@ -241,6 +267,9 @@ def _collect_impacts(
                         _models.CollectionLocalRun.collection_id == target_id,
                     ),
                 ),
+                _impact("alert_records", alert_record_ids),
+                _impact("alert_comparisons", alert_comparison_ids),
+                _impact("alert_baselines", alert_baseline_ids),
             ]
         )
         retained.extend(

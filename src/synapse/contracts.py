@@ -21,6 +21,12 @@ from synapse.core.local_corpus import LocalDiscoveryReport
 from synapse.eval.metrics import EvaluationReport
 from synapse.eval.pattern_cases import PatternBenchmarkReport
 from synapse.pipeline.runner import PipelineError, PipelineResult
+from synapse.services.alerts import (
+    AlertBaselineDetail,
+    AlertBaselineSummary,
+    AlertComparisonResult,
+    AlertRecordView,
+)
 from synapse.services.audit import AuditExportResult
 from synapse.services.backup import (
     BackupManifest,
@@ -70,6 +76,11 @@ ERROR_CODES: frozenset[str] = frozenset(
         "backup_invalid",
         "backup_schema_too_new",
         "backup_unsupported_database",
+        "alert_baseline_not_found",
+        "alert_not_found",
+        "alert_scope_invalid",
+        "alert_compare_failed",
+        "alert_config_incompatible",
         "claim_conflict",
         "claim_evidence_missing",
         "claim_link_conflict",
@@ -138,6 +149,11 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "backup_invalid": "Backup is missing, corrupt, or failed validation.",
     "backup_schema_too_new": "Backup schema revision is newer than this Synapse version supports.",
     "backup_unsupported_database": "Backup/restore only supports file-backed SQLite databases.",
+    "alert_baseline_not_found": "Alert baseline id was not found.",
+    "alert_not_found": "Alert id or alert key was not found.",
+    "alert_scope_invalid": "Alert baseline/compare scope or arguments are invalid.",
+    "alert_compare_failed": "Alert snapshot comparison failed or evidence provenance was invalid.",
+    "alert_config_incompatible": "Baseline and new snapshot config/provenance are incompatible.",
     "claim_conflict": "A canonical claim already exists in the collection.",
     "claim_evidence_missing": "Claim evidence span or source document claim was not found.",
     "claim_link_conflict": "Claim target link is invalid or conflicts with an existing role.",
@@ -461,6 +477,48 @@ class ClaimReconcileViewV1(_StrictModel):
     summary: ClaimReconcileSummary
 
 
+class AlertBaselineViewV1(_StrictModel):
+    schema_version: Literal["alert-baseline-v1"] = "alert-baseline-v1"
+    baseline: AlertBaselineDetail | None = None
+    baselines: list[AlertBaselineSummary] = Field(default_factory=list)
+
+
+class AlertComparisonViewV1(_StrictModel):
+    schema_version: Literal["alert-comparison-v1"] = "alert-comparison-v1"
+    baseline_id: str
+    comparison_id: str
+    collection_id: str | None = None
+    baseline_snapshot_hash: str
+    new_snapshot_hash: str
+    alerts: list[AlertRecordView] = Field(default_factory=list)
+    counts: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    config_provenance: dict[str, Any] = Field(default_factory=dict)
+    created: bool = True
+    refreshed_baseline_id: str | None = None
+
+
+class AlertRecordViewV1(_StrictModel):
+    schema_version: Literal["alert-record-v1"] = "alert-record-v1"
+    alert: AlertRecordView
+
+
+class AlertListViewV1(_StrictModel):
+    schema_version: Literal["alert-list-v1"] = "alert-list-v1"
+    collection_id: str | None = None
+    alerts: list[AlertRecordView] = Field(default_factory=list)
+    total: int = 0
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
+class AlertMutationViewV1(_StrictModel):
+    schema_version: Literal["alert-mutation-v1"] = "alert-mutation-v1"
+    command: str
+    action: str
+    resource_id: str | None = None
+    alert: AlertRecordView | None = None
+
+
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "cli-json-v1": CliEnvelope,
     "run-summary-v1": RunSummaryV1,
@@ -492,6 +550,11 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "claim-history-v1": ClaimHistoryViewV1,
     "claim-sync-v1": ClaimSyncViewV1,
     "claim-reconcile-v1": ClaimReconcileViewV1,
+    "alert-baseline-v1": AlertBaselineViewV1,
+    "alert-comparison-v1": AlertComparisonViewV1,
+    "alert-record-v1": AlertRecordViewV1,
+    "alert-list-v1": AlertListViewV1,
+    "alert-mutation-v1": AlertMutationViewV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
@@ -777,3 +840,50 @@ def build_claim_list_contract(
     collection_id: str, claims: Sequence[ClaimSummary]
 ) -> ClaimListViewV1:
     return ClaimListViewV1(collection_id=collection_id, claims=list(claims))
+
+
+def build_alert_baseline_contract(baseline: AlertBaselineDetail) -> AlertBaselineViewV1:
+    return AlertBaselineViewV1(baseline=baseline)
+
+
+def build_alert_baseline_list_contract(
+    baselines: Sequence[AlertBaselineSummary],
+) -> AlertBaselineViewV1:
+    return AlertBaselineViewV1(baselines=list(baselines))
+
+
+def build_alert_comparison_contract(result: AlertComparisonResult) -> AlertComparisonViewV1:
+    return AlertComparisonViewV1.model_validate(result.model_dump(mode="json"))
+
+
+def build_alert_record_contract(alert: AlertRecordView) -> AlertRecordViewV1:
+    return AlertRecordViewV1(alert=alert)
+
+
+def build_alert_list_contract(
+    alerts: Sequence[AlertRecordView],
+    *,
+    collection_id: str | None = None,
+) -> AlertListViewV1:
+    items = list(alerts)
+    counts: dict[str, int] = {"total": len(items)}
+    for item in items:
+        counts[item.alert_kind] = counts.get(item.alert_kind, 0) + 1
+    return AlertListViewV1(
+        collection_id=collection_id, alerts=items, total=len(items), counts=counts
+    )
+
+
+def build_alert_mutation_contract(
+    *,
+    command: str,
+    action: str,
+    alert: AlertRecordView,
+    resource_id: str | None = None,
+) -> AlertMutationViewV1:
+    return AlertMutationViewV1(
+        command=command,
+        action=action,
+        resource_id=resource_id or alert.id,
+        alert=alert,
+    )

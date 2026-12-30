@@ -1559,3 +1559,129 @@ def test_dashboard_claims_tab_creates_filters_and_reviews_claims(
     assert not at.exception
     assert any("read-only" in warning.value for warning in at.warning)
     assert at.button(key="claim_create_button").disabled is True
+
+
+def test_dashboard_alerts_tab_captures_compares_filters_and_reviews(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from synapse.core.evidence import compute_claim_key
+    from synapse.db.base import CollectionKind
+    from synapse.db.models import ClaimEvidence, DocumentClaim
+    from synapse.services import (
+        AlertService,
+        CollectionCreate,
+        LibraryService,
+    )
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        library = LibraryService(engine=engine)
+        active = library.create_collection(
+            CollectionCreate(name="Alerts Project", kind=CollectionKind.PROJECT)
+        )
+        archived = library.create_collection(CollectionCreate(name="Archived Alerts"))
+        with session_scope(engine) as session:
+            paper = PaperRepository(session).upsert(
+                source=PaperSource.MANUAL,
+                source_id="alerts-doc",
+                title="Coolant Study",
+                abstract="Coolant flow prevents thermal runaway.",
+            )
+            paper_id = paper.id
+            claim = DocumentClaim(
+                document_id=paper_id,
+                subject="Coolant Flow",
+                predicate="prevents",
+                object="Thermal Runaway",
+                subject_normalized="coolant flow",
+                object_normalized="thermal runaway",
+                confidence=0.9,
+                chunk_index=0,
+                evidence_quote="Coolant flow prevents thermal runaway.",
+                claim_key=compute_claim_key(
+                    subject="Coolant Flow",
+                    predicate="prevents",
+                    object="Thermal Runaway",
+                    polarity="positive",
+                    qualifiers=[],
+                ),
+                polarity="positive",
+                qualifiers=[],
+            )
+            session.add(claim)
+            session.flush()
+            session.add(
+                ClaimEvidence(
+                    claim_id=claim.id,
+                    document_id=paper_id,
+                    chunk_index=0,
+                    quote="Coolant flow prevents thermal runaway.",
+                    quote_hash=quote_hash("Coolant flow prevents thermal runaway."),
+                    verified=True,
+                )
+            )
+        library.add_paper_to_collection(active.id, paper_id)
+        library.add_paper_to_collection(archived.id, paper_id)
+        active_id, archived_id = active.id, archived.id
+        alerts = AlertService(engine=engine)
+        active_baseline = alerts.capture_baseline(active_id, label="Initial")
+        alerts.capture_baseline(archived_id, label="Archived baseline")
+        with session_scope(engine) as session:
+            session.add(
+                DocumentClaim(
+                    document_id=paper_id,
+                    subject="Coolant Flow",
+                    predicate="prevents",
+                    object="Thermal Runaway",
+                    subject_normalized="coolant flow",
+                    object_normalized="thermal runaway",
+                    confidence=0.8,
+                    chunk_index=1,
+                    evidence_quote="Coolant flow newly supports thermal safety.",
+                    claim_key=compute_claim_key(
+                        subject="Coolant Flow",
+                        predicate="prevents",
+                        object="Thermal Runaway",
+                        polarity="positive",
+                        qualifiers=[],
+                    ),
+                    polarity="positive",
+                    qualifiers=[],
+                )
+            )
+        comparison = alerts.compare_baseline(active_baseline.id)
+        assert comparison.alerts
+        library.archive_collection(archived_id)
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert "Alerts" in [getattr(tab, "label", str(tab)) for tab in at.tabs]
+    at.selectbox(key="alerts_collection_selector").select(active_id).run()
+    assert not at.exception
+    assert at.selectbox(key="alerts_baseline_selector").value == active_baseline.id
+    assert at.button(key="alerts_compare_button").disabled is False
+    assert "new_supporting_evidence" in _dataframe_text(at)
+    assert "Coolant flow newly supports thermal safety." in _dataframe_text(at)
+    assert "Baseline snapshot" in _dataframe_text(at)
+
+    at.selectbox(key="alerts_kind_filter").select("new_supporting_evidence").run()
+    assert not at.exception
+    assert "new_supporting_evidence" in _dataframe_text(at)
+    at.text_input(key="alerts_ack_note").input("Reviewed in dashboard")
+    at.button(key="alerts_ack_button").click().run()
+    assert not at.exception
+    assert any("Alert acknowledged." in item.value for item in at.success)
+    at.run()
+    assert not at.exception
+    assert "acknowledged" in _dataframe_text(at)
+
+    at.selectbox(key="alerts_collection_selector").select(archived_id).run()
+    assert not at.exception
+    assert any("read-only" in warning.value for warning in at.warning)
+    assert at.button(key="alerts_create_baseline_button").disabled is True
+    assert at.button(key="alerts_compare_button").disabled is True
