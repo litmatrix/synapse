@@ -23,6 +23,7 @@ from synapse.core.citation_chase import (
     SideLabel,
     find_cross_corpus_paths,
 )
+from synapse.core.corpus_scope import CollectionScopeSnapshot
 from synapse.core.disjointness import (
     citation_metrics,
     classify_disjointness,
@@ -316,6 +317,7 @@ class RetrievalStage:
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
         similar_work: SimilarWorkConstraints | None = None,
+        collection_scope: CollectionScopeSnapshot | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "pipeline_version": self._pipeline_version,
@@ -359,6 +361,11 @@ class RetrievalStage:
                     "retrieval_extension_version": extension_version,
                 }
             )
+        if collection_scope is not None:
+            payload["collection_scope"] = {
+                **collection_scope.fingerprint_payload(),
+                "scope_extension_version": "collection-scope-v1",
+            }
         return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
     def _prepare_queries(
@@ -423,6 +430,7 @@ class RetrievalStage:
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
         similar_work: SimilarWorkConstraints | None = None,
+        collection_scope: CollectionScopeSnapshot | None = None,
     ) -> RetrievalResult:
         resolved_constraints = constraints or RetrievalConstraints()
         entity_a_text = entity_a.strip()
@@ -457,6 +465,7 @@ class RetrievalStage:
                 seed_papers_c=seed_papers_c,
                 seed_expansion=seed_expansion,
                 similar_work=similar_work,
+                collection_scope=collection_scope,
             )
         except PipelineCancelledError:
             raise
@@ -478,6 +487,7 @@ class RetrievalStage:
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
         similar_work: SimilarWorkConstraints | None = None,
+        collection_scope: CollectionScopeSnapshot | None = None,
     ) -> RetrievalResult:
         """Run Stage 1 inside an orchestrator-owned run without changing status."""
         resolved_constraints = constraints or RetrievalConstraints()
@@ -511,6 +521,7 @@ class RetrievalStage:
             seed_papers_c=seed_papers_c,
             seed_expansion=seed_expansion,
             similar_work=similar_work,
+            collection_scope=collection_scope,
         )
 
     def _execute(
@@ -531,8 +542,21 @@ class RetrievalStage:
         seed_papers_c: tuple[SeedPaper, ...] = (),
         seed_expansion: SeedExpansionConstraints | None = None,
         similar_work: SimilarWorkConstraints | None = None,
+        collection_scope: CollectionScopeSnapshot | None = None,
     ) -> RetrievalResult:
         self._check_cancelled()
+        scope_allow = set(collection_scope.eligible_pmids) if collection_scope is not None else None
+        scope_filtered: dict[str, int] = {}
+
+        def _scope_filter(label: str, items: list[str]) -> list[str]:
+            if scope_allow is None:
+                return items
+            kept = [item for item in items if item in scope_allow]
+            removed = len(items) - len(kept)
+            if removed:
+                scope_filtered[label] = scope_filtered.get(label, 0) + removed
+            return kept
+
         mode = retrieval_mode
         expansion_constraints = seed_expansion or SeedExpansionConstraints()
         similar_constraints = similar_work or SimilarWorkConstraints()
@@ -571,7 +595,13 @@ class RetrievalStage:
             direct_truncated = False
         self._check_cancelled()
 
-        warnings: list[str] = []
+        warnings: list[str] = list(collection_scope.warnings) if collection_scope else []
+
+        if scope_allow is not None:
+            query_raw_a = _scope_filter("query_a", query_raw_a)
+            query_raw_c = _scope_filter("query_c", query_raw_c)
+            direct_pmids = _scope_filter("direct", direct_pmids)
+            direct_count = len(direct_pmids)
 
         resolved_seed_pmids_a: list[str] = []
         resolved_seed_pmids_c: list[str] = []
@@ -614,8 +644,8 @@ class RetrievalStage:
                         expansion=expansion_constraints,
                         constraints=constraints,
                     )
-                    expansion_ranked_a = list(chase_a.candidates)
-                    expansion_ranked_c = list(chase_c.candidates)
+                    expansion_ranked_a = _scope_filter("expansion_a", list(chase_a.candidates))
+                    expansion_ranked_c = _scope_filter("expansion_c", list(chase_c.candidates))
                     expansion_manifest_a = self._expansion_manifest(expansion_constraints, chase_a)
                     expansion_manifest_c = self._expansion_manifest(expansion_constraints, chase_c)
             if chase_started:
@@ -663,6 +693,15 @@ class RetrievalStage:
         else:
             resolved_seed_pmids_a, seed_manifest_a = self._resolve_seeds(seed_papers_a)
             resolved_seed_pmids_c, seed_manifest_c = self._resolve_seeds(seed_papers_c)
+            if scope_allow is not None:
+                original_seed_a = list(resolved_seed_pmids_a)
+                original_seed_c = list(resolved_seed_pmids_c)
+                resolved_seed_pmids_a = _scope_filter("seed_a", resolved_seed_pmids_a)
+                resolved_seed_pmids_c = _scope_filter("seed_c", resolved_seed_pmids_c)
+                if len(resolved_seed_pmids_a) != len(original_seed_a):
+                    warnings.append("collection_scope_seed_outside_scope:A")
+                if len(resolved_seed_pmids_c) != len(original_seed_c):
+                    warnings.append("collection_scope_seed_outside_scope:C")
             chase_a = self._run_citation_chase(
                 resolved_seed_pmids_a,
                 side="A",
@@ -675,8 +714,8 @@ class RetrievalStage:
                 expansion=expansion_constraints,
                 constraints=constraints,
             )
-            expansion_ranked_a = list(chase_a.candidates)
-            expansion_ranked_c = list(chase_c.candidates)
+            expansion_ranked_a = _scope_filter("expansion_a", list(chase_a.candidates))
+            expansion_ranked_c = _scope_filter("expansion_c", list(chase_c.candidates))
             expansion_manifest_a = self._expansion_manifest(expansion_constraints, chase_a)
             expansion_manifest_c = self._expansion_manifest(expansion_constraints, chase_c)
             raw_a_set = set(query_raw_a) | set(resolved_seed_pmids_a) | set(expansion_ranked_a)
@@ -936,8 +975,12 @@ class RetrievalStage:
                 ]
             similar_selected_a = selected_a
             similar_selected_c = selected_c
-            similar_fetch_a = [candidate.candidate_pmid for candidate in selected_a]
-            similar_fetch_c = [candidate.candidate_pmid for candidate in selected_c]
+            similar_fetch_a = _scope_filter(
+                "similar_a", [candidate.candidate_pmid for candidate in selected_a]
+            )
+            similar_fetch_c = _scope_filter(
+                "similar_c", [candidate.candidate_pmid for candidate in selected_c]
+            )
 
             def _status_rows(
                 result: SimilarWorkResult,
@@ -957,8 +1000,16 @@ class RetrievalStage:
             similar_rows_c = _status_rows(similar_result_c, similar_status_c)
             fetch_pmids = list(dict.fromkeys([*fetch_pmids, *similar_fetch_a, *similar_fetch_c]))
 
+        if scope_allow is not None:
+            fetch_pmids = _scope_filter("fetch", fetch_pmids)
+            if not fetch_pmids:
+                raise ValueError(
+                    "collection scope produced no eligible corpus papers after filtering"
+                )
         self._check_cancelled()
         articles = self._pubmed.fetch(fetch_pmids) if fetch_pmids else []
+        if scope_allow is not None:
+            articles = [article for article in articles if article.pmid in scope_allow]
         self._check_cancelled()
         articles_by_pmid = {article.pmid: article for article in articles}
 
@@ -1400,6 +1451,9 @@ class RetrievalStage:
             citation_covered_pmids=covered_pmids,
         )
         self._check_cancelled()
+        if scope_allow is not None:
+            included_a = [pmid for pmid in included_a if pmid in scope_allow]
+            included_c = [pmid for pmid in included_c if pmid in scope_allow]
         corpus_hash = self._corpus_hash(
             query_a=query_manifest_a,
             query_c=query_manifest_c,
@@ -1416,6 +1470,7 @@ class RetrievalStage:
             seed_papers_c=seed_papers_c,
             seed_expansion=expansion_constraints,
             similar_work=similar_constraints,
+            collection_scope=collection_scope,
         )
         seed_empty_sides: list[str] = []
         if mode is RetrievalMode.SEED_PAPERS:
@@ -1554,6 +1609,14 @@ class RetrievalStage:
             },
             "missing_pmids": missing_pmids,
         }
+        if collection_scope is not None:
+            manifest["collection_scope"] = {
+                **collection_scope.provenance_payload(),
+                "applied_to": "pipeline_retrieval",
+                "filtered_counts": dict(sorted(scope_filtered.items())),
+                "matched_pmids_a": list(included_a),
+                "matched_pmids_c": list(included_c),
+            }
 
         now = utcnow()
         with session_scope(self._engine) as session:

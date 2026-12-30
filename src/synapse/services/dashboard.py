@@ -31,6 +31,10 @@ from synapse.core.citation_map import (
     build_citation_map,
 )
 from synapse.core.claims import ClaimExtractionConstraints
+from synapse.core.corpus_scope import (
+    CollectionScopeSnapshot,
+    collection_scope_from_mapping,
+)
 from synapse.core.diff import DiffQuery, DiffReport
 from synapse.core.dossier import Dossier, render_dossier_markdown
 from synapse.core.queries import RetrievalConstraints
@@ -64,6 +68,7 @@ from synapse.pipeline.config import LLMRunOverrides, RunConfig
 from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.progress import STAGE_LABELS, PipelineProgressEvent
 from synapse.pipeline.runner import PIPELINE_STAGES, PipelineError, PipelineRunner
+from synapse.services.collection_scope import resolve_collection_scope
 from synapse.services.diff import build_pipeline_run_diff
 from synapse.services.evidence_trail import (
     EvidenceTrailQuery,
@@ -118,6 +123,8 @@ class RunRequest(_StrictModel):
     max_papers_per_side: int = Field(default=200, ge=1)
     max_llm_calls: int = Field(default=8, ge=1)
     max_cost_usd: float = Field(default=1.0, ge=0.0)
+    collection_id: str | None = Field(default=None, max_length=64)
+    project_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("entity_a", "entity_c")
     @classmethod
@@ -132,6 +139,8 @@ class RunRequest(_StrictModel):
             raise ValueError("entity_a and entity_c must not be empty")
         if self.retrieval_mode is RetrievalMode.HYBRID and (not self.entity_a or not self.entity_c):
             raise ValueError("hybrid retrieval mode requires entity_a and entity_c labels")
+        if self.collection_id is not None and self.project_id is not None:
+            raise ValueError("collection_id and project_id are mutually exclusive")
         return self
 
 
@@ -151,6 +160,7 @@ class RunListItem(_StrictModel):
     retrieval_mode: str = "entity_pair"
     seed_count: int = 0
     domain_profile: str = "biomedical"
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 class SeedResolution(_StrictModel):
@@ -378,6 +388,13 @@ def _build_list_item(
         seeds = config_data.get(key)
         if isinstance(seeds, list):
             seed_count += len(seeds)
+    collection_scope: CollectionScopeSnapshot | None = None
+    raw_scope = config_data.get("collection_scope")
+    if isinstance(raw_scope, Mapping):
+        try:
+            collection_scope = collection_scope_from_mapping(raw_scope)
+        except Exception:
+            collection_scope = None
     return RunListItem(
         run_id=run.id,
         entity_a=run.entity_a_text,
@@ -392,6 +409,7 @@ def _build_list_item(
         retrieval_mode=retrieval_mode,
         seed_count=seed_count,
         domain_profile=domain_profile,
+        collection_scope=collection_scope,
     )
 
 
@@ -988,10 +1006,19 @@ class DashboardService:
             embedding_weight=request.similar_embedding_weight,
             include_query_hits_as_anchors=request.similar_include_query_anchors,
         )
+        collection_scope: CollectionScopeSnapshot | None = None
+        if request.collection_id is not None or request.project_id is not None:
+            collection_scope = resolve_collection_scope(
+                self._engine,
+                collection_id=request.collection_id,
+                project_id=request.project_id,
+                purpose="pipeline",
+            )
         return RunConfig(
             entity_a_text=request.entity_a,
             entity_c_text=request.entity_c,
             domain_profile=request.domain_profile,
+            collection_scope=collection_scope,
             retrieval_mode=request.retrieval_mode,
             seed_papers_a=seeds_a,
             seed_papers_c=seeds_c,

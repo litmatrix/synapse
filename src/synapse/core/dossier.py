@@ -1044,6 +1044,9 @@ class DossierStage:
                 "papers_c": bridge_corpus.get("papers_c", len(paper_ids_c)),
                 "background_papers": bridge_corpus.get("background_papers"),
             }
+            collection_scope_manifest = manifest.get("collection_scope")
+            if isinstance(collection_scope_manifest, dict):
+                corpus_summary["collection_scope"] = collection_scope_manifest
             disjointness_manifest = manifest.get("disjointness")
             disjointness_manifest = (
                 disjointness_manifest if isinstance(disjointness_manifest, dict) else {}
