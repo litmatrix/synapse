@@ -470,6 +470,18 @@ def classify_alert_deltas(
     baseline_ledger = _index_section(baseline, "ledger_claims")
     new_ledger = _index_section(new, "ledger_claims")
 
+    # Validate exact quote provenance for every stored evidence/pattern entry.
+    for collection in (baseline_evidence, new_evidence):
+        for entry in collection.values():
+            _validate_quote_evidence(entry)
+    for pattern_collection in (baseline_patterns, new_patterns):
+        for pattern in pattern_collection.values():
+            raw_evidence = pattern.get("evidence")
+            if isinstance(raw_evidence, Sequence) and not isinstance(raw_evidence, (str, bytes)):
+                for entry in raw_evidence:
+                    if isinstance(entry, Mapping):
+                        _validate_quote_evidence(entry)
+
     alerts: list[AlertCandidate] = []
     seen_keys: set[str] = set()
 
