@@ -213,6 +213,18 @@ uv run synapse run --a "fish oil" --c "raynaud" --collection-id <collection-id>
 uv run synapse run --a "fish oil" --c "raynaud" --project-id <project-collection-id>
 uv run synapse corpus run "How does coolant flow work?" --collection-id <collection-id>
 
+# Longitudinal project claim ledger with status reviews and evidence links
+uv run synapse claims create <collection-id> --subject "Coolant Flow" \
+  --predicate prevents --object "Thermal Runaway"
+uv run synapse claims list <collection-id> --status proposed --json
+uv run synapse claims show <claim-id> --json
+uv run synapse claims link-evidence <claim-id> --document-claim-id 1 --stance supporting
+uv run synapse claims note <claim-id> --body "Needs replication."
+uv run synapse claims status <claim-id> --to supported --reason "Manual review"
+uv run synapse claims history <claim-id> --json
+uv run synapse claims sync <collection-id>
+uv run synapse claims reconcile <collection-id>
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -357,6 +369,36 @@ their exact default fingerprints, manifests, and behavior.
   under the collection's linked runs and in the dashboard run provenance.
 - Dashboard Run New and Corpus tabs expose opt-in collection scope selectors
   with clear member/exclusion indicators; default selection is full corpus.
+
+## Longitudinal Claim Ledger and Review Statuses
+
+Each project/collection can maintain a persistent claim ledger linked to
+extracted document claims, evidence spans, saved papers, runs, hypotheses,
+local-run patterns, notes, and reviewer history:
+
+- Canonical claim identity reuses `compute_claim_key` over normalized
+  subject/predicate/object, polarity, and sorted qualifiers; duplicates within a
+  collection fail with a stable conflict while the same claim can exist in
+  different collections.
+- Statuses are `proposed`, `supported`, `contested`, `validated`, `rejected`,
+  and `stale`, governed by an explicit transition matrix. Every transition
+  requires a non-empty reason; `validated` requires supporting evidence and no
+  opposing evidence.
+- Status transitions append tamper-evident review events with sequence
+  numbers, evidence-count snapshots, previous/event SHA-256 hash chaining, and
+  `claims history --verify` verification.
+- Evidence links carry `supporting` / `opposing` / `context` stance and can
+  target saved papers, papers, pipeline/local runs, hypotheses, and local-run
+  patterns (validated against collection membership/run linkage). Notes can
+  target ledger claims through existing note APIs (`--claim-id`).
+- Collection archive is read-only for ledger mutations; deleting a paper/run
+  cascades its links/evidence while keeping the claim for review, and
+  `claims reconcile` marks evidence-dependent claims `stale` with audited
+  events. Deleting a collection cascades its entire ledger.
+- `claims sync` imports canonical claims/evidence from collection documents or
+  linked runs/patterns idempotently. Migration `0017` adds the ledger tables
+  and claim-targeted note support; workspace/library export, deletion dry-run
+  impacts, and backups include the new tables.
 
 ## Dashboard
 
@@ -709,8 +751,9 @@ for `--json` output:
   `note-list-v1`, `library-mutation-v1`, `export-result-v1`,
   `import-result-v1`, `deletion-dry-run-v1`, `deletion-audit-v1`,
   `backup-manifest-v1`, `backup-result-v1`, `backup-verification-v1`,
-  `restore-result-v1`, `agent-tool-catalog-v1`, `agent-result-v1`, and
-  `agent-error-v1`.
+  `restore-result-v1`, `agent-tool-catalog-v1`, `agent-result-v1`,
+  `agent-error-v1`, `claim-list-v1`, `claim-detail-v1`, `claim-mutation-v1`,
+  `claim-history-v1`, `claim-sync-v1`, and `claim-reconcile-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1129,6 +1172,7 @@ src/synapse/
 ├── core/
 │   ├── audit.py       # canonical audit bundles, hashing, verifier, DB consistency
 │   ├── corpus_scope.py # collection/project corpus scope hashing and provenance
+│   ├── evidence.py    # evidence-span verification and canonical claim keys
 │   ├── diff.py        # canonical snapshots, deterministic diffs, reproducibility
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
@@ -1184,6 +1228,7 @@ src/synapse/
 │   ├── __init__.py
 │   ├── audit.py       # audit bundle export/verify service (no LLM/network)
 │   ├── collection_scope.py # DB collection membership scope resolver
+│   ├── claim_ledger.py # project claim ledger, links, transitions, history
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import

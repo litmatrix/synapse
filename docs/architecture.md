@@ -189,6 +189,32 @@ P1.2 adds opt-in corpus scoping without changing default runs:
   `collection_local_runs` links. CLI (`run`/`corpus run`) and dashboard Run New
   / Corpus tabs expose opt-in scope selectors and provenance indicators.
 
+## Longitudinal claim ledger
+
+`services/claim_ledger.py` implements a project/collection-scoped scientific
+claim memory on top of canonical `compute_claim_key` identities. Migration
+`0017` adds `ledger_claims`, `ledger_claim_evidence`, `ledger_claim_links`, and
+`ledger_claim_status_events`, plus a `ledger_claim` target on `notes`.
+
+- Evidence links use explicit supporting/opposing/context stance and point at
+  extracted `DocumentClaim`/`ClaimEvidence` rows from collection papers.
+  Target links cover saved papers, papers, runs, local runs, hypotheses, and
+  local-run patterns with FK cascades.
+- Statuses (`proposed`, `supported`, `contested`, `validated`, `rejected`,
+  `stale`) follow an explicit transition matrix; transitions require a reason,
+  validation requires supporting evidence without opposing evidence, and every
+  transition appends a hash-chained review event with evidence-count snapshot.
+- `ClaimLedgerService` provides canonical create/list/show, evidence and
+  target linking, reviewer notes, status transitions, history verification,
+  idempotent document-claim/run/pattern sync, and reconciliation that marks
+  evidence-dependent claims stale when sources are removed/changed.
+- Archived collections are read-only for ledger mutations. Collection deletion
+  cascades the full ledger; paper/run deletion cascades links/evidence while
+  keeping the claim for explicit review. Export, deletion dry-run impacts, and
+  backup table counts include the new tables. CLI `synapse claims ...` and the
+  dashboard **Claims** tab expose filtering, links, notes, review transitions,
+  history verification, sync, and reconcile.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical

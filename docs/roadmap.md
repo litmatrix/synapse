@@ -61,6 +61,9 @@ Already implemented and reusable:
 - collection-scoped discovery runs: opt-in collection/project corpus snapshots,
   fingerprint/corpus-hash provenance, automatic run links, and dashboard/CLI
   scope controls,
+- longitudinal claim ledger: canonical project claims, stance-aware evidence/
+  target links, review notes, hash-chained status history, sync/reconcile, CLI
+  and dashboard review controls,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -297,6 +300,14 @@ compatibility, and CLI/dashboard controls in
 - Link/cascade tests when papers/runs/collections are removed/archived.
 - Dashboard/CLI tests for creating, filtering, and reviewing claims.
 - Existing library/corpus behavior remains unchanged.
+
+**Status:** Implemented in `services/claim_ledger.py`, migration `0017`, note
+target extension, export/deletion integration, CLI `synapse claims ...`, and
+dashboard **Claims** tab. Tests cover canonical identity, full transition
+matrix, required reasons/evidence validation, hash-chain verification, link
+idempotency/conflicts, paper/run/local-run/collection cascades, archive
+read-only behavior, sync/reconcile, export/import roundtrip, CLI JSON
+contracts, and dashboard review flows.
 
 ### P1.4 New-evidence alerts and delta updates
 
