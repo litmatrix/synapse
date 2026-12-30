@@ -119,6 +119,9 @@ _TABLE_ORDER: tuple[str, ...] = (
     "notes",
     "collection_runs",
     "collection_local_runs",
+    "alert_baselines",
+    "alert_comparisons",
+    "alert_records",
     "http_cache",
     "llm_calls",
 )
@@ -137,6 +140,9 @@ _LIBRARY_TABLES = (
     "notes",
     "collection_runs",
     "collection_local_runs",
+    "alert_baselines",
+    "alert_comparisons",
+    "alert_records",
 )
 _RUN_CHILD_TABLES = (
     "run_papers",
