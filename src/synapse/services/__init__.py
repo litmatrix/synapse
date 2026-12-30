@@ -6,6 +6,10 @@ from synapse.core.citation_map import (
     CitationMapNode,
     CitationMapView,
 )
+from synapse.core.corpus_scope import (
+    CollectionScopeMember,
+    CollectionScopeSnapshot,
+)
 from synapse.core.diff import (
     DIFF_SCHEMA_VERSION,
     ArtifactChecksumChange,
@@ -40,6 +44,11 @@ from synapse.services.backup import (
     create_backup_service,
     restore_backup,
     verify_backup,
+)
+from synapse.services.collection_scope import (
+    ScopePurpose,
+    resolve_collection_scope,
+    resolve_collection_scope_in_session,
 )
 from synapse.services.dashboard import (
     CitationPathView,
@@ -136,6 +145,11 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "CollectionScopeMember",
+    "CollectionScopeSnapshot",
+    "ScopePurpose",
+    "resolve_collection_scope",
+    "resolve_collection_scope_in_session",
     "BACKUP_MANIFEST_SCHEMA_VERSION",
     "RESTORE_RESULT_SCHEMA_VERSION",
     "BackupCheckError",
