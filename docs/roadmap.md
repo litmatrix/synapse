@@ -58,6 +58,9 @@ Already implemented and reusable:
   state-bound deletion dry-run manifests, and validated SQLite backup/restore,
 - local agent API: strict bounded MCP stdio tool server, optional loopback HTTP
   API/OpenAPI 3.1 schema, bearer auth/scopes, rate limits, and audit metadata,
+- collection-scoped discovery runs: opt-in collection/project corpus snapshots,
+  fingerprint/corpus-hash provenance, automatic run links, and dashboard/CLI
+  scope controls,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -261,6 +264,17 @@ work without changing existing default behavior.
   changes fingerprint/corpus hash.
 - Default runs remain byte-for-byte fingerprint-compatible.
 - Reports/manifests/dashboard show scope source and linked collection.
+
+**Status:** Implemented in `core/corpus_scope.py`,
+`services/collection_scope.py`, pipeline config/retrieval/runner/dossier,
+local corpus service/report/audit with migration `0016`, CLI
+`run`/`corpus run` scope flags, and dashboard Run New/Corpus selectors. Tests
+cover default fingerprint compatibility, membership-sensitive hashes,
+pipeline/local filtering, provenance, automatic links, legacy report
+compatibility, and CLI/dashboard controls in
+`tests/pipeline/test_collection_scope_pipeline.py`,
+`tests/services/test_local_corpus_scope.py`,
+`tests/test_collection_scope_cli.py`, and dashboard AppTests.
 
 ### P1.3 Longitudinal claim ledger and review statuses
 

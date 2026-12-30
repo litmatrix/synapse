@@ -47,6 +47,14 @@ def _render_run_header(detail: RunDetail) -> None:
     summary = detail.summary
     st.subheader(f"{summary.entity_a} → {summary.entity_c}")
     st.caption(f"Run `{summary.run_id}` · status `{summary.status}`")
+    if summary.collection_scope is not None:
+        scope = summary.collection_scope
+        st.info(
+            f"Collection scope: `{scope.collection_kind}` **{scope.collection_name}** "
+            f"(`{scope.collection_id}`) · {scope.member_count} members · "
+            f"{len(scope.eligible_pmids)} eligible PMIDs · "
+            f"fingerprint `{scope.scope_fingerprint[:12]}`"
+        )
     if summary.error:
         if summary.status == "cancelled":
             st.warning(summary.error)
@@ -1613,7 +1621,10 @@ def _render_active_job(service: DashboardService, job_id: str) -> None:
     st.rerun()
 
 
-def _render_run_form(service: DashboardService) -> None:
+def _render_run_form(
+    service: DashboardService,
+    library_service: LibraryService | None = None,
+) -> None:
     active_job_id = st.session_state.get("active_job_id")
     if active_job_id:
         st.subheader("Run in progress")
@@ -1631,6 +1642,35 @@ def _render_run_form(service: DashboardService) -> None:
         format_func=lambda mode: mode_labels[mode],
         key="new_retrieval_mode",
     )
+    scope_collections = (
+        library_service.list_collections(include_archived=False)
+        if library_service is not None
+        else []
+    )
+    scope_options: list[str | None] = [None, *[item.id for item in scope_collections]]
+    scope_labels = {
+        None: "Full corpus (default)",
+        **{
+            item.id: f"{item.kind.value} · {item.name} ({item.paper_count} papers)"
+            for item in scope_collections
+        },
+    }
+    scope_collection_id = st.selectbox(
+        "Opt-in corpus scope",
+        options=scope_options,
+        format_func=lambda value: scope_labels.get(value, str(value)),
+        key="new_scope_collection",
+    )
+    if scope_collection_id is not None:
+        selected_scope = next(
+            (item for item in scope_collections if item.id == scope_collection_id), None
+        )
+        if selected_scope is not None:
+            st.caption(
+                f"Scoped to {selected_scope.kind.value} **{selected_scope.name}** "
+                f"({selected_scope.paper_count} saved papers). Uploaded manual documents are "
+                "excluded from biomedical retrieval."
+            )
     with st.form("new_run_form"):
         if retrieval_mode == "seed_papers":
             entity_a = st.text_input("Topic label A (optional)", key="new_entity_a")
@@ -1967,6 +2007,7 @@ def _render_run_form(service: DashboardService) -> None:
             max_papers_per_side=int(max_papers),
             max_llm_calls=int(max_llm_calls),
             max_cost_usd=float(max_cost_usd),
+            collection_id=scope_collection_id,
         )
     except ValueError as exc:
         st.error(str(exc))
@@ -2108,6 +2149,13 @@ def _render_local_run_detail(
         f"Query: {detail.query} · profile `{detail.domain_profile}` · documents "
         f"{', '.join(str(doc_id) for doc_id in detail.document_ids) or '-'}"
     )
+    if detail.collection_scope is not None:
+        scope = detail.collection_scope
+        st.info(
+            f"Collection scope: `{scope.collection_kind}` **{scope.collection_name}** "
+            f"(`{scope.collection_id}`) · {len(scope.local_document_ids)} local documents · "
+            f"fingerprint `{scope.scope_fingerprint[:12]}`"
+        )
     if detail.error:
         st.error(detail.error)
     report = detail.report
@@ -2165,6 +2213,13 @@ def _render_local_run_detail(
         f"- Graph version: `{report.graph_version}` · "
         f"pattern version: `{report.pattern_version}` · "
         f"validation plan version: `{report.validation_plan_version}`"
+        + (
+            f"\n- Collection scope: `{report.collection_scope.collection_id}` "
+            f"({report.collection_scope.collection_name}) · fingerprint "
+            f"`{report.collection_scope.scope_fingerprint}`"
+            if report.collection_scope is not None
+            else ""
+        )
     )
     try:
         json_text = service.get_local_run_report_json(run_id)
@@ -2480,9 +2535,60 @@ def _render_corpus_tab(
         placeholder="e.g. How can coolant flow prevent thermal runaway?",
         key="corpus_query_input",
     )
+    corpus_scope_collections = (
+        library_service.list_collections(include_archived=False)
+        if library_service is not None
+        else []
+    )
+    corpus_scope_options: list[str | None] = [
+        None,
+        *[item.id for item in corpus_scope_collections],
+    ]
+    corpus_scope_labels = {
+        None: "Full uploaded corpus (default)",
+        **{
+            item.id: f"{item.kind.value} · {item.name} ({item.paper_count} saved papers)"
+            for item in corpus_scope_collections
+        },
+    }
+    corpus_scope_id = st.selectbox(
+        "Opt-in collection scope",
+        options=corpus_scope_options,
+        format_func=lambda value: corpus_scope_labels.get(value, str(value)),
+        key="corpus_scope_collection",
+    )
+    scoped_document_ids = document_ids
+    scope_non_local_count = 0
+    if corpus_scope_id is not None and library_service is not None:
+        try:
+            scope_detail = library_service.get_collection(corpus_scope_id)
+        except Exception as exc:
+            st.error(f"Could not load collection scope: {exc}")
+            scoped_document_ids = []
+        else:
+            member_ids = {paper.paper_id for paper in scope_detail.papers}
+            scoped_document_ids = [doc_id for doc_id in document_ids if doc_id in member_ids]
+            scope_non_local_count = len(scope_detail.papers) - len(scoped_document_ids)
+            if scoped_document_ids:
+                st.caption(
+                    f"Scoped to {scope_detail.collection.kind.value} "
+                    f"**{scope_detail.collection.name}**: "
+                    f"{len(scoped_document_ids)} uploaded local document(s) eligible"
+                    + (
+                        f"; {scope_non_local_count} non-local saved paper(s) ignored."
+                        if scope_non_local_count
+                        else "."
+                    )
+                )
+            else:
+                st.warning(
+                    f"Collection '{scope_detail.collection.name}' has no uploaded local "
+                    "documents yet; add uploaded documents to the collection or choose "
+                    "Full uploaded corpus."
+                )
     selected_doc_ids = st.multiselect(
-        "Restrict to documents (empty uses all uploaded documents)",
-        options=document_ids,
+        "Restrict to documents (empty uses all uploaded documents in scope)",
+        options=scoped_document_ids,
         default=[],
         format_func=lambda doc_id: document_labels.get(doc_id, str(doc_id)),
         key="corpus_document_filter",
@@ -2506,7 +2612,7 @@ def _render_corpus_tab(
     run_clicked = st.button(
         "Run local discovery",
         key="corpus_run_button",
-        disabled=not documents,
+        disabled=not documents or (corpus_scope_id is not None and not scoped_document_ids),
     )
     if run_clicked:
         if not query.strip():
@@ -2520,6 +2626,7 @@ def _render_corpus_tab(
                     domain_profile=corpus_domain_profile.strip() or "engineering",
                     domain_profile_file=corpus_domain_profile_file.strip() or None,
                     domain_profile_overrides=overrides,
+                    collection_id=corpus_scope_id,
                 )
                 st.session_state["corpus_selected_run_id"] = detail.run_id
                 st.success(
@@ -3057,7 +3164,7 @@ except Exception as exc:
 )
 
 with run_tab:
-    _render_run_form(service)
+    _render_run_form(service, library_service)
 
 with dossier_tab:
     if detail is None:

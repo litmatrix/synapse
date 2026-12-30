@@ -19,6 +19,7 @@ from synapse.core.claims import (
     CLAIM_SCHEMA_VERSION,
     ClaimExtractionConstraints,
 )
+from synapse.core.corpus_scope import CollectionScopeSnapshot
 from synapse.core.dossier import PROTOCOL_PROMPT_VERSION, DossierConstraints
 from synapse.core.extraction import ExtractionConstraints
 from synapse.core.queries import RetrievalConstraints
@@ -88,6 +89,7 @@ class RunConfig(_StrictModel):
     synthesis: SynthesisConstraints = Field(default_factory=SynthesisConstraints)
     dossier: DossierConstraints = Field(default_factory=DossierConstraints)
     llm: LLMRunOverrides = Field(default_factory=LLMRunOverrides)
+    collection_scope: CollectionScopeSnapshot | None = None
     pipeline_version: str = PIPELINE_VERSION
     output_dir: Path | None = None
 
@@ -246,6 +248,11 @@ class RunConfig(_StrictModel):
             payload["bridge_paths"] = {
                 "constraints": _canonicalize(self.bridge_paths.model_dump(mode="json")),
                 "version": BRIDGE_PATH_VERSION,
+            }
+        if self.collection_scope is not None:
+            payload["collection_scope"] = {
+                **self.collection_scope.fingerprint_payload(),
+                "scope_extension_version": "collection-scope-v1",
             }
         return payload
 

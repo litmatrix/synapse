@@ -1,5 +1,178 @@
 {
   "$defs": {
+    "CollectionScopeMember": {
+      "additionalProperties": false,
+      "description": "One snapshotted collection member at run start.",
+      "properties": {
+        "content_hash": {
+          "title": "Content Hash",
+          "type": "string"
+        },
+        "document_content_sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Content Sha256"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "doi": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doi"
+        },
+        "is_local_document": {
+          "default": false,
+          "title": "Is Local Document",
+          "type": "boolean"
+        },
+        "paper_id": {
+          "title": "Paper Id",
+          "type": "integer"
+        },
+        "pmid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pmid"
+        },
+        "position": {
+          "default": 0,
+          "title": "Position",
+          "type": "integer"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paper_id",
+        "source",
+        "source_id",
+        "content_hash"
+      ],
+      "title": "CollectionScopeMember",
+      "type": "object"
+    },
+    "CollectionScopeSnapshot": {
+      "additionalProperties": false,
+      "description": "Immutable opt-in collection/project corpus scope provenance.",
+      "properties": {
+        "collection_id": {
+          "title": "Collection Id",
+          "type": "string"
+        },
+        "collection_kind": {
+          "title": "Collection Kind",
+          "type": "string"
+        },
+        "collection_name": {
+          "title": "Collection Name",
+          "type": "string"
+        },
+        "eligible_pmids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Eligible Pmids",
+          "type": "array"
+        },
+        "entry_point": {
+          "enum": [
+            "collection_id",
+            "project_id"
+          ],
+          "title": "Entry Point",
+          "type": "string"
+        },
+        "excluded_paper_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Excluded Paper Ids",
+          "type": "array"
+        },
+        "local_document_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Local Document Ids",
+          "type": "array"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/CollectionScopeMember"
+          },
+          "title": "Members",
+          "type": "array"
+        },
+        "membership_hash": {
+          "title": "Membership Hash",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "collection-scope-v1",
+          "default": "collection-scope-v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "scope_fingerprint": {
+          "title": "Scope Fingerprint",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entry_point",
+        "collection_id",
+        "collection_kind",
+        "collection_name",
+        "membership_hash",
+        "scope_fingerprint"
+      ],
+      "title": "CollectionScopeSnapshot",
+      "type": "object"
+    },
     "RunUsageV1": {
       "additionalProperties": false,
       "properties": {
@@ -73,6 +246,17 @@
       "default": false,
       "title": "Cached",
       "type": "boolean"
+    },
+    "collection_scope": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CollectionScopeSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "confidence_score": {
       "anyOf": [

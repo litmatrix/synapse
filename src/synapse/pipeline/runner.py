@@ -27,6 +27,7 @@ from synapse.core.audit import (
 )
 from synapse.core.bridges import BridgeScoringStage
 from synapse.core.claims import ClaimExtractionStage
+from synapse.core.corpus_scope import CollectionScopeSnapshot, collection_scope_from_mapping
 from synapse.core.dossier import Dossier, DossierStage, render_dossier_markdown
 from synapse.core.embeddings import CachedEmbeddingService
 from synapse.core.extraction import EntityExtractionStage
@@ -37,6 +38,7 @@ from synapse.db.base import RunStatus, utcnow
 from synapse.db.engine import session_scope
 from synapse.db.repositories import (
     BridgeRepository,
+    CollectionRepository,
     HypothesisRepository,
     LLMCallRepository,
     RunRepository,
@@ -87,6 +89,7 @@ class PipelineResult:
     markdown_path: Path | None
     stages: dict[str, str]
     llm_usage: dict[str, Any]
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -297,6 +300,8 @@ class PipelineRunner:
             )
             repo.set_manifest(run.id, {"pipeline": _pipeline_initial_state(config, config_hash)})
             repo.update_status(run.id, RunStatus.RUNNING)
+            if config.collection_scope is not None:
+                CollectionRepository(session).add_run(config.collection_scope.collection_id, run.id)
             return run.id
 
     def _prepare_resume_run(self, run_id: str, config: RunConfig, config_hash: str) -> None:
@@ -608,6 +613,13 @@ class PipelineRunner:
             "output_tokens": sum(int(call.output_tokens or 0) for call in calls),
             "cost_usd": float(sum(float(call.cost_usd or 0.0) for call in calls)),
         }
+        scope_payload = manifest.get("collection_scope")
+        collection_scope: CollectionScopeSnapshot | None = None
+        if isinstance(scope_payload, dict):
+            try:
+                collection_scope = collection_scope_from_mapping(scope_payload)
+            except Exception:
+                collection_scope = None
         return PipelineResult(
             run_id=run_id,
             config_hash=config_hash,
@@ -628,6 +640,7 @@ class PipelineRunner:
             markdown_path=Path(str(markdown_path)),
             stages=stage_statuses,
             llm_usage=llm_usage,
+            collection_scope=collection_scope,
         )
 
     def _run_stage(
@@ -674,6 +687,7 @@ class PipelineRunner:
                 seed_papers_c=config.seed_papers_c,
                 seed_expansion=config.seed_expansion,
                 similar_work=config.similar_work,
+                collection_scope=config.collection_scope,
             )
         elif stage == "entity_extraction":
             EntityExtractionStage(
@@ -865,6 +879,12 @@ class PipelineRunner:
                         run_id = candidate_id
                         resumed = True
                         break
+
+        if run_id is not None and config.collection_scope is not None:
+            with session_scope(self._engine) as session:
+                collection_repo = CollectionRepository(session)
+                if collection_repo.get(config.collection_scope.collection_id) is not None:
+                    collection_repo.add_run(config.collection_scope.collection_id, run_id)
 
         if run_id is None:
             run_id = self._create_run(config, config_hash)

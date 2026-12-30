@@ -817,6 +817,8 @@ def build_local_sanitized_config(
         "pattern_version": report.get("pattern_version"),
         "ingestion": sanitize_config(ingestion_payload),
     }
+    if isinstance(report.get("collection_scope"), Mapping):
+        payload["collection_scope"] = report.get("collection_scope")
     return cast("dict[str, Any]", sanitize_config(payload))
 
 

@@ -208,6 +208,11 @@ uv run synapse mcp serve
 uv run synapse api schema --output ./data/openapi.json
 uv run synapse api serve --host 127.0.0.1 --port 8765
 
+# Opt-in corpus scope from library collections/projects (default full corpus unchanged)
+uv run synapse run --a "fish oil" --c "raynaud" --collection-id <collection-id>
+uv run synapse run --a "fish oil" --c "raynaud" --project-id <project-collection-id>
+uv run synapse corpus run "How does coolant flow work?" --collection-id <collection-id>
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -322,6 +327,36 @@ token with `SYNAPSE_AGENT_API__AUTH_TOKEN` (stored as `SecretStr`, redacted by
   hashes only; raw tokens/arguments/results/secrets are never stored.
 - Tests use local fake providers and in-memory/local-loopback transports only;
   no tests hit real URLs.
+
+## Collection-Scoped Discovery Runs
+
+Library collections and projects can optionally act as an explicit corpus
+scope for new pipeline or local-corpus runs. Existing runs without a scope keep
+their exact default fingerprints, manifests, and behavior.
+
+- `--collection-id <id>` accepts any active collection/project/reading list;
+  `--project-id <id>` additionally requires `kind=project`; both flags are
+  mutually exclusive. Missing or archived collections fail clearly.
+- The scope resolver snapshots membership and paper content hashes at run
+  start. Pipeline `RunConfig` fingerprints include the scope only when opted
+  in, and pipeline `corpus_hash` plus manifest/dossier/audit provenance include
+  the collection id, member snapshot, membership hash, and filtered counts.
+- Biomedical pipeline scope filters query hits, seeds, citation/similar-work
+  expansion, and direct candidates to saved papers with usable PMIDs before
+  fetching. Uploaded manual documents and non-PMID papers are excluded with
+  explicit warnings; an empty scoped corpus fails instead of falling back to
+  full PubMed.
+- Local corpus scope restricts extraction/discovery to completed uploaded
+  documents saved in the collection. Non-local saved papers are ignored with a
+  warning; explicit `--document-id` values outside the collection fail closed.
+  Scope provenance/fingerprint is stored on `local_runs` (migration `0016`),
+  report JSON/Markdown, and local audit config; reports without the optional
+  `collection_scope` field remain valid.
+- Scoped pipeline and local runs are automatically and idempotently linked to
+  the collection (`collection_runs` / `collection_local_runs`), so they appear
+  under the collection's linked runs and in the dashboard run provenance.
+- Dashboard Run New and Corpus tabs expose opt-in collection scope selectors
+  with clear member/exclusion indicators; default selection is full corpus.
 
 ## Dashboard
 
@@ -1093,6 +1128,7 @@ src/synapse/
 │   └── report.py      # JSON/Markdown report writer
 ├── core/
 │   ├── audit.py       # canonical audit bundles, hashing, verifier, DB consistency
+│   ├── corpus_scope.py # collection/project corpus scope hashing and provenance
 │   ├── diff.py        # canonical snapshots, deterministic diffs, reproducibility
 │   ├── queries.py     # retrieval query builder and constraints
 │   ├── seeds.py       # PMID/DOI seed normalization and expansion constraints
@@ -1147,6 +1183,7 @@ src/synapse/
 ├── services/
 │   ├── __init__.py
 │   ├── audit.py       # audit bundle export/verify service (no LLM/network)
+│   ├── collection_scope.py # DB collection membership scope resolver
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import

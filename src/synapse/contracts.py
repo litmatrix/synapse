@@ -14,6 +14,7 @@ from synapse.agent.schemas import (
     AgentToolCatalogV1,
 )
 from synapse.core.audit import AuditBundleError, AuditVerificationReport
+from synapse.core.corpus_scope import CollectionScopeSnapshot
 from synapse.core.diff import DiffError, DiffReport
 from synapse.core.ingestion import IngestionError
 from synapse.core.local_corpus import LocalDiscoveryReport
@@ -247,6 +248,7 @@ class RunSummaryV1(_StrictModel):
     markdown_path: str | None = None
     stages: dict[str, str] = Field(default_factory=dict)
     llm_usage: RunUsageV1 = Field(default_factory=RunUsageV1)
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 class IngestionJobViewV1(_StrictModel):
@@ -322,6 +324,7 @@ class LocalRunV1(_StrictModel):
     error: str | None = None
     report: LocalDiscoveryReport | None = None
     warnings: list[str] = Field(default_factory=list)
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 class AuditExportV1(_StrictModel):
@@ -573,6 +576,7 @@ def build_run_summary(result: PipelineResult) -> RunSummaryV1:
         markdown_path=(str(result.markdown_path) if result.markdown_path is not None else None),
         stages=dict(result.stages),
         llm_usage=usage,
+        collection_scope=result.collection_scope,
     )
 
 

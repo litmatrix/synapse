@@ -77,6 +77,7 @@ from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
 from synapse.services import (
     CollectionCreate,
+    CollectionScopeSnapshot,
     CollectionUpdate,
     DeletionError,
     DiffError,
@@ -101,6 +102,7 @@ from synapse.services import (
     export_workspace,
     import_export,
     prepare_delete,
+    resolve_collection_scope,
 )
 from synapse.services.backup import (
     BackupError,
@@ -533,7 +535,11 @@ def _copy_artifact(source: Path | None, destination: Path) -> Path | None:
     return destination
 
 
-def _print_result(result: PipelineResult) -> None:
+def _print_result(
+    result: PipelineResult,
+    *,
+    collection_scope: CollectionScopeSnapshot | None = None,
+) -> None:
     status = (
         "reused cached"
         if result.cached
@@ -541,6 +547,12 @@ def _print_result(result: PipelineResult) -> None:
     )
     summary_console.print(f"Run {result.run_id}: {status}")
     summary_console.print(f"Config hash: {result.config_hash}")
+    scope = collection_scope or result.collection_scope
+    if scope is not None:
+        summary_console.print(
+            f"Scope: {scope.collection_kind} {scope.collection_id} ({scope.collection_name}) | "
+            f"members={scope.member_count} | eligible_pmids={len(scope.eligible_pmids)}"
+        )
     summary_console.print(f"Stages: {', '.join(f'{k}={v}' for k, v in result.stages.items())}")
     if result.hypothesis_id is not None:
         summary_console.print(f"Hypothesis ID: {result.hypothesis_id}")
@@ -590,6 +602,16 @@ def run(
     ),
     seed_c: list[str] | None = typer.Option(  # noqa: B008
         None, "--seed-c", help="Seed paper for side C (PMID or DOI, repeatable)."
+    ),
+    collection_id: str | None = typer.Option(
+        None,
+        "--collection-id",
+        help="Opt-in corpus scope restricted to saved papers in this collection.",
+    ),
+    project_id: str | None = typer.Option(
+        None,
+        "--project-id",
+        help="Opt-in corpus scope restricted to saved papers in this project.",
     ),
     seed_expansion: str | None = typer.Option(
         None,
@@ -748,6 +770,8 @@ def run(
             True if claim_extraction else (False if no_claim_extraction else None)
         )
         profile_overrides = _parse_profile_overrides(domain_profile_override)
+        if collection_id is not None and project_id is not None:
+            raise ValueError("--collection-id and --project-id are mutually exclusive")
         if resume is not None:
             has_new_config = (
                 any(
@@ -758,6 +782,8 @@ def run(
                         domain_profile,
                         domain_profile_file,
                         domain_profile_override,
+                        collection_id,
+                        project_id,
                         retrieval_mode,
                         seed_a,
                         seed_c,
@@ -948,6 +974,14 @@ def run(
                 output_dir=output_dir,
             )
 
+        if collection_id is not None or project_id is not None:
+            scope = resolve_collection_scope(
+                engine,
+                collection_id=collection_id,
+                project_id=project_id,
+                purpose="pipeline",
+            )
+            run_config = run_config.model_copy(update={"collection_scope": scope})
         runner = PipelineRunner(engine=engine, settings=settings)
         result = runner.run(run_config, resume_run_id=resume, force=force)
         json_copy = _copy_artifact(result.json_path, json_out) if json_out else None
@@ -955,7 +989,7 @@ def run(
         if json_output:
             _emit_json_success("run", build_run_summary(result))
         else:
-            _print_result(result)
+            _print_result(result, collection_scope=run_config.collection_scope)
             if json_copy is not None:
                 summary_console.print(f"JSON output: {json_copy}")
             if markdown_copy is not None:
@@ -1171,6 +1205,13 @@ def _print_corpus_run(detail: LocalRunDetail) -> None:
         f"Domain profile: {detail.domain_profile} | "
         f"Documents: {', '.join(str(doc_id) for doc_id in detail.document_ids) or '-'}"
     )
+    if detail.collection_scope is not None:
+        scope = detail.collection_scope
+        summary_console.print(
+            f"Scope: {scope.collection_kind} {scope.collection_id} ({scope.collection_name}) | "
+            f"local_documents={len(scope.local_document_ids)} | "
+            f"fingerprint={scope.scope_fingerprint}"
+        )
     if detail.error:
         summary_console.print(f"Error: {detail.error}")
     report = detail.report
@@ -1373,6 +1414,16 @@ def corpus_run(
     document_id: list[int] | None = typer.Option(  # noqa: B008
         None, "--document-id", help="Document id to include (repeatable)."
     ),
+    collection_id: str | None = typer.Option(
+        None,
+        "--collection-id",
+        help="Opt-in corpus scope restricted to uploaded documents in this collection.",
+    ),
+    project_id: str | None = typer.Option(
+        None,
+        "--project-id",
+        help="Opt-in corpus scope restricted to uploaded documents in this project.",
+    ),
     domain_profile: str = typer.Option(
         "engineering", "--domain-profile", help="Domain profile id for local corpus discovery."
     ),
@@ -1399,6 +1450,8 @@ def corpus_run(
     configure_logging("DEBUG" if verbose else settings.log_level)
     service: LocalCorpusService | None = None
     try:
+        if collection_id is not None and project_id is not None:
+            raise ValueError("--collection-id and --project-id are mutually exclusive")
         service = create_local_corpus_service(settings)
         detail = service.run_discovery(
             query,
@@ -1407,6 +1460,8 @@ def corpus_run(
             domain_profile_file=domain_profile_file,
             domain_profile_overrides=_parse_profile_overrides(domain_profile_override),
             force_extract=force_extract,
+            collection_id=collection_id,
+            project_id=project_id,
         )
         json_copy = (
             _copy_artifact(Path(detail.report_json_path), json_out)
