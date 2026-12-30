@@ -1391,3 +1391,117 @@ def test_dashboard_library_tab_manages_collections_papers_notes_and_runs(
         "fish oil → raynaud",
     ):
         assert expected in frames
+
+
+def test_dashboard_runs_new_pipeline_with_collection_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pipeline_fakes: Any
+) -> None:
+    from synapse.services import (
+        CollectionCreate,
+        CollectionKind,
+        LibraryService,
+    )
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        library = LibraryService(engine=engine)
+        collection = library.create_collection(
+            CollectionCreate(name="Dashboard Project", kind=CollectionKind.PROJECT)
+        )
+        with session_scope(engine) as session:
+            papers = PaperRepository(session)
+            p101 = papers.upsert(
+                source=PaperSource.PUBMED,
+                source_id="101",
+                pmid="101",
+                title="Paper 101",
+            )
+            p201 = papers.upsert(
+                source=PaperSource.PUBMED,
+                source_id="201",
+                pmid="201",
+                title="Paper 201",
+            )
+            p101_id, p201_id = p101.id, p201.id
+        library.add_paper_to_collection(collection.id, p101_id)
+        library.add_paper_to_collection(collection.id, p201_id)
+        collection_id = collection.id
+    finally:
+        engine.dispose()
+
+    fakes = pipeline_fakes()
+    monkeypatch.setattr(runner_module, "build_pipeline_clients", fakes.factory)
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    at.selectbox(key="new_scope_collection").select(collection_id).run()
+    assert not at.exception
+    captions = "\n".join(caption.value for caption in at.caption)
+    assert "Dashboard Project" in captions
+    assert "Uploaded manual documents are excluded" in captions
+    at.text_input(key="new_entity_a").input("fish oil")
+    at.text_input(key="new_entity_c").input("raynaud")
+    submit = next(button for button in at.button if button.label == "Run pipeline")
+    submit.click().run()
+    _run_until(
+        at,
+        lambda: any(
+            success.value == "Run completed and dossier generated." for success in at.success
+        ),
+    )
+    assert not at.exception
+    assert not at.error
+    assert "Collection scope:" in _info_text(at)
+    assert "Dashboard Project" in _info_text(at)
+
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            run = RunRepository(session).list_runs(limit=1)[0]
+            assert run.manifest["collection_scope"]["collection_id"] == collection_id
+            detail = LibraryService(engine=engine).get_collection(collection_id)
+            assert [item.run_id for item in detail.runs] == [run.id]
+    finally:
+        engine.dispose()
+
+
+def test_dashboard_corpus_scope_selector_requires_local_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from synapse.services import CollectionCreate, CollectionKind, LibraryService
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        library = LibraryService(engine=engine)
+        collection = library.create_collection(
+            CollectionCreate(name="PubMed Only", kind=CollectionKind.PROJECT)
+        )
+        with session_scope(engine) as session:
+            paper = PaperRepository(session).upsert(
+                source=PaperSource.PUBMED,
+                source_id="101",
+                pmid="101",
+                title="PubMed Only Paper",
+            )
+            paper_id = paper.id
+        library.add_paper_to_collection(collection.id, paper_id)
+        collection_id = collection.id
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert at.selectbox(key="new_scope_collection").value is None
+    at.selectbox(key="corpus_scope_collection").select(collection_id).run()
+    assert not at.exception
+    assert any(
+        "no uploaded local documents" in warning.value.lower() and "PubMed Only" in warning.value
+        for warning in at.warning
+    )
+    run_button = next(button for button in at.button if button.key == "corpus_run_button")
+    assert run_button.disabled is True
