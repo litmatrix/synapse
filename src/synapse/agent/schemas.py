@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from synapse import __version__
 from synapse.core.bridge_paths import BridgePath
 from synapse.core.communities import Community
+from synapse.core.corpus_scope import CollectionScopeSnapshot
 from synapse.core.diff import DiffReport
 from synapse.core.patterns import DiscoveryPattern
 from synapse.core.validation import StructuredValidationPlan
@@ -248,6 +249,7 @@ class RunSummaryViewV1(_StrictModel):
     hypothesis_count: int = 0
     pattern_count: int = 0
     error: str | None = None
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 class RunListPageV1(_StrictModel):
@@ -286,6 +288,7 @@ class RunDetailViewV1(_StrictModel):
     bridge_path_count: int = 0
     dossier: str | None = None
     dossier_truncated: bool = False
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 class GetDossierInput(_StrictModel):
@@ -596,6 +599,14 @@ class RunPipelineInput(_StrictModel):
     claim_extraction: bool = False
     max_llm_calls: int = Field(ge=1, le=50)
     max_cost_usd: float = Field(ge=0.0, le=100.0)
+    collection_id: str | None = Field(default=None, max_length=64)
+    project_id: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> RunPipelineInput:
+        if self.collection_id is not None and self.project_id is not None:
+            raise ValueError("collection_id and project_id are mutually exclusive")
+        return self
 
 
 class RunPipelineOutput(_StrictModel):
@@ -618,6 +629,14 @@ class RunLocalDiscoveryInput(_StrictModel):
     force_extract: bool = False
     max_llm_calls: int = Field(ge=1, le=50)
     max_cost_usd: float = Field(ge=0.0, le=100.0)
+    collection_id: str | None = Field(default=None, max_length=64)
+    project_id: str | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> RunLocalDiscoveryInput:
+        if self.collection_id is not None and self.project_id is not None:
+            raise ValueError("collection_id and project_id are mutually exclusive")
+        return self
 
 
 class RunLocalDiscoveryOutput(_StrictModel):

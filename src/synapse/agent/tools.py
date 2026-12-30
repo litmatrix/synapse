@@ -587,6 +587,7 @@ def list_runs(runtime: AgentRuntime, payload: ListRunsInput) -> RunListPageV1:
                     has_dossier=pipeline_item.has_dossier,
                     hypothesis_count=1 if pipeline_item.has_dossier else 0,
                     error=pipeline_item.error,
+                    collection_scope=pipeline_item.collection_scope,
                 )
             )
     if payload.kind in {"all", "local"}:
@@ -605,6 +606,7 @@ def list_runs(runtime: AgentRuntime, payload: ListRunsInput) -> RunListPageV1:
                     hypothesis_count=local_item.hypothesis_count,
                     pattern_count=local_item.pattern_count,
                     error=local_item.error,
+                    collection_scope=local_item.collection_scope,
                 )
             )
     items.sort(
@@ -653,6 +655,7 @@ def get_run(runtime: AgentRuntime, payload: GetRunInput) -> RunDetailViewV1:
             bridge_path_count=len(pipeline_detail.bridge_paths),
             dossier=dossier_content,
             dossier_truncated=dossier_truncated,
+            collection_scope=summary.collection_scope,
         )
     local_detail = runtime.local_corpus.get_local_run(payload.run_id)
     report = local_detail.report
@@ -683,6 +686,7 @@ def get_run(runtime: AgentRuntime, payload: GetRunInput) -> RunDetailViewV1:
         bridge_path_count=len(report.bridge_paths) if report is not None else 0,
         dossier=dossier_content,
         dossier_truncated=dossier_truncated,
+        collection_scope=local_detail.collection_scope,
     )
 
 
@@ -1078,6 +1082,8 @@ def run_pipeline(runtime: AgentRuntime, payload: RunPipelineInput) -> RunPipelin
         claim_extraction=payload.claim_extraction,
         max_llm_calls=payload.max_llm_calls,
         max_cost_usd=payload.max_cost_usd,
+        collection_id=payload.collection_id,
+        project_id=payload.project_id,
     )
     result = runtime.dashboard.run_pipeline(request)
     if not result.success:
@@ -1126,6 +1132,8 @@ def run_local_discovery_tool(
             document_ids=payload.document_ids,
             domain_profile=payload.domain_profile,
             force_extract=payload.force_extract,
+            collection_id=payload.collection_id,
+            project_id=payload.project_id,
         )
     except LocalCorpusError as exc:
         raise AgentError("local_corpus_error", str(exc)) from exc
