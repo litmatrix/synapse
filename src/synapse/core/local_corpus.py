@@ -26,6 +26,7 @@ from synapse.core.claims import (
     build_knowledge_batches as build_knowledge_batches,
 )
 from synapse.core.communities import Community
+from synapse.core.corpus_scope import CollectionScopeSnapshot
 from synapse.core.embeddings import (
     CachedEmbeddingService,
     EmbeddingTarget,
@@ -207,6 +208,7 @@ class LocalDiscoveryReport(_StrictModel):
     validation_template: str = ""
     scoring_profile_hash: str = ""
     validation_plan_version: str = VALIDATION_PLAN_VERSION
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 def normalize_entity_name(name: str) -> str:
@@ -1099,6 +1101,16 @@ def render_local_report_markdown(report: LocalDiscoveryReport) -> str:
         f"- Generated at: {report.generated_at}",
         f"- Schema version: `{report.schema_version}`",
         f"- Graph version: `{report.graph_version}`",
+        *(
+            [
+                f"- Scope collection: `{report.collection_scope.collection_name}` "
+                f"(`{report.collection_scope.collection_kind}`, "
+                f"`{report.collection_scope.collection_id}`)",
+                f"- Scope fingerprint: `{report.collection_scope.scope_fingerprint}`",
+            ]
+            if report.collection_scope is not None
+            else []
+        ),
         "",
         "## Summary",
         "",

@@ -31,6 +31,10 @@ from synapse.core.claims import (
     rejection_code_counts,
     warning_code_counts,
 )
+from synapse.core.corpus_scope import (
+    CollectionScopeSnapshot,
+    collection_scope_from_mapping,
+)
 from synapse.core.diff import DiffQuery, DiffReport
 from synapse.core.embeddings import CachedEmbeddingService, create_embedding_service
 from synapse.core.ingestion import (
@@ -65,6 +69,7 @@ from synapse.db.engine import create_db_engine, session_scope
 from synapse.db.migrations import run_migrations
 from synapse.db.models import IngestionJob, LocalRun
 from synapse.db.repositories import (
+    CollectionRepository,
     DocumentRepository,
     IngestionRepository,
     LocalKnowledgeRepository,
@@ -84,6 +89,7 @@ from synapse.domains.base import (
 )
 from synapse.domains.registry import resolve_domain_profile
 from synapse.pipeline.logging import configure_logging
+from synapse.services.collection_scope import resolve_collection_scope_in_session
 from synapse.services.diff import build_local_run_diff
 from synapse.services.evidence_trail import (
     EvidenceTrailQuery,
@@ -198,6 +204,7 @@ class LocalRunSummary(_StrictModel):
     audit_bundle_hash: str | None = None
     audit_bundle_schema_version: str | None = None
     error: str | None = None
+    collection_scope: CollectionScopeSnapshot | None = None
 
 
 class LocalRunDetail(LocalRunSummary):
@@ -291,7 +298,25 @@ def _run_summary(run: LocalRun) -> LocalRunSummary:
         audit_bundle_hash=run.audit_bundle_hash,
         audit_bundle_schema_version=run.audit_bundle_schema_version,
         error=run.error,
+        collection_scope=_stored_scope(run),
     )
+
+
+def _stored_scope(run: LocalRun) -> CollectionScopeSnapshot | None:
+    raw = run.scope_provenance
+    if not isinstance(raw, Mapping) or not raw:
+        report = run.report if isinstance(run.report, Mapping) else {}
+        raw = (
+            report.get("collection_scope")
+            if isinstance(report.get("collection_scope"), Mapping)
+            else None
+        )
+    if not isinstance(raw, Mapping) or not raw:
+        return None
+    try:
+        return collection_scope_from_mapping(raw)
+    except Exception:
+        return None
 
 
 def _run_detail(run: LocalRun) -> LocalRunDetail:
@@ -754,6 +779,8 @@ class LocalCorpusService:
         domain_profile_file: str | Path | None = None,
         domain_profile_overrides: Mapping[str, Any] | None = None,
         force_extract: bool = False,
+        collection_id: str | None = None,
+        project_id: str | None = None,
     ) -> LocalRunDetail:
         """Run grounded discovery over selected uploaded documents without PubMed."""
         cleaned_query = query.strip()
@@ -764,12 +791,52 @@ class LocalCorpusService:
             path=domain_profile_file,
             overrides=domain_profile_overrides,
         )
+        scope_snapshot: CollectionScopeSnapshot | None = None
+        if collection_id is not None or project_id is not None:
+            try:
+                with session_scope(self._engine) as session:
+                    scope_snapshot = resolve_collection_scope_in_session(
+                        session,
+                        collection_id=collection_id,
+                        project_id=project_id,
+                        purpose="local",
+                    )
+            except (LookupError, ValueError) as exc:
+                raise LocalCorpusError(str(exc)) from exc
         with session_scope(self._engine) as session:
             completed_jobs = IngestionRepository(session).list_completed_jobs()
         available_ids = sorted(
             {int(job.document_id) for job in completed_jobs if job.document_id is not None}
         )
-        if document_ids is not None:
+        if scope_snapshot is not None:
+            scoped_ids = [
+                int(doc_id)
+                for doc_id in scope_snapshot.local_document_ids
+                if int(doc_id) in set(available_ids)
+            ]
+            if not scoped_ids:
+                raise LocalCorpusError(
+                    "collection scope has no completed uploaded documents for local discovery"
+                )
+            if document_ids is not None:
+                requested = list(dict.fromkeys(int(doc_id) for doc_id in document_ids))
+                if not requested:
+                    raise LocalCorpusError("no documents selected for local discovery")
+                outside = sorted(set(requested) - set(scoped_ids))
+                if outside:
+                    raise LocalCorpusError(
+                        "document_ids outside collection scope: "
+                        + ", ".join(str(i) for i in outside)
+                    )
+                missing = [doc_id for doc_id in requested if doc_id not in set(available_ids)]
+                if missing:
+                    raise LocalCorpusError(
+                        f"uploaded documents not found: {', '.join(str(i) for i in missing)}"
+                    )
+                selected_ids = requested
+            else:
+                selected_ids = scoped_ids
+        elif document_ids is not None:
             requested = list(dict.fromkeys(int(doc_id) for doc_id in document_ids))
             if not requested:
                 raise LocalCorpusError("no documents selected for local discovery")
@@ -791,11 +858,24 @@ class LocalCorpusService:
                 query=cleaned_query,
                 domain_profile=profile.name,
                 document_ids=selected_ids,
+                scope_collection_id=(
+                    scope_snapshot.collection_id if scope_snapshot is not None else None
+                ),
+                scope_fingerprint=(
+                    scope_snapshot.scope_fingerprint if scope_snapshot is not None else None
+                ),
+                scope_provenance=(
+                    scope_snapshot.provenance_payload() if scope_snapshot is not None else None
+                ),
             )
             run_id = run.id
+            if scope_snapshot is not None:
+                CollectionRepository(session).add_local_run(scope_snapshot.collection_id, run_id)
 
         try:
-            warnings: list[str] = []
+            warnings: list[str] = (
+                list(scope_snapshot.warnings) if scope_snapshot is not None else []
+            )
             for document_id in selected_ids:
                 extraction = self.extract_document_knowledge(
                     document_id,
@@ -940,6 +1020,7 @@ class LocalCorpusService:
                 domain_profile_version=profile.version,
                 validation_template=(f"{profile.validation.id}:{profile.validation.version}"),
                 scoring_profile_hash=scoring_profile_hash(profile.scoring),
+                collection_scope=scope_snapshot,
             )
             report_dir = Path(self._settings.report_dir) / "local" / run_id
             json_path = (report_dir / "report.json").resolve()
