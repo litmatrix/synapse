@@ -1,0 +1,139 @@
+{
+  "$defs": {
+    "ClaimHistoryVerification": {
+      "additionalProperties": false,
+      "properties": {
+        "claim_id": {
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        },
+        "event_count": {
+          "default": 0,
+          "title": "Event Count",
+          "type": "integer"
+        },
+        "verified": {
+          "title": "Verified",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "claim_id",
+        "verified"
+      ],
+      "title": "ClaimHistoryVerification",
+      "type": "object"
+    },
+    "ClaimStatusEventView": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "event_hash": {
+          "title": "Event Hash",
+          "type": "string"
+        },
+        "evidence_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Evidence Counts",
+          "type": "object"
+        },
+        "evidence_state_hash": {
+          "title": "Evidence State Hash",
+          "type": "string"
+        },
+        "from_status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Status"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "previous_event_hash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Previous Event Hash"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "reviewer": {
+          "title": "Reviewer",
+          "type": "string"
+        },
+        "sequence": {
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "to_status": {
+          "title": "To Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sequence",
+        "to_status",
+        "reason",
+        "reviewer",
+        "evidence_state_hash",
+        "event_hash",
+        "created_at"
+      ],
+      "title": "ClaimStatusEventView",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "events": {
+      "items": {
+        "$ref": "#/$defs/ClaimStatusEventView"
+      },
+      "title": "Events",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "claim-history-v1",
+      "default": "claim-history-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "verification": {
+      "$ref": "#/$defs/ClaimHistoryVerification"
+    }
+  },
+  "required": [
+    "verification"
+  ],
+  "title": "ClaimHistoryViewV1",
+  "type": "object"
+}

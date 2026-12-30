@@ -550,6 +550,7 @@ class NoteRepository:
         saved_paper_id: str | None = None,
         run_id: str | None = None,
         local_run_id: str | None = None,
+        ledger_claim_id: str | None = None,
     ) -> Note:
         now = utcnow()
         note = Note(
@@ -560,6 +561,7 @@ class NoteRepository:
             saved_paper_id=saved_paper_id,
             run_id=run_id,
             local_run_id=local_run_id,
+            ledger_claim_id=ledger_claim_id,
             created_at=now,
             updated_at=now,
         )
@@ -611,6 +613,8 @@ class NoteRepository:
             column = Note.run_id
         elif target_kind == "local_run":
             column = Note.local_run_id
+        elif target_kind == "ledger_claim":
+            column = Note.ledger_claim_id
         else:
             raise ValueError(f"unknown note target kind: {target_kind}")
         stmt = select(Note).where(column == target_id).order_by(Note.created_at, Note.id)
