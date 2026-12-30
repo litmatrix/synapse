@@ -705,6 +705,147 @@ class CollectionTag(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class LedgerClaim(Base):
+    __tablename__ = "ledger_claims"
+    __table_args__ = (
+        UniqueConstraint("collection_id", "claim_key"),
+        CheckConstraint(
+            "status IN ('proposed','supported','contested','validated','rejected','stale')",
+            name="valid_status",
+        ),
+        Index("ix_ledger_claims_collection_id_status", "collection_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    collection_id: Mapped[str] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), nullable=False
+    )
+    claim_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    subject: Mapped[str] = mapped_column(Text, nullable=False)
+    predicate: Mapped[str] = mapped_column(Text, nullable=False)
+    object: Mapped[str] = mapped_column(Text, nullable=False)
+    subject_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    predicate_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    object_normalized: Mapped[str] = mapped_column(Text, nullable=False)
+    polarity: Mapped[str] = mapped_column(String(16), nullable=False, default="positive")
+    qualifiers: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="proposed")
+    status_changed_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow
+    )
+    evidence_state_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class LedgerClaimEvidence(Base):
+    __tablename__ = "ledger_claim_evidence"
+    __table_args__ = (
+        CheckConstraint(
+            "stance IN ('supporting','opposing','context')",
+            name="valid_stance",
+        ),
+        Index("ix_ledger_claim_evidence_ledger_claim_id", "ledger_claim_id"),
+        Index("ix_ledger_claim_evidence_document_claim_id", "document_claim_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ledger_claim_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_claims.id", ondelete="CASCADE"), nullable=False
+    )
+    document_claim_id: Mapped[int] = mapped_column(
+        ForeignKey("document_claims.id", ondelete="CASCADE"), nullable=False
+    )
+    claim_evidence_id: Mapped[int | None] = mapped_column(
+        ForeignKey("claim_evidence.id", ondelete="CASCADE"), nullable=True
+    )
+    stance: Mapped[str] = mapped_column(String(16), nullable=False, default="supporting")
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class LedgerClaimLink(Base):
+    __tablename__ = "ledger_claim_links"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('supporting','opposing','context','reference')",
+            name="valid_role",
+        ),
+        CheckConstraint(
+            "target_kind IN ('saved_paper','paper','run','local_run','hypothesis','pattern')",
+            name="valid_target_kind",
+        ),
+        CheckConstraint(
+            "(CASE WHEN saved_paper_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN paper_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN run_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN local_run_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN hypothesis_id IS NOT NULL THEN 1 ELSE 0 END) = 1",
+            name="exactly_one_target",
+        ),
+        Index("ix_ledger_claim_links_ledger_claim_id", "ledger_claim_id"),
+        Index("ix_ledger_claim_links_saved_paper_id", "saved_paper_id"),
+        Index("ix_ledger_claim_links_paper_id", "paper_id"),
+        Index("ix_ledger_claim_links_run_id", "run_id"),
+        Index("ix_ledger_claim_links_local_run_id", "local_run_id"),
+        Index("ix_ledger_claim_links_hypothesis_id", "hypothesis_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ledger_claim_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_claims.id", ondelete="CASCADE"), nullable=False
+    )
+    target_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="reference")
+    saved_paper_id: Mapped[str | None] = mapped_column(
+        ForeignKey("saved_papers.id", ondelete="CASCADE"), nullable=True
+    )
+    paper_id: Mapped[int | None] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="CASCADE"), nullable=True
+    )
+    local_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("local_runs.id", ondelete="CASCADE"), nullable=True
+    )
+    hypothesis_id: Mapped[str | None] = mapped_column(
+        ForeignKey("hypotheses.id", ondelete="CASCADE"), nullable=True
+    )
+    pattern_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    link_metadata: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON, nullable=False, default=dict
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class LedgerClaimStatusEvent(Base):
+    __tablename__ = "ledger_claim_status_events"
+    __table_args__ = (
+        UniqueConstraint("ledger_claim_id", "sequence"),
+        Index(
+            "ix_ledger_claim_status_events_ledger_claim_id_sequence", "ledger_claim_id", "sequence"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ledger_claim_id: Mapped[str] = mapped_column(
+        ForeignKey("ledger_claims.id", ondelete="CASCADE"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    to_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reviewer: Mapped[str] = mapped_column(String(64), nullable=False, default="local")
+    evidence_counts: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    evidence_state_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    previous_event_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    event_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class Note(Base):
     __tablename__ = "notes"
     __table_args__ = (
@@ -712,13 +853,15 @@ class Note(Base):
             "(CASE WHEN collection_id IS NOT NULL THEN 1 ELSE 0 END + "
             "CASE WHEN saved_paper_id IS NOT NULL THEN 1 ELSE 0 END + "
             "CASE WHEN run_id IS NOT NULL THEN 1 ELSE 0 END + "
-            "CASE WHEN local_run_id IS NOT NULL THEN 1 ELSE 0 END) = 1",
-            name="exactly_one_target",
+            "CASE WHEN local_run_id IS NOT NULL THEN 1 ELSE 0 END + "
+            "CASE WHEN ledger_claim_id IS NOT NULL THEN 1 ELSE 0 END) = 1",
+            name="exactly_one_target_v2",
         ),
         Index("ix_notes_collection_id", "collection_id"),
         Index("ix_notes_saved_paper_id", "saved_paper_id"),
         Index("ix_notes_run_id", "run_id"),
         Index("ix_notes_local_run_id", "local_run_id"),
+        Index("ix_notes_ledger_claim_id", "ledger_claim_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -735,6 +878,9 @@ class Note(Base):
     )
     local_run_id: Mapped[str | None] = mapped_column(
         ForeignKey("local_runs.id", ondelete="CASCADE"), nullable=True
+    )
+    ledger_claim_id: Mapped[str | None] = mapped_column(
+        ForeignKey("ledger_claims.id", ondelete="CASCADE"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

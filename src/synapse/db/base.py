@@ -102,6 +102,37 @@ class CollectionKind(StrEnum):
     READING_LIST = "reading_list"
 
 
+class ClaimStatus(StrEnum):
+    PROPOSED = "proposed"
+    SUPPORTED = "supported"
+    CONTESTED = "contested"
+    VALIDATED = "validated"
+    REJECTED = "rejected"
+    STALE = "stale"
+
+
+class ClaimStance(StrEnum):
+    SUPPORTING = "supporting"
+    OPPOSING = "opposing"
+    CONTEXT = "context"
+
+
+class ClaimLinkRole(StrEnum):
+    SUPPORTING = "supporting"
+    OPPOSING = "opposing"
+    CONTEXT = "context"
+    REFERENCE = "reference"
+
+
+class ClaimTargetKind(StrEnum):
+    SAVED_PAPER = "saved_paper"
+    PAPER = "paper"
+    RUN = "run"
+    LOCAL_RUN = "local_run"
+    HYPOTHESIS = "hypothesis"
+    PATTERN = "pattern"
+
+
 def enum_type(enum_cls: type[StrEnum], name: str) -> SAEnum:
     """Build a portable VARCHAR-backed enum column type using member values."""
     return SAEnum(
