@@ -162,6 +162,33 @@ catalog (`agent-tool-catalog-v1`) with no new runtime dependencies:
   status mapping and `Retry-After` for rate limits. `build_openapi_schema`
   generates OpenAPI 3.1 from the same Pydantic models used by MCP.
 
+## Collection-scoped discovery runs
+
+P1.2 adds opt-in corpus scoping without changing default runs:
+
+- `core/corpus_scope.py` defines immutable `collection-scope-v1` snapshots,
+  membership hashes, and scope fingerprints. `services/collection_scope.py`
+  resolves active collections/projects (`collection_id` or `project_id`,
+  mutually exclusive) from saved-paper membership plus completed local
+  ingestion jobs, with explicit eligible/excluded/warning metadata.
+- `RunConfig.collection_scope` is optional. When absent, the pipeline
+  fingerprint payload, `corpus_hash`, manifest, and dossier remain unchanged;
+  when present, `collection_scope` participates in both fingerprint and
+  corpus hash. `RetrievalStage` filters all candidate streams to eligible
+  PubMed collection members before fetching/caps, records scope provenance in
+  the manifest, adds scope to `Dossier.query.corpus`, and fails if no eligible
+  papers remain. Uploaded manual documents are explicitly excluded from
+  biomedical pipeline scope.
+- `LocalCorpusService.run_discovery` accepts collection/project scope, selects
+  only collection local documents, rejects out-of-scope explicit document IDs,
+  persists `scope_collection_id`/`scope_fingerprint`/`scope_provenance` on
+  `local_runs` (migration `0016`), and emits optional `collection_scope` in
+  `LocalDiscoveryReport`/Markdown plus local audit config. Legacy reports
+  without the field validate unchanged.
+- Pipeline/local run creation idempotently inserts `collection_runs` /
+  `collection_local_runs` links. CLI (`run`/`corpus run`) and dashboard Run New
+  / Corpus tabs expose opt-in scope selectors and provenance indicators.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical

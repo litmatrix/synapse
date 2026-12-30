@@ -82,6 +82,12 @@ Invariants:
 | `agent-error-v1` | HTTP agent API failure envelopes (with stable `error.code`) |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
+`run-summary-v1` and `local-run-v1` include an optional `collection_scope`
+(`collection-scope-v1`) object for opt-in collection/project scoped runs; it is
+`null`/absent for default full-corpus runs, preserving existing payload
+validity. Persisted pipeline manifests include a `collection_scope` block only
+for scoped runs.
+
 Schema snapshots and golden payloads live under
 `tests/fixtures/contracts/v1/`.
 
