@@ -77,6 +77,9 @@ Invariants:
 | `backup-result-v1` | `synapse backup create --json` |
 | `backup-verification-v1` | `synapse backup verify --json` |
 | `restore-result-v1` | `synapse backup restore --json` |
+| `agent-tool-catalog-v1` | `synapse mcp tools --json` and `GET /v1/tools` |
+| `agent-result-v1` | MCP `tools/call` structured content and HTTP `POST /v1/tools/<tool>` success envelopes |
+| `agent-error-v1` | HTTP agent API failure envelopes (with stable `error.code`) |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
 Schema snapshots and golden payloads live under
@@ -91,7 +94,9 @@ renamed or reused.
 | Code | Meaning |
 |---|---|
 | `audit_bundle_failed` | Audit bundle export or generation failed. |
+| `audit_failed` | Agent audit log could not be persisted for a mutation. |
 | `audit_verification_failed` | Audit bundle verification reported failed checks. |
+| `auth_required` | Local agent API bearer token is missing or not configured. |
 | `backup_checksum_mismatch` | Backup file size or SHA-256 checksum did not match. |
 | `backup_invalid` | Backup is missing, corrupt, or failed validation. |
 | `backup_schema_too_new` | Backup schema revision is newer than this Synapse version supports. |
@@ -100,8 +105,8 @@ renamed or reused.
 | `confirmation_required` | A dry-run confirmation token is required for this hard delete. |
 | `delete_target_not_found` | Deletion target id was not found. |
 | `diff_failed` | Run/report diff could not be built. |
-| `dossier_invalid` | Stored pipeline dossier is missing or invalid. |
 | `document_not_found` | Local document was not found. |
+| `dossier_invalid` | Stored pipeline dossier is missing or invalid. |
 | `evaluation_failed` | Evaluation completed with failed cases. |
 | `export_checksum_mismatch` | Export archive file or manifest payload checksum did not match. |
 | `export_invalid` | Export/import archive is malformed or fails validation. |
@@ -109,15 +114,19 @@ renamed or reused.
 | `import_conflict` | Import conflicts with existing records or destinations. |
 | `ingestion_failed` | Document ingestion/parsing failed. |
 | `ingestion_job_not_found` | Ingestion queue job was not found. |
+| `insufficient_scope` | Agent token does not have the required tool scope. |
 | `invalid_argument` | Command arguments or values are invalid. |
 | `invalid_audit_bundle` | Audit bundle is missing, malformed, or inconsistent. |
 | `invalid_confirmation_token` | Deletion confirmation token is malformed or does not match. |
+| `invalid_cursor` | Agent pagination cursor is malformed or does not match the query. |
 | `invalid_json` | Input JSON could not be parsed. |
 | `invalid_snapshot_section` | Diff snapshot section is malformed. |
+| `invalid_token` | Agent bearer token is invalid. |
+| `invalid_tool_input` | Agent tool input failed strict validation. |
 | `local_corpus_error` | Local corpus command failed. |
 | `local_discovery_failed` | Local corpus discovery failed. |
-| `note_not_found` | Note id was not found. |
 | `not_found` | Requested resource was not found. |
+| `note_not_found` | Note id was not found. |
 | `orphan_rows_detected` | Post-deletion foreign key or orphan consistency check failed. |
 | `paper_not_found` | Paper id was not found. |
 | `pattern_evaluation_failed` | Pattern benchmark completed with missing or unexpected patterns. |
@@ -125,21 +134,47 @@ renamed or reused.
 | `pipeline_failed` | Pipeline failed during stage execution. |
 | `profile_not_found` | Domain profile was not found. |
 | `profile_override_invalid` | Domain profile override JSON or merge was invalid. |
+| `rate_limit_exceeded` | Agent API rate limit exceeded; retry after the indicated delay. |
 | `report_invalid` | Stored local discovery report is missing or invalid. |
+| `request_too_large` | Agent HTTP request body exceeds the configured size limit. |
+| `response_too_large` | Agent tool result exceeds the configured response size limit. |
 | `restore_failed` | Restore validation or migration failed without replacing the target. |
 | `restore_target_exists` | Restore target exists and explicit replace was not requested. |
+| `run_budget_required` | A run tool requires explicit LLM call and cost budgets. |
 | `run_kind_mismatch` | Diff operands have different run kinds. |
 | `run_not_found` | Pipeline or local run id was not found. |
 | `saved_paper_not_found` | Saved paper id was not found. |
 | `stale_dry_run` | Deletion state changed since dry-run; prepare a fresh manifest. |
 | `subject_not_completed` | Run is not completed. |
 | `tag_not_found` | Tag id or name was not found. |
+| `tool_execution_failed` | Agent tool handler failed unexpectedly. |
+| `tool_not_found` | Requested agent tool name was not found. |
 | `unexpected_error` | Unexpected command failure. |
 | `validation_error` | Input failed validation. |
 
 Exit codes remain: `0` success, `1` domain/verification/runtime failure, and
 `2` for Typer/Click CLI syntax errors (which may occur before `--json` can be
 processed).
+
+## Local Agent API contracts
+
+MCP stdio and the optional local HTTP API expose the same strict, versioned
+tool catalog (`agent-tool-catalog-v1`). Every tool input model rejects unknown
+fields, every list tool has a bounded `limit` and opaque cursor, and response
+envelopes are capped by `max_response_bytes` with explicit truncation metadata.
+
+- MCP `tools/call` returns an `agent-result-v1` object as JSON text and
+  `structuredContent`; tool failures use `isError: true` with a stable
+  `error.code` rather than crashing the JSON-RPC session.
+- HTTP `POST /v1/tools/<tool>` returns `agent-result-v1` on success and
+  `agent-error-v1` on failure with matching HTTP status (`401` auth, `403`
+  scope, `429` rate limit + `Retry-After`, `413` body size limit, `400`
+  validation/cursor errors, `404` unknown tool).
+- Only `GET /healthz` is unauthenticated; `/openapi.json` and `/v1/tools`
+  require the configured bearer token.
+- Rate limiting is per token, audit metadata never stores raw tokens,
+  arguments, results, prompts, or secrets, and destructive tools are not part
+  of the v1 catalog.
 
 ## Versioning and deprecation
 

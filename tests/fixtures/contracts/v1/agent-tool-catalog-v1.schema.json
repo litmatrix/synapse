@@ -1,0 +1,83 @@
+{
+  "$defs": {
+    "AgentToolDescriptorV1": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "destructive": {
+          "default": false,
+          "title": "Destructive",
+          "type": "boolean"
+        },
+        "input_schema": {
+          "additionalProperties": true,
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "output_schema": {
+          "additionalProperties": true,
+          "title": "Output Schema",
+          "type": "object"
+        },
+        "read_only": {
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "required_scope": {
+          "enum": [
+            "read",
+            "write",
+            "run"
+          ],
+          "title": "Required Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "required_scope",
+        "read_only",
+        "input_schema",
+        "output_schema"
+      ],
+      "title": "AgentToolDescriptorV1",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "agent-tool-catalog-v1",
+      "default": "agent-tool-catalog-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "server_name": {
+      "default": "synapse",
+      "title": "Server Name",
+      "type": "string"
+    },
+    "server_version": {
+      "default": "0.1.0",
+      "title": "Server Version",
+      "type": "string"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/AgentToolDescriptorV1"
+      },
+      "title": "Tools",
+      "type": "array"
+    }
+  },
+  "title": "AgentToolCatalogV1",
+  "type": "object"
+}

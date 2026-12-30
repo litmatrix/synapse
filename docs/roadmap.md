@@ -56,6 +56,8 @@ Already implemented and reusable:
   run links, CLI, and dashboard Library tab,
 - safe data ownership: versioned redacted workspace/library/run export/import,
   state-bound deletion dry-run manifests, and validated SQLite backup/restore,
+- local agent API: strict bounded MCP stdio tool server, optional loopback HTTP
+  API/OpenAPI 3.1 schema, bearer auth/scopes, rate limits, and audit metadata,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -230,6 +232,14 @@ competitor to chat agents.
 - Security tests: path traversal blocked, SQL/shell injection impossible,
   write scope/auth enforced, no secrets in logs/responses.
 - Fake-client integration tests covering a full research loop through the API.
+
+**Status:** Implemented in `src/synapse/agent/` (strict tool catalog, bounded
+read/write/run handlers, bearer auth/scopes, per-token rate limiting, redacted
+audit events migration `0015`, MCP stdio server, optional stdlib loopback HTTP
+API/OpenAPI 3.1), CLI `synapse mcp tools|serve` and
+`synapse api schema|serve`, with offline contract/security/tool/MCP/CLI tests in
+`tests/agent/`. Destructive delete/import/backup/export tools are intentionally
+out of scope for the v1 agent catalog.
 
 ### P1.2 Collection-scoped discovery runs
 

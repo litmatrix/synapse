@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -99,6 +99,38 @@ class EuropePMCSettings(BaseModel):
     requests_per_second: float = Field(default=2.0, gt=0)
 
 
+AgentScope = Literal["read", "write", "run"]
+
+
+def _default_agent_scopes() -> list[AgentScope]:
+    return ["read"]
+
+
+class AgentApiSettings(BaseModel):
+    """Local agent/MCP/HTTP API authentication, rate-limit, and bound settings."""
+
+    auth_token: SecretStr | None = None
+    scopes: list[AgentScope] = Field(default_factory=_default_agent_scopes)
+    http_host: str = "127.0.0.1"
+    http_port: int = Field(default=8765, ge=1, le=65535)
+    http_allow_remote: bool = False
+    rate_limit_per_minute: int = Field(default=60, ge=1)
+    rate_limit_burst: int = Field(default=10, ge=1)
+    max_request_bytes: int = Field(default=65_536, ge=128)
+    max_result_rows: int = Field(default=100, ge=1, le=1000)
+    max_response_bytes: int = Field(default=262_144, ge=128)
+    audit_enabled: bool = True
+
+    @field_validator("scopes")
+    @classmethod
+    def _unique_scopes(cls, value: list[AgentScope]) -> list[AgentScope]:
+        deduped: list[AgentScope] = []
+        for scope in value:
+            if scope not in deduped:
+                deduped.append(scope)
+        return deduped
+
+
 class Settings(BaseSettings):
     """Top-level Synapse settings.
 
@@ -115,6 +147,7 @@ class Settings(BaseSettings):
     )
 
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    agent_api: AgentApiSettings = Field(default_factory=AgentApiSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)

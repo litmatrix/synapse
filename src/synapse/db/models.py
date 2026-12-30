@@ -761,3 +761,28 @@ class CollectionLocalRun(Base):
         ForeignKey("local_runs.id", ondelete="CASCADE"), primary_key=True
     )
     linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class AgentAuditEvent(Base):
+    """Audit metadata for one authenticated MCP/HTTP/agent tool invocation."""
+
+    __tablename__ = "agent_audit_events"
+    __table_args__ = (
+        Index("ix_agent_audit_events_created_at", "created_at"),
+        Index("ix_agent_audit_events_request_id", "request_id"),
+        Index("ix_agent_audit_events_tool_name", "tool_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    transport: Mapped[str] = mapped_column(String(16), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    required_scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    token_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    args_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    result_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
