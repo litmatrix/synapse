@@ -8,6 +8,8 @@ from __future__ import annotations
 import streamlit as st
 
 from synapse.services import (
+    ALERT_KINDS,
+    AlertService,
     CitationMapCluster,
     CitationMapEdge,
     CitationMapNode,
@@ -30,6 +32,7 @@ from synapse.services import (
     RunListItem,
     RunProgress,
     RunRequest,
+    create_alert_service,
     create_claim_ledger_service,
     create_dashboard_service,
     create_library_service,
@@ -2944,6 +2947,272 @@ def _render_claims_tab(
         )
 
 
+def _render_alerts_tab(
+    service: AlertService,
+    library_service: LibraryService | None,
+) -> None:
+    st.header("Alerts")
+    st.caption(
+        "Deterministic baseline snapshots and new-evidence alerts for supporting/opposing "
+        "evidence, contradictions, gaps, transfer candidates, and changed or retracted sources."
+    )
+    if library_service is None:
+        st.error("Library service is unavailable; cannot load collections for alerts.")
+        return
+    try:
+        collections = library_service.list_collections(include_archived=True)
+    except Exception as exc:
+        st.error(f"Could not load collections: {exc}")
+        return
+    if not collections:
+        st.info("No collections yet. Create one in the Library tab to start tracking alerts.")
+        return
+    labels = {
+        item.id: f"{item.kind.value} · {item.name}{' (archived)' if item.archived else ''}"
+        for item in collections
+    }
+    collection_ids = [item.id for item in collections]
+    if st.session_state.get("alerts_collection_selector") not in collection_ids:
+        st.session_state["alerts_collection_selector"] = collection_ids[0]
+    collection_id = st.selectbox(
+        "Select collection/project",
+        options=collection_ids,
+        format_func=lambda cid: labels.get(cid, cid),
+        key="alerts_collection_selector",
+    )
+    selected_collection = next(item for item in collections if item.id == collection_id)
+    archived = selected_collection.archived
+    if archived:
+        st.warning("This collection is archived; alert baselines and review actions are read-only.")
+
+    st.markdown("#### Capture baseline")
+    label = st.text_input("Baseline label (optional)", key="alerts_baseline_label")
+    if st.button("Capture baseline", key="alerts_create_baseline_button", disabled=archived):
+        try:
+            captured = service.capture_baseline(
+                collection_id,
+                label=label or None,
+            )
+        except Exception as exc:
+            st.error(f"Could not capture baseline: {exc}")
+        else:
+            st.success(f"Captured baseline {captured.id} (snapshot {captured.snapshot_hash[:12]}).")
+            st.session_state["alerts_baseline_selector"] = captured.id
+
+    try:
+        baselines = service.list_baselines(collection_id)
+    except Exception as exc:
+        st.error(f"Could not list baselines: {exc}")
+        return
+    if not baselines:
+        st.info("No baselines captured for this collection yet.")
+        return
+    baseline_ids = [item.id for item in baselines]
+    if st.session_state.get("alerts_baseline_selector") not in baseline_ids:
+        st.session_state["alerts_baseline_selector"] = baseline_ids[0]
+    baseline_labels = {
+        item.id: (
+            f"{item.label or item.scope_kind} · {item.snapshot_hash[:12]} · {item.created_at}"
+        )
+        for item in baselines
+    }
+    selected_baseline_id = st.selectbox(
+        "Select baseline",
+        options=baseline_ids,
+        format_func=lambda bid: baseline_labels.get(bid, bid),
+        key="alerts_baseline_selector",
+    )
+    selected_baseline = next(item for item in baselines if item.id == selected_baseline_id)
+    st.caption(
+        f"Snapshot `{selected_baseline.snapshot_hash}` · scope `{selected_baseline.scope_kind}` · "
+        f"claims {selected_baseline.counts.get('claims', 0)} · "
+        f"evidence {selected_baseline.counts.get('evidence', 0)} · "
+        f"patterns {selected_baseline.counts.get('patterns', 0)} · "
+        f"documents {selected_baseline.counts.get('documents', 0)}"
+    )
+    refresh_after = st.checkbox(
+        "Store new snapshot as a baseline after compare",
+        key="alerts_refresh_checkbox",
+    )
+    if st.button("Compare baseline", key="alerts_compare_button", disabled=archived):
+        try:
+            comparison = service.compare_baseline(
+                selected_baseline_id,
+                refresh=refresh_after,
+            )
+        except Exception as exc:
+            st.error(f"Could not compare baseline: {exc}")
+        else:
+            if comparison.alerts:
+                st.success(
+                    f"Compared baseline: {len(comparison.alerts)} new alert(s) "
+                    f"(snapshot {comparison.new_snapshot_hash[:12]})."
+                )
+            else:
+                st.success(f"No new alerts (snapshot {comparison.new_snapshot_hash[:12]}).")
+            for warning in comparison.warnings:
+                st.info(warning)
+            if comparison.refreshed_baseline_id:
+                st.session_state["alerts_baseline_selector"] = comparison.refreshed_baseline_id
+
+    st.markdown("#### Baseline history")
+    st.dataframe(
+        [
+            {
+                "Baseline": item.id,
+                "Label": item.label or "-",
+                "Scope": item.scope_kind,
+                "Snapshot": item.snapshot_hash[:12],
+                "Source": item.source_kind,
+                "Created": item.created_at,
+            }
+            for item in baselines
+        ],
+        hide_index=True,
+    )
+
+    st.markdown("#### Alert feed")
+    filter_col1, filter_col2, filter_col3 = st.columns([1, 1, 2])
+    with filter_col1:
+        status_filter = st.selectbox(
+            "Status filter",
+            options=["all", "open", "acknowledged", "dismissed"],
+            key="alerts_status_filter",
+        )
+    with filter_col2:
+        kind_filter = st.selectbox(
+            "Kind filter",
+            options=["all", *ALERT_KINDS],
+            key="alerts_kind_filter",
+        )
+    with filter_col3:
+        query_filter = st.text_input("Search alerts", key="alerts_search_filter")
+    try:
+        alerts = service.list_alerts(
+            collection_id,
+            status=None if status_filter == "all" else status_filter,
+            kind=None if kind_filter == "all" else kind_filter,
+            query=query_filter or None,
+            limit=200,
+        )
+    except Exception as exc:
+        st.error(f"Could not list alerts: {exc}")
+        return
+    if not alerts:
+        st.info("No alerts match the current filters.")
+        return
+    st.dataframe(
+        [
+            {
+                "Alert": item.id,
+                "Kind": item.alert_kind,
+                "Status": item.status,
+                "Title": item.title,
+                "Subject": " ".join(
+                    part for part in (item.subject, item.predicate, item.object) if part
+                ),
+                "Document": item.document_id or "-",
+                "Claim": item.claim_key[:12] if item.claim_key else "-",
+                "Created": item.created_at,
+            }
+            for item in alerts
+        ],
+        hide_index=True,
+    )
+    alert_ids = [item.id for item in alerts]
+    if st.session_state.get("alerts_alert_selector") not in alert_ids:
+        st.session_state["alerts_alert_selector"] = alert_ids[0]
+    selected_alert_id = st.selectbox(
+        "Select alert",
+        options=alert_ids,
+        format_func=lambda aid: next(
+            (
+                f"{item.alert_kind} · {item.status} · {item.title}"
+                for item in alerts
+                if item.id == aid
+            ),
+            aid,
+        ),
+        key="alerts_alert_selector",
+    )
+    try:
+        alert = service.get_alert(selected_alert_id)
+    except Exception as exc:
+        st.error(f"Could not load alert: {exc}")
+        return
+    st.markdown(f"### {alert.title}")
+    st.caption(
+        f"`{alert.id}` · kind **{alert.alert_kind}** · status **{alert.status}** · "
+        f"alert key `{alert.alert_key}`"
+    )
+    st.write(alert.summary)
+    st.markdown("#### Evidence and provenance")
+    if alert.evidence:
+        st.dataframe(
+            [
+                {
+                    "Document": item.get("document_id"),
+                    "Paper": item.get("paper_id"),
+                    "Chunk": item.get("chunk_index"),
+                    "Stance/change": item.get("stance") or item.get("change_type") or "-",
+                    "Quote": item.get("quote") or "-",
+                    "Quote hash": item.get("quote_hash") or "-",
+                    "Content hash": item.get("content_hash")
+                    or item.get("source_content_hash")
+                    or "-",
+                }
+                for item in alert.evidence
+            ],
+            hide_index=True,
+        )
+    else:
+        st.write("No evidence records attached.")
+    provenance = alert.provenance
+    st.dataframe(
+        [
+            {"Field": "Baseline snapshot", "Value": provenance.get("baseline_snapshot_hash")},
+            {"Field": "New snapshot", "Value": provenance.get("new_snapshot_hash")},
+            {"Field": "Scope key", "Value": provenance.get("scope_key")},
+            {"Field": "Change type", "Value": provenance.get("change_type")},
+            {"Field": "Reason", "Value": provenance.get("reason")},
+            {"Field": "Baseline id", "Value": provenance.get("baseline_id")},
+            {"Field": "Comparison id", "Value": provenance.get("comparison_id")},
+        ],
+        hide_index=True,
+    )
+
+    st.markdown("#### Review")
+    if alert.reviewer or alert.review_note:
+        st.caption(
+            f"Reviewed by {alert.reviewer or '-'}: {alert.review_note or '-'} "
+            f"({alert.reviewed_at or '-'})"
+        )
+    ack_note = st.text_input("Acknowledgement note", key="alerts_ack_note")
+    if st.button(
+        "Acknowledge alert",
+        key="alerts_ack_button",
+        disabled=archived or alert.status == "dismissed",
+    ):
+        try:
+            service.acknowledge_alert(alert.id, note=ack_note or None)
+        except Exception as exc:
+            st.error(f"Could not acknowledge alert: {exc}")
+        else:
+            st.success("Alert acknowledged.")
+    dismiss_reason = st.text_input("Dismissal reason (required)", key="alerts_dismiss_reason")
+    if st.button(
+        "Dismiss alert",
+        key="alerts_dismiss_button",
+        disabled=archived or alert.status == "dismissed",
+    ):
+        try:
+            service.dismiss_alert(alert.id, dismiss_reason)
+        except Exception as exc:
+            st.error(f"Could not dismiss alert: {exc}")
+        else:
+            st.success("Alert dismissed.")
+
+
 def _library_flash(message: str) -> None:
     st.session_state["flash_message"] = message
     st.rerun()
@@ -3426,6 +3695,13 @@ except Exception as exc:
     claim_service = None
     claim_init_error = str(exc)
 
+try:
+    alert_service = create_alert_service()
+    alert_init_error: str | None = None
+except Exception as exc:
+    alert_service = None
+    alert_init_error = str(exc)
+
 (
     run_tab,
     dossier_tab,
@@ -3437,6 +3713,7 @@ except Exception as exc:
     corpus_tab,
     library_tab,
     claims_tab,
+    alerts_tab,
 ) = st.tabs(
     [
         "Run New",
@@ -3449,6 +3726,7 @@ except Exception as exc:
         "Corpus",
         "Library",
         "Claims",
+        "Alerts",
     ]
 )
 
@@ -3510,6 +3788,12 @@ with claims_tab:
         st.error(f"Claims service unavailable: {claim_init_error}")
     else:
         _render_claims_tab(claim_service, library_service)
+
+with alerts_tab:
+    if alert_service is None:
+        st.error(f"Alerts service unavailable: {alert_init_error}")
+    else:
+        _render_alerts_tab(alert_service, library_service)
 
 with library_tab:
     if library_service is not None:
