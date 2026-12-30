@@ -225,6 +225,18 @@ uv run synapse claims history <claim-id> --json
 uv run synapse claims sync <collection-id>
 uv run synapse claims reconcile <collection-id>
 
+# Deterministic new-evidence baselines, delta alerts, and review lifecycle
+uv run synapse alerts baseline create <collection-id> --label "Initial corpus"
+uv run synapse alerts baseline create-query --query "Coolant flow?" --local-run-id <local-run-id>
+uv run synapse alerts baseline list --collection-id <collection-id> --json
+uv run synapse alerts compare <baseline-id> --json
+uv run synapse alerts compare <baseline-id> --refresh
+uv run synapse alerts list <collection-id> --status open --kind new_supporting_evidence
+uv run synapse alerts show <alert-id> --json
+uv run synapse alerts ack <alert-id> --note "Reviewed"
+uv run synapse alerts dismiss <alert-id> --reason "Duplicate evidence"
+uv run synapse audit diff --baseline-id <baseline-id> --json
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -399,6 +411,42 @@ local-run patterns, notes, and reviewer history:
   linked runs/patterns idempotently. Migration `0017` adds the ledger tables
   and claim-targeted note support; workspace/library export, deletion dry-run
   impacts, and backups include the new tables.
+
+## New-Evidence Alerts and Delta Updates
+
+Collections/projects and query/run scopes can store immutable deterministic
+baselines and classify new material into reviewable alerts without any LLM or
+network calls:
+
+- `alert-baseline-v1` snapshots aggregate documents (paper/content/ingestion
+  hashes, metadata, retraction markers), canonical extracted claims and exact
+  quote-hash evidence, claim-ledger state, deterministic local-run patterns, and
+  content-derived run/config provenance. Timestamps, run IDs, cache/resume
+  flags, local paths, and input ordering are excluded from the snapshot hash;
+  repeated capture of unchanged state returns the same baseline.
+- Comparing a baseline against current collection state or a new run emits
+  deterministic, sorted alerts for `new_supporting_evidence`,
+  `new_opposing_evidence`, `new_contradiction`, `gap_filled`,
+  `new_transfer_candidate`, `source_document_changed`, and
+  `source_document_retracted`. Every alert records exact document/chunk/quote
+  provenance, quote SHA-256, baseline/new snapshot hashes, scope key, config
+  compatibility checks, and deterministic content-based `alert_key`.
+- Repeated compare returns the existing comparison and zero new alert rows;
+  unchanged corpora produce `no_material_changes`. Config/profile/pattern
+  incompatibility fails with `alert_config_incompatible` instead of
+  misclassifying semantic changes; `--refresh` stores a new baseline without
+  mutating historical snapshots.
+- Alerts support `open` / `acknowledged` / `dismissed` review states with
+  reviewer notes and reasons; archived collections are read-only for baseline
+  capture/compare/review while historical feeds remain readable. Alerts never
+  auto-mutate claim-ledger statuses.
+- Migration `0018` adds `alert_baselines`, `alert_comparisons`, and
+  `alert_records`. Collection deletion cascades them with exact dry-run
+  counts; deleting papers/runs retains historical alert records. Workspace and
+  library export/import preserve the tables. CLI `synapse alerts ...` and
+  `synapse audit diff --baseline-id` plus the dashboard **Alerts** tab expose
+  baseline capture, compare/no-op summaries, provenance, feed filters, and
+  acknowledge/dismiss controls.
 
 ## Dashboard
 
@@ -753,7 +801,9 @@ for `--json` output:
   `backup-manifest-v1`, `backup-result-v1`, `backup-verification-v1`,
   `restore-result-v1`, `agent-tool-catalog-v1`, `agent-result-v1`,
   `agent-error-v1`, `claim-list-v1`, `claim-detail-v1`, `claim-mutation-v1`,
-  `claim-history-v1`, `claim-sync-v1`, and `claim-reconcile-v1`.
+  `claim-history-v1`, `claim-sync-v1`, `claim-reconcile-v1`,
+  `alert-baseline-v1`, `alert-comparison-v1`, `alert-record-v1`,
+  `alert-list-v1`, and `alert-mutation-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1180,6 +1230,7 @@ src/synapse/
 │   ├── citation_map.py   # deterministic citation-map graph, clusters, timeline layout
 │   ├── evidence.py       # exact/normalized evidence-span verification and claim keys
 │   ├── claims.py         # shared claim verification/aggregation and biomedical claim stage
+│   ├── alerts.py         # deterministic alert snapshot hashing and delta classification
 │   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
@@ -1229,6 +1280,7 @@ src/synapse/
 │   ├── audit.py       # audit bundle export/verify service (no LLM/network)
 │   ├── collection_scope.py # DB collection membership scope resolver
 │   ├── claim_ledger.py # project claim ledger, links, transitions, history
+│   ├── alerts.py      # deterministic alert baselines, comparisons, and feed service
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import
