@@ -1685,3 +1685,40 @@ def test_dashboard_alerts_tab_captures_compares_filters_and_reviews(
     assert any("read-only" in warning.value for warning in at.warning)
     assert at.button(key="alerts_create_baseline_button").disabled is True
     assert at.button(key="alerts_compare_button").disabled is True
+
+
+def test_dashboard_library_connectors_import_export_and_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _configure_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("SYNAPSE_INGESTION__UPLOAD_DIR", str(tmp_path / "uploads"))
+    get_settings.cache_clear()
+    run_migrations(settings.db.url)
+    fixture = Path(__file__).resolve().parent / "fixtures" / "library" / "sample.bib"
+    output_path = tmp_path / "dashboard-export.bib"
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    at.selectbox(key="library_import_format").select("bibtex").run()
+    at.text_input(key="library_import_path").input(str(fixture))
+    at.text_input(key="library_import_collection_name").input("Dashboard Import")
+    at.button(key="library_import_button").click().run()
+    assert not at.exception
+    assert any("Import" in success.value for success in at.success)
+    assert "bibtex" in _dataframe_text(at)
+    assert "sample.bib" in _dataframe_text(at)
+
+    at.run()
+    assert not at.exception
+    selector = at.selectbox(key="library_collection_selector")
+    selected_name = selector.format_func(selector.value)
+    assert "Dashboard Import" in selected_name
+
+    at.text_input(key="library_export_path").input(str(output_path)).run()
+    assert not at.exception
+    at.button(key="library_export_button").click().run()
+    assert not at.exception
+    assert any("Exported" in success.value for success in at.success)
+    assert output_path.is_file()
+    assert "sample.bib" in _dataframe_text(at)

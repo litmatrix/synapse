@@ -91,6 +91,10 @@ Invariants:
 | `alert-record-v1` | `synapse alerts show --json` |
 | `alert-list-v1` | `synapse alerts list --json` |
 | `alert-mutation-v1` | `synapse alerts ack/dismiss --json` |
+| `library-import-v1` | `synapse library import --json` |
+| `library-export-v1` | `synapse library export --json` |
+| `library-import-job-v1` | `synapse library show-import --json` |
+| `library-import-list-v1` | `synapse library imports --json` |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
 `note-list-v1` and library/collection note views accept the additive
@@ -141,11 +145,14 @@ renamed or reused.
 | `export_invalid` | Export/import archive is malformed or fails validation. |
 | `export_schema_unsupported` | Export schema version or database revision is unsupported. |
 | `import_conflict` | Import conflicts with existing records or destinations. |
+| `library_export_failed` | Library export failed while writing the requested format. |
+| `library_import_failed` | Library import failed while parsing or persisting entries. |
 | `ingestion_failed` | Document ingestion/parsing failed. |
 | `ingestion_job_not_found` | Ingestion queue job was not found. |
 | `insufficient_scope` | Agent token does not have the required tool scope. |
 | `invalid_argument` | Command arguments or values are invalid. |
 | `invalid_audit_bundle` | Audit bundle is missing, malformed, or inconsistent. |
+| `invalid_library_file` | Library import file or sidecar is missing, malformed, or invalid. |
 | `invalid_confirmation_token` | Deletion confirmation token is malformed or does not match. |
 | `invalid_cursor` | Agent pagination cursor is malformed or does not match the query. |
 | `invalid_json` | Input JSON could not be parsed. |
@@ -160,6 +167,7 @@ renamed or reused.
 | `orphan_rows_detected` | Post-deletion foreign key or orphan consistency check failed. |
 | `paper_not_found` | Paper id was not found. |
 | `pattern_evaluation_failed` | Pattern benchmark completed with missing or unexpected patterns. |
+| `pdf_folder_invalid` | PDF import folder is missing, empty, or contains no supported files. |
 | `pipeline_cancelled` | Pipeline was cancelled. |
 | `pipeline_failed` | Pipeline failed during stage execution. |
 | `profile_not_found` | Domain profile was not found. |
@@ -180,6 +188,7 @@ renamed or reused.
 | `tool_execution_failed` | Agent tool handler failed unexpectedly. |
 | `tool_not_found` | Requested agent tool name was not found. |
 | `unexpected_error` | Unexpected command failure. |
+| `unsupported_library_format` | Library import/export format is not supported. |
 | `validation_error` | Input failed validation. |
 
 Exit codes remain: `0` success, `1` domain/verification/runtime failure, and

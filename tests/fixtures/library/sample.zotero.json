@@ -1,0 +1,41 @@
+{
+  "schema_version": "library-connector-v1",
+  "collections": [
+    {
+      "name": "Zotero Cooling",
+      "kind": "project",
+      "description": "Zotero imported project",
+      "tags": ["zotero-tag"],
+      "paper_keys": ["ZOT1"]
+    }
+  ],
+  "notes": [
+    {
+      "target_kind": "collection",
+      "collection_name": "Zotero Cooling",
+      "title": "Collection plan",
+      "body": "Check cited evidence."
+    }
+  ],
+  "items": [
+    {
+      "key": "ZOT1",
+      "itemType": "journalArticle",
+      "title": "Zotero Coolant Study",
+      "creators": [
+        {"firstName": "Ada", "lastName": "Lovelace", "creatorType": "author"}
+      ],
+      "date": "2022",
+      "publicationTitle": "Cooling Letters",
+      "volume": "4",
+      "issue": "1",
+      "pages": "7-9",
+      "DOI": "10.1000/zotero.1",
+      "PMID": "87654321",
+      "abstractNote": "Zotero abstract text.",
+      "tags": [{"tag": "analysis"}],
+      "collections": ["Zotero Cooling"],
+      "extra": "PMID: 87654321"
+    }
+  ]
+}

@@ -166,6 +166,15 @@ from synapse.services.library import (
     TagSummary,
     create_library_service,
 )
+from synapse.services.library_connectors import (
+    LibraryConnectorError,
+    LibraryConnectorService,
+    LibraryExportResult,
+    LibraryImportEntryView,
+    LibraryImportJobSummary,
+    LibraryImportResult,
+    create_library_connector_service,
+)
 from synapse.services.local_corpus import (
     IngestionJobSummary,
     KnowledgeExtractionResult,
@@ -180,6 +189,13 @@ from synapse.services.local_corpus import (
 )
 
 __all__ = [
+    "LibraryConnectorError",
+    "LibraryConnectorService",
+    "LibraryExportResult",
+    "LibraryImportEntryView",
+    "LibraryImportJobSummary",
+    "LibraryImportResult",
+    "create_library_connector_service",
     "ALERT_BASELINE_SCHEMA_VERSION",
     "ALERT_COMPARISON_SCHEMA_VERSION",
     "ALERT_KINDS",

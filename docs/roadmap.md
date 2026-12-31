@@ -68,6 +68,9 @@ Already implemented and reusable:
   baselines, supporting/opposing/contradiction/gap/transfer/source deltas,
   provenance-rich alert feed/review lifecycle, CLI/`audit diff`, and dashboard
   Alerts tab,
+- library import/export connectors: BibTeX/RIS/Zotero parsers/writers,
+  DOI/PMID/content-hash dedupe with conflict reporting, PDF-folder ingestion,
+  idempotent import provenance and collection/member/tag/note roundtrip,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -359,6 +362,16 @@ versioned CLI contracts/error codes, and dashboard capture/filter/review flows.
 - Fixture parsers for malformed/partial entries, encodings, duplicate DOIs.
 - Idempotency: importing the same library twice creates no duplicates.
 - Export→import roundtrip preserves collection membership/tags/notes.
+
+**Status:** Implemented in `core/library_formats.py`,
+`services/library_connectors.py`, migration `0019`, export/deletion
+integration, CLI `synapse library import/export/imports/show-import`, and
+dashboard Library connector section. Tests cover BibTeX/RIS/Zotero fixtures
+(malformed, encodings, duplicate DOIs), identifier/content-hash dedupe and
+conflict policies, dry-run/idempotent repeats, BibTeX/RIS/Zotero roundtrip with
+sidecar metadata, PDF-folder parsing/content-hash/DOI dedupe, archive/deletion
+audit integration, CLI JSON contracts/error codes, and dashboard import/export
+flows.
 
 ---
 

@@ -1,0 +1,66 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "collection_id": {
+      "title": "Collection Id",
+      "type": "string"
+    },
+    "entry_count": {
+      "default": 0,
+      "title": "Entry Count",
+      "type": "integer"
+    },
+    "format": {
+      "title": "Format",
+      "type": "string"
+    },
+    "output_path": {
+      "title": "Output Path",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "library-export-v1",
+      "default": "library-export-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sidecar_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sidecar Path"
+    },
+    "sidecar_sha256": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sidecar Sha256"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "output_path",
+    "format",
+    "collection_id"
+  ],
+  "title": "LibraryExportViewV1",
+  "type": "object"
+}

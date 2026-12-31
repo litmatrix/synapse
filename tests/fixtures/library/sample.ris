@@ -1,0 +1,28 @@
+TY  - JOUR
+ID  - ris2023
+TI  - Pump Pressure Regulation
+AU  - Smith, Alice
+AU  - Doe, Bob
+JO  - Thermal Engineering
+PY  - 2023
+VL  - 8
+IS  - 2
+SP  - 55
+EP  - 70
+DO  - 10.1000/RIS.2023
+AB  - Pump pressure regulation
+    stabilizes coolant flow.
+KW  - pump
+KW  - coolant
+UR  - https://example.test/paper
+ER  - 
+
+TY  - BOOK
+ID  - risbook
+TI  - Cooling Systems Handbook
+AU  - Müller, Jürgen
+PY  - 2019
+PB  - Technical Press
+SN  - 978-1-000000-00-0
+N1  - Reference book note
+ER  - 

@@ -237,6 +237,16 @@ uv run synapse alerts ack <alert-id> --note "Reviewed"
 uv run synapse alerts dismiss <alert-id> --reason "Duplicate evidence"
 uv run synapse audit diff --baseline-id <baseline-id> --json
 
+# Library connectors: BibTeX/RIS/Zotero files and PDF/document folders
+uv run synapse library import ./library.bib --format auto --collection-name "Imported" --json
+uv run synapse library import ./library.ris --dry-run --on-conflict skip --json
+uv run synapse library import ./zotero.zotero.json --format zotero --json
+uv run synapse library import ./pdfs --format pdf-folder --collection-name "PDF Docs" --json
+uv run synapse library export <collection-id> --format bibtex --output ./library.bib --sidecar --json
+uv run synapse library export <collection-id> --format ris --output ./library.ris --json
+uv run synapse library imports --json
+uv run synapse library show-import <job-id> --json
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -447,6 +457,43 @@ network calls:
   `synapse audit diff --baseline-id` plus the dashboard **Alerts** tab expose
   baseline capture, compare/no-op summaries, provenance, feed filters, and
   acknowledge/dismiss controls.
+
+## Library Import/Export Connectors
+
+`synapse library ...` lowers the friction of bringing an existing researcher
+library into Synapse and exporting it back out without network or automatic LLM
+calls:
+
+- **Formats:** deterministic pure-Python BibTeX, RIS, and Zotero-compatible JSON
+  parsers/writers with encoding fallback, nested-brace/continuation handling,
+  creator/tag/journal/volume/issue/pages extraction, and malformed/partial entry
+  warnings instead of aborting the whole file.
+- **Dedupe and conflicts:** import resolves existing papers by normalized
+  DOI, PMID, `content_hash` (title + abstract), then deterministic imported
+  source key. Compatible duplicates reuse the existing paper and add idempotent
+  collection membership/tags/notes; conflicting identifiers or titles are
+  reported as `conflict` entries (default `--on-conflict skip`, optional
+  `link-existing`/`update`) rather than silently overwriting metadata.
+- **Idempotency and provenance:** repeated imports create no duplicate papers,
+  saved papers, memberships, tags, or notes. Every import persists a
+  `library-import-v1` job plus per-entry `library_import_entries` with raw-entry
+  hashes, parsed fields, matched identifiers, warnings, and outcome counts.
+  Original bibliographic fields are stored in `paper_bibliographic_metadata` for
+  lossless export roundtrip.
+- **Collection roundtrip:** BibTeX/RIS exports write a deterministic
+  `library-connector-v1` sidecar (`<stem>.synapse.json`) preserving collection
+  membership/order, collection tags, saved-paper tags, and collection/paper
+  notes; Zotero JSON carries collections/tags/notes natively. Re-import restores
+  them idempotently.
+- **PDF/document folders:** `--format pdf-folder` walks folders deterministically
+  (optional recursion), skips hidden/temp/unsupported files with warnings, and
+  maps files through the existing local upload parser (no knowledge extraction
+  or LLM by default). Identical bytes dedupe by content SHA-256; parsed DOI/PMID
+  matches merge document structure into an existing bibliographic paper when
+  safe, or report conflicts if the target already has content.
+- Migration `0019` adds the connector provenance tables; workspace/library
+  export/import includes them, and collection deletion clears/deletes
+  collection membership while retaining global import job audit history.
 
 ## Dashboard
 
@@ -803,7 +850,9 @@ for `--json` output:
   `agent-error-v1`, `claim-list-v1`, `claim-detail-v1`, `claim-mutation-v1`,
   `claim-history-v1`, `claim-sync-v1`, `claim-reconcile-v1`,
   `alert-baseline-v1`, `alert-comparison-v1`, `alert-record-v1`,
-  `alert-list-v1`, and `alert-mutation-v1`.
+  `alert-list-v1`, `alert-mutation-v1`, `library-import-v1`,
+  `library-export-v1`, `library-import-job-v1`, and
+  `library-import-list-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1231,6 +1280,7 @@ src/synapse/
 │   ├── evidence.py       # exact/normalized evidence-span verification and claim keys
 │   ├── claims.py         # shared claim verification/aggregation and biomedical claim stage
 │   ├── alerts.py         # deterministic alert snapshot hashing and delta classification
+│   ├── library_formats.py # deterministic BibTeX/RIS/Zotero parsers, writers, sidecars
 │   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
@@ -1281,6 +1331,7 @@ src/synapse/
 │   ├── collection_scope.py # DB collection membership scope resolver
 │   ├── claim_ledger.py # project claim ledger, links, transitions, history
 │   ├── alerts.py      # deterministic alert baselines, comparisons, and feed service
+│   ├── library_connectors.py # BibTeX/RIS/Zotero/PDF-folder import, dedupe, and export
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import

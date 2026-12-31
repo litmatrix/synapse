@@ -24,6 +24,7 @@ from synapse.services import (
     DiffReport,
     EvidenceTrailQuery,
     EvidenceTrailView,
+    LibraryConnectorService,
     LibraryService,
     LocalCorpusService,
     LocalDocumentSummary,
@@ -35,6 +36,7 @@ from synapse.services import (
     create_alert_service,
     create_claim_ledger_service,
     create_dashboard_service,
+    create_library_connector_service,
     create_library_service,
     create_local_corpus_service,
     parse_profile_overrides,
@@ -3218,7 +3220,182 @@ def _library_flash(message: str) -> None:
     st.rerun()
 
 
-def _render_library_tab(service: LibraryService) -> None:
+def _render_library_connectors_section(
+    service: LibraryService,
+    connector_service: LibraryConnectorService | None,
+    collections: list,
+    selected_collection_id: str | None,
+) -> None:
+    if connector_service is None:
+        return
+    with st.expander("Import / export connectors", expanded=False):
+        st.caption(
+            "Import BibTeX, RIS, Zotero JSON, or document folders with DOI/PMID/content-hash "
+            "deduplication; export collections with optional sidecar metadata."
+        )
+        import_col1, import_col2 = st.columns(2)
+        with import_col1:
+            import_format = st.selectbox(
+                "Import format",
+                options=["auto", "bibtex", "ris", "zotero", "pdf-folder"],
+                key="library_import_format",
+            )
+            import_path = st.text_input(
+                "Import file or folder path",
+                key="library_import_path",
+            )
+        with import_col2:
+            import_collection_name = st.text_input(
+                "Target collection name (optional)",
+                key="library_import_collection_name",
+            )
+            import_on_conflict = st.selectbox(
+                "Conflict policy",
+                options=["skip", "link-existing", "update"],
+                key="library_import_on_conflict",
+            )
+        import_recursive = st.checkbox(
+            "Recursive folder import",
+            value=True,
+            key="library_import_recursive",
+        )
+        import_dry_run = st.checkbox("Dry run", key="library_import_dry_run")
+        if st.button("Import library", key="library_import_button"):
+            if not import_path.strip():
+                st.error("Enter a library file or document folder path.")
+            else:
+                try:
+                    if import_format == "pdf-folder":
+                        import_result = connector_service.import_pdf_folder(
+                            import_path.strip(),
+                            collection_id=None,
+                            collection_name=import_collection_name.strip() or None,
+                            recursive=import_recursive,
+                            dry_run=import_dry_run,
+                        )
+                    else:
+                        import_result = connector_service.import_file(
+                            import_path.strip(),
+                            format=import_format,
+                            collection_name=import_collection_name.strip() or None,
+                            dry_run=import_dry_run,
+                            on_conflict=import_on_conflict,
+                        )
+                except Exception as exc:
+                    st.error(f"Library import failed: {exc}")
+                else:
+                    job = import_result.job
+                    st.success(
+                        f"Import {job.status}: created {job.created_count}, "
+                        f"deduplicated {job.deduplicated_count}, conflicts {job.conflict_count}, "
+                        f"skipped {job.skipped_count}, warnings {job.warning_count}."
+                    )
+                    for warning in job.warnings[:20]:
+                        st.warning(warning)
+                    st.session_state["library_last_import_job"] = job.id
+
+        st.markdown("#### Export collection")
+        export_col1, export_col2 = st.columns(2)
+        with export_col1:
+            export_collection_ids = [item.id for item in collections]
+            if (
+                export_collection_ids
+                and st.session_state.get("library_export_collection_selector")
+                not in export_collection_ids
+            ):
+                st.session_state["library_export_collection_selector"] = (
+                    selected_collection_id
+                    if selected_collection_id in export_collection_ids
+                    else export_collection_ids[0]
+                )
+            export_collection_id = st.selectbox(
+                "Collection to export",
+                options=export_collection_ids,
+                format_func=lambda cid: next(
+                    (item.name for item in collections if item.id == cid), str(cid)
+                ),
+                key="library_export_collection_selector",
+                disabled=not collections,
+            )
+            export_format = st.selectbox(
+                "Export format",
+                options=["bibtex", "ris", "zotero"],
+                key="library_export_format",
+            )
+        with export_col2:
+            export_path = st.text_input(
+                "Output file path",
+                key="library_export_path",
+            )
+            export_sidecar = st.checkbox(
+                "Write sidecar metadata", value=True, key="library_export_sidecar"
+            )
+        if st.button(
+            "Export collection",
+            key="library_export_button",
+            disabled=export_collection_id is None or not export_path.strip(),
+        ):
+            try:
+                export_result = connector_service.export_collection(
+                    str(export_collection_id),
+                    format=export_format,
+                    output_path=export_path.strip(),
+                    include_sidecar=export_sidecar,
+                )
+            except Exception as exc:
+                st.error(f"Library export failed: {exc}")
+            else:
+                st.success(
+                    f"Exported {export_result.entry_count} entries as "
+                    f"{export_result.format} to {export_result.output_path}."
+                )
+                if export_result.sidecar_path:
+                    st.caption(f"Sidecar: {export_result.sidecar_path}")
+                try:
+                    with open(export_result.output_path, "rb") as export_file:
+                        export_bytes = export_file.read()
+                except OSError:
+                    export_bytes = b""
+                if export_bytes:
+                    st.download_button(
+                        "Download export",
+                        data=export_bytes,
+                        file_name=export_result.output_path.rsplit("/", 1)[-1],
+                        key="library_export_download_button",
+                    )
+                for warning in export_result.warnings:
+                    st.warning(warning)
+
+        try:
+            import_jobs = connector_service.list_import_jobs(limit=20)
+        except Exception as exc:
+            st.error(f"Could not list import jobs: {exc}")
+            import_jobs = []
+        if import_jobs:
+            st.markdown("#### Recent import jobs")
+            st.dataframe(
+                [
+                    {
+                        "Job": job.id,
+                        "Format": job.source_format,
+                        "Status": job.status,
+                        "Source": job.source_name,
+                        "Created": job.created_count,
+                        "Deduplicated": job.deduplicated_count,
+                        "Conflicts": job.conflict_count,
+                        "Warnings": job.warning_count,
+                        "At": job.created_at,
+                    }
+                    for job in import_jobs
+                ],
+                hide_index=True,
+            )
+
+
+def _render_library_tab(
+    service: LibraryService,
+    connector_service: LibraryConnectorService | None = None,
+) -> None:
     st.header("Library")
     st.caption(
         "Organize saved papers into collections, projects, and reading lists with "
@@ -3273,6 +3450,13 @@ def _render_library_tab(service: LibraryService) -> None:
                 format_func=lambda cid: labels.get(cid, cid),
                 key="library_collection_selector",
             )
+
+        _render_library_connectors_section(
+            service,
+            connector_service,
+            collections,
+            selected_collection_id,
+        )
 
         if selected_collection_id is not None:
             detail = service.get_collection(selected_collection_id)
@@ -3696,6 +3880,13 @@ except Exception as exc:
     claim_init_error = str(exc)
 
 try:
+    connector_service = create_library_connector_service()
+    connector_init_error: str | None = None
+except Exception as exc:
+    connector_service = None
+    connector_init_error = str(exc)
+
+try:
     alert_service = create_alert_service()
     alert_init_error: str | None = None
 except Exception as exc:
@@ -3797,6 +3988,8 @@ with alerts_tab:
 
 with library_tab:
     if library_service is not None:
-        _render_library_tab(library_service)
+        if connector_service is None:
+            st.warning(f"Library connectors unavailable: {connector_init_error}")
+        _render_library_tab(library_service, connector_service)
     else:
         st.error(f"Could not initialize library: {library_init_error}")

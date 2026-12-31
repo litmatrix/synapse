@@ -57,6 +57,12 @@ from synapse.services.library import (
     SavedPaperSummary,
     TagSummary,
 )
+from synapse.services.library_connectors import (
+    LibraryExportResult,
+    LibraryImportEntryView,
+    LibraryImportJobSummary,
+    LibraryImportResult,
+)
 from synapse.services.local_corpus import (
     IngestionJobSummary,
     LocalCorpusError,
@@ -97,6 +103,11 @@ ERROR_CODES: frozenset[str] = frozenset(
         "document_not_found",
         "evaluation_failed",
         "ingestion_failed",
+        "library_import_failed",
+        "library_export_failed",
+        "unsupported_library_format",
+        "invalid_library_file",
+        "pdf_folder_invalid",
         "import_conflict",
         "ingestion_job_not_found",
         "insufficient_scope",
@@ -170,6 +181,11 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "document_not_found": "Local document was not found.",
     "evaluation_failed": "Evaluation completed with failed cases.",
     "ingestion_failed": "Document ingestion/parsing failed.",
+    "library_import_failed": "Library import failed while parsing or persisting entries.",
+    "library_export_failed": "Library export failed while writing the requested format.",
+    "unsupported_library_format": "Library import/export format is not supported.",
+    "invalid_library_file": "Library import file or sidecar is missing, malformed, or invalid.",
+    "pdf_folder_invalid": "PDF import folder is missing, empty, or contains no supported files.",
     "import_conflict": "Import conflicts with existing records or destinations.",
     "ingestion_job_not_found": "Ingestion queue job was not found.",
     "insufficient_scope": "Agent token does not have the required tool scope.",
@@ -519,6 +535,35 @@ class AlertMutationViewV1(_StrictModel):
     alert: AlertRecordView | None = None
 
 
+class LibraryImportViewV1(_StrictModel):
+    schema_version: Literal["library-import-v1"] = "library-import-v1"
+    dry_run: bool = False
+    job: LibraryImportJobSummary
+    entries: list[LibraryImportEntryView] = Field(default_factory=list)
+
+
+class LibraryExportViewV1(_StrictModel):
+    schema_version: Literal["library-export-v1"] = "library-export-v1"
+    output_path: str
+    format: str
+    collection_id: str
+    entry_count: int = 0
+    sidecar_path: str | None = None
+    sidecar_sha256: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class LibraryImportJobViewV1(_StrictModel):
+    schema_version: Literal["library-import-job-v1"] = "library-import-job-v1"
+    job: LibraryImportJobSummary
+    entries: list[LibraryImportEntryView] = Field(default_factory=list)
+
+
+class LibraryImportListViewV1(_StrictModel):
+    schema_version: Literal["library-import-list-v1"] = "library-import-list-v1"
+    jobs: list[LibraryImportJobSummary] = Field(default_factory=list)
+
+
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "cli-json-v1": CliEnvelope,
     "run-summary-v1": RunSummaryV1,
@@ -555,6 +600,10 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "alert-record-v1": AlertRecordViewV1,
     "alert-list-v1": AlertListViewV1,
     "alert-mutation-v1": AlertMutationViewV1,
+    "library-import-v1": LibraryImportViewV1,
+    "library-export-v1": LibraryExportViewV1,
+    "library-import-job-v1": LibraryImportJobViewV1,
+    "library-import-list-v1": LibraryImportListViewV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
@@ -887,3 +936,30 @@ def build_alert_mutation_contract(
         resource_id=resource_id or alert.id,
         alert=alert,
     )
+
+
+def build_library_import_contract(result: LibraryImportResult) -> LibraryImportViewV1:
+    return LibraryImportViewV1.model_validate(
+        {
+            "dry_run": result.dry_run,
+            "job": result.job.model_dump(mode="json"),
+            "entries": [entry.model_dump(mode="json") for entry in result.entries],
+        }
+    )
+
+
+def build_library_export_contract(result: LibraryExportResult) -> LibraryExportViewV1:
+    return LibraryExportViewV1.model_validate(result.model_dump(mode="json"))
+
+
+def build_library_import_job_contract(result: LibraryImportResult) -> LibraryImportJobViewV1:
+    return LibraryImportJobViewV1(
+        job=result.job,
+        entries=list(result.entries),
+    )
+
+
+def build_library_import_list_contract(
+    jobs: Sequence[LibraryImportJobSummary],
+) -> LibraryImportListViewV1:
+    return LibraryImportListViewV1(jobs=list(jobs))
