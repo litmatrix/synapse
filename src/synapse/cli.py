@@ -42,6 +42,10 @@ from synapse.contracts import (
     build_collection_list_contract,
     build_corpus_list,
     build_ingestion_jobs,
+    build_library_export_contract,
+    build_library_import_contract,
+    build_library_import_job_contract,
+    build_library_import_list_contract,
     build_library_mutation_contract,
     build_local_run_contract,
     build_note_list_contract,
@@ -100,6 +104,7 @@ from synapse.services import (
     DiffReport,
     ExportError,
     IngestionJobSummary,
+    LibraryConnectorError,
     LocalCorpusError,
     LocalCorpusService,
     LocalRunDetail,
@@ -111,6 +116,7 @@ from synapse.services import (
     create_alert_service,
     create_audit_service,
     create_claim_ledger_service,
+    create_library_connector_service,
     create_library_service,
     create_local_corpus_service,
     execute_delete,
@@ -196,6 +202,12 @@ alerts_baseline_app = typer.Typer(
 )
 alerts_app.add_typer(alerts_baseline_app, name="baseline")
 app.add_typer(alerts_app, name="alerts")
+library_connectors_app = typer.Typer(
+    name="library",
+    help="Import/export BibTeX, RIS, Zotero, and PDF-folder libraries.",
+    no_args_is_help=True,
+)
+app.add_typer(library_connectors_app, name="library")
 
 
 @app.callback(invoke_without_command=True)
@@ -4215,6 +4227,176 @@ def audit_diff(
             _print_alert_comparison(result)
     except (AlertError, LookupError, ValueError, ValidationError) as exc:
         _alert_command_error(exc, "audit diff", json_output)
+
+
+def _with_library_connector_service(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = create_library_connector_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+def _print_library_import(result: Any) -> None:
+    job = result.job
+    summary_console.print(
+        f"Import {job.id} ({job.source_format}) {job.source_name}: {job.status} | "
+        f"total={job.total_count} created={job.created_count} updated={job.updated_count} "
+        f"deduplicated={job.deduplicated_count} conflicts={job.conflict_count} "
+        f"skipped={job.skipped_count} failed={job.failed_count} warnings={job.warning_count}"
+    )
+    for entry in result.entries:
+        target = f" paper={entry.paper_id}" if entry.paper_id is not None else ""
+        reason = f" reason={entry.reason}" if entry.reason else ""
+        summary_console.print(
+            f"  [{entry.source_index}] {entry.status} {entry.source_key or '-'}{target}{reason}"
+        )
+    for warning in job.warnings:
+        summary_console.print(f"  warning: {warning}")
+
+
+def _library_connector_error(exc: Exception, command: str, json_output: bool) -> None:
+    human_code = getattr(exc, "code", None)
+    human = f"Error [{human_code}]: {exc}" if isinstance(human_code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code="not_found",
+        fallback_code="library_import_failed",
+        human_message=human,
+    )
+
+
+@library_connectors_app.command("import")
+def library_connector_import(
+    path: Path = typer.Argument(..., help="Library file or document folder path."),  # noqa: B008
+    format: str = typer.Option(
+        "auto", "--format", help="auto, bibtex, ris, zotero, or pdf-folder."
+    ),
+    collection_id: str | None = typer.Option(None, "--collection-id"),
+    collection_name: str | None = typer.Option(None, "--collection-name"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    on_conflict: str = typer.Option(
+        "skip", "--on-conflict", help="skip, link-existing, or update."
+    ),
+    sidecar: Path | None = typer.Option(  # noqa: B008
+        None, "--sidecar", help="Optional sidecar metadata JSON path for BibTeX/RIS."
+    ),
+    recursive: bool = typer.Option(True, "--recursive/--no-recursive"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Import a BibTeX/RIS/Zotero file or a PDF/document folder."""
+    try:
+        normalized_format = format.strip().casefold().replace("-", "_")
+        if normalized_format == "pdf_folder":
+            result = _with_library_connector_service(
+                lambda service: service.import_pdf_folder(
+                    path,
+                    collection_id=collection_id,
+                    collection_name=collection_name,
+                    recursive=recursive,
+                    dry_run=dry_run,
+                )
+            )
+        else:
+            result = _with_library_connector_service(
+                lambda service: service.import_file(
+                    path,
+                    format=format,
+                    collection_id=collection_id,
+                    collection_name=collection_name,
+                    dry_run=dry_run,
+                    on_conflict=on_conflict,
+                    sidecar_path=sidecar,
+                )
+            )
+        if json_output:
+            _emit_json_success("library import", build_library_import_contract(result))
+        else:
+            _print_library_import(result)
+    except (LibraryConnectorError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _library_connector_error(exc, "library import", json_output)
+
+
+@library_connectors_app.command("export")
+def library_connector_export(
+    collection_id: str = typer.Argument(...),
+    format: str = typer.Option("bibtex", "--format", help="bibtex, ris, or zotero."),
+    output: Path = typer.Option(  # noqa: B008
+        ..., "--output", "-o", help="Output export file path."
+    ),
+    sidecar: bool = typer.Option(True, "--sidecar/--no-sidecar"),
+    include_notes: bool = typer.Option(True, "--include-notes/--no-notes"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Export one collection as BibTeX, RIS, or Zotero JSON."""
+    try:
+        result = _with_library_connector_service(
+            lambda service: service.export_collection(
+                collection_id,
+                format=format,
+                output_path=output,
+                include_sidecar=sidecar,
+                include_notes=include_notes,
+            )
+        )
+        if json_output:
+            _emit_json_success("library export", build_library_export_contract(result))
+        else:
+            summary_console.print(
+                f"Exported {result.entry_count} entries as {result.format} to {result.output_path}"
+            )
+            if result.sidecar_path:
+                summary_console.print(f"Sidecar: {result.sidecar_path}")
+            for warning in result.warnings:
+                summary_console.print(f"Warning: {warning}")
+    except (LibraryConnectorError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _library_connector_error(exc, "library export", json_output)
+
+
+@library_connectors_app.command("imports")
+def library_connector_imports(
+    limit: int = typer.Option(100, "--limit", min=1, max=500),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List library import jobs."""
+    try:
+        jobs = _with_library_connector_service(
+            lambda service: service.list_import_jobs(limit=limit)
+        )
+        if json_output:
+            _emit_json_success("library imports", build_library_import_list_contract(jobs))
+            return
+        if not jobs:
+            summary_console.print("No library import jobs.")
+            return
+        for job in jobs:
+            summary_console.print(
+                f"{job.id} | {job.source_format} | {job.status} | {job.source_name} | "
+                f"created={job.created_count} dedup={job.deduplicated_count} "
+                f"conflicts={job.conflict_count} warnings={job.warning_count}"
+            )
+    except (LibraryConnectorError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _library_connector_error(exc, "library imports", json_output)
+
+
+@library_connectors_app.command("show-import")
+def library_connector_show_import(
+    job_id: str = typer.Argument(...),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Show one library import job with entries and warnings."""
+    try:
+        result = _with_library_connector_service(lambda service: service.get_import_job(job_id))
+        if json_output:
+            _emit_json_success("library show-import", build_library_import_job_contract(result))
+        else:
+            _print_library_import(result)
+    except (LibraryConnectorError, LookupError, ValueError, OSError, ValidationError) as exc:
+        _library_connector_error(exc, "library show-import", json_output)
 
 
 def main() -> None:
