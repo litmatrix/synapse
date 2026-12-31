@@ -1,0 +1,93 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "anchors": {
+      "additionalProperties": true,
+      "title": "Anchors",
+      "type": "object"
+    },
+    "conclusion": {
+      "title": "Conclusion",
+      "type": "string"
+    },
+    "inputs": {
+      "additionalProperties": true,
+      "title": "Inputs",
+      "type": "object"
+    },
+    "inputs_hash": {
+      "title": "Inputs Hash",
+      "type": "string"
+    },
+    "profile_name": {
+      "title": "Profile Name",
+      "type": "string"
+    },
+    "profile_version": {
+      "title": "Profile Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "falsification-summary-v1",
+      "default": "falsification-summary-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "scope_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Scope Key"
+    },
+    "scoring_profile_hash": {
+      "title": "Scoring Profile Hash",
+      "type": "string"
+    },
+    "signals": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Signals",
+      "type": "array"
+    },
+    "subject_id": {
+      "title": "Subject Id",
+      "type": "string"
+    },
+    "subject_kind": {
+      "enum": [
+        "hypothesis",
+        "pattern",
+        "conflict",
+        "paper"
+      ],
+      "title": "Subject Kind",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "subject_kind",
+    "subject_id",
+    "profile_name",
+    "profile_version",
+    "scoring_profile_hash",
+    "inputs_hash",
+    "conclusion"
+  ],
+  "title": "FalsificationSummaryViewV1",
+  "type": "object"
+}

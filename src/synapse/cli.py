@@ -40,7 +40,11 @@ from synapse.contracts import (
     build_claim_list_contract,
     build_collection_detail_contract,
     build_collection_list_contract,
+    build_conflict_severity_list_contract,
     build_corpus_list,
+    build_evidence_calibration_contract,
+    build_evidence_quality_contract,
+    build_falsification_summary_contract,
     build_ingestion_jobs,
     build_library_export_contract,
     build_library_import_contract,
@@ -96,6 +100,8 @@ from synapse.pipeline.logging import configure_logging
 from synapse.pipeline.runner import PipelineError, PipelineResult, PipelineRunner
 from synapse.services import (
     AlertError,
+    CalibrationError,
+    CalibrationService,
     ClaimLedgerError,
     ClaimLedgerService,
     CollectionCreate,
@@ -119,6 +125,7 @@ from synapse.services import (
     build_pipeline_run_diff,
     create_alert_service,
     create_audit_service,
+    create_calibration_service,
     create_claim_ledger_service,
     create_library_connector_service,
     create_library_service,
@@ -219,6 +226,12 @@ study_metadata_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(study_metadata_app, name="study-metadata")
+calibration_app = typer.Typer(
+    name="calibration",
+    help="Inspect evidence quality, conflict severity, and falsification signals.",
+    no_args_is_help=True,
+)
+app.add_typer(calibration_app, name="calibration")
 
 
 @app.callback(invoke_without_command=True)
@@ -4570,6 +4583,173 @@ def corpus_extract_metadata(
             _print_study_metadata(view)
     except (StudyMetadataError, LookupError, ValueError, ValidationError) as exc:
         _study_metadata_error(exc, "corpus extract-metadata", json_output)
+
+
+def _with_calibration_service(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = create_calibration_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+def _calibration_error(exc: Exception, command: str, json_output: bool) -> None:
+    human_code = getattr(exc, "code", None)
+    human = f"Error [{human_code}]: {exc}" if isinstance(human_code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code="calibration_not_found",
+        fallback_code="calibration_failed",
+        human_message=human,
+    )
+
+
+def _print_quality_assessment(assessment: Any) -> None:
+    summary_console.print(
+        f"Evidence quality paper={assessment.paper_id} | score={assessment.score:.1f} | "
+        f"reliability={assessment.reliability_level} | "
+        f"profile={assessment.profile_name}:{assessment.profile_version}"
+    )
+    for component in assessment.components:
+        summary_console.print(
+            f"  {component.name}: value={component.value:.3f} weight={component.weight:.3f} "
+            f"contribution={component.contribution:.1f} — {component.explanation}"
+        )
+    if assessment.missing_inputs:
+        summary_console.print("  missing inputs: " + ", ".join(assessment.missing_inputs))
+    for warning in assessment.warnings:
+        summary_console.print(f"  warning: {warning}")
+
+
+def _print_conflict_assessment(assessment: Any) -> None:
+    summary_console.print(
+        f"Conflict {assessment.target_kind} {assessment.target_id} | "
+        f"severity={assessment.severity} score={assessment.severity_score:.1f} | "
+        f"support={assessment.support_score * 100:.1f} oppose={assessment.oppose_score * 100:.1f}"
+    )
+    summary_console.print(
+        f"  subject={assessment.subject_key} support_count="
+        f"{assessment.disagreement_summary.get('supporting_count')} "
+        f"oppose_count={assessment.disagreement_summary.get('opposing_count')}"
+    )
+    if assessment.missing_inputs:
+        summary_console.print("  unresolved inputs: " + ", ".join(assessment.missing_inputs))
+
+
+def _print_falsification_summary(summary: Any) -> None:
+    summary_console.print(
+        f"Falsification summary {summary.subject_kind} {summary.subject_id}: {summary.conclusion}"
+    )
+    for signal in summary.signals:
+        summary_console.print(
+            f"  [{signal.code}] {signal.statement} | impact: {signal.estimated_impact}"
+        )
+    for warning in summary.warnings:
+        summary_console.print(f"  warning: {warning}")
+
+
+@calibration_app.command("quality")
+def calibration_quality(
+    paper_id: int = typer.Argument(..., min=1),
+    domain_profile: str | None = typer.Option(None, "--domain-profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Compute/show deterministic evidence quality for one paper."""
+    try:
+        assessment = _with_calibration_service(
+            lambda service: service.get_paper_quality(paper_id, domain_profile=domain_profile)
+        )
+        if json_output:
+            _emit_json_success("calibration quality", build_evidence_quality_contract(assessment))
+        else:
+            _print_quality_assessment(assessment)
+    except (CalibrationError, LookupError, ValueError, ValidationError) as exc:
+        _calibration_error(exc, "calibration quality", json_output)
+
+
+@calibration_app.command("conflicts")
+def calibration_conflicts(
+    run_id: str = typer.Argument(...),
+    local: bool = typer.Option(False, "--local"),
+    domain_profile: str | None = typer.Option(None, "--domain-profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Assess conflict severity for contradictions in a run."""
+    try:
+        assessments = _with_calibration_service(
+            lambda service: service.assess_conflicts(
+                run_id, local=local, domain_profile=domain_profile
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "calibration conflicts",
+                build_conflict_severity_list_contract(assessments),
+            )
+            return
+        if not assessments:
+            summary_console.print("No contradictions found for calibration.")
+            return
+        for assessment in assessments:
+            _print_conflict_assessment(assessment)
+    except (CalibrationError, LookupError, ValueError, ValidationError) as exc:
+        _calibration_error(exc, "calibration conflicts", json_output)
+
+
+@calibration_app.command("falsification")
+def calibration_falsification(
+    subject_id: str = typer.Argument(..., help="Hypothesis/run/local-run id."),
+    local: bool = typer.Option(False, "--local"),
+    domain_profile: str | None = typer.Option(None, "--domain-profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Build deterministic 'what would change this conclusion' falsification signals."""
+    try:
+        summary = _with_calibration_service(
+            lambda service: service.falsification_for_run(
+                subject_id, local=local, domain_profile=domain_profile
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "calibration falsification",
+                build_falsification_summary_contract(summary),
+            )
+        else:
+            _print_falsification_summary(summary)
+    except (CalibrationError, LookupError, ValueError, ValidationError) as exc:
+        _calibration_error(exc, "calibration falsification", json_output)
+
+
+@calibration_app.command("show")
+def calibration_show(
+    paper_id: int = typer.Argument(..., min=1),
+    domain_profile: str | None = typer.Option(None, "--domain-profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Show combined evidence quality and falsification calibration for one paper."""
+    try:
+
+        def action(service: CalibrationService) -> Any:
+            quality = service.get_paper_quality(paper_id, domain_profile=domain_profile)
+            falsification = service.falsification_for_paper(paper_id, domain_profile=domain_profile)
+            return quality, falsification
+
+        quality, falsification = _with_calibration_service(action)
+        if json_output:
+            _emit_json_success(
+                "calibration show",
+                build_evidence_calibration_contract(quality, falsification),
+            )
+        else:
+            _print_quality_assessment(quality)
+            _print_falsification_summary(falsification)
+    except (CalibrationError, LookupError, ValueError, ValidationError) as exc:
+        _calibration_error(exc, "calibration show", json_output)
 
 
 def main() -> None:
