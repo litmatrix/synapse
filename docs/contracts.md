@@ -95,6 +95,9 @@ Invariants:
 | `library-export-v1` | `synapse library export --json` |
 | `library-import-job-v1` | `synapse library show-import --json` |
 | `library-import-list-v1` | `synapse library imports --json` |
+| `study-metadata-v1` | `synapse study-metadata show --json` |
+| `study-metadata-list-v1` | `synapse study-metadata list --json` |
+| `study-metadata-extraction-v1` | `synapse study-metadata extract --json` and `synapse corpus extract-metadata --json` |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
 `note-list-v1` and library/collection note views accept the additive
@@ -183,6 +186,8 @@ renamed or reused.
 | `run_not_found` | Pipeline or local run id was not found. |
 | `saved_paper_not_found` | Saved paper id was not found. |
 | `stale_dry_run` | Deletion state changed since dry-run; prepare a fresh manifest. |
+| `study_metadata_extraction_failed` | Study metadata extraction failed. |
+| `study_metadata_not_found` | Study metadata or its paper was not found. |
 | `subject_not_completed` | Run is not completed. |
 | `tag_not_found` | Tag id or name was not found. |
 | `tool_execution_failed` | Agent tool handler failed unexpectedly. |

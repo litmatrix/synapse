@@ -71,6 +71,10 @@ Already implemented and reusable:
 - library import/export connectors: BibTeX/RIS/Zotero parsers/writers,
   DOI/PMID/content-hash dedupe with conflict reporting, PDF-folder ingestion,
   idempotent import provenance and collection/member/tag/note roundtrip,
+- study design/quality metadata: grounded span-verified study type/population/
+  intervention/sample/endpoints/limitations/publication fields, deterministic
+  profile pattern fallback and conflict/unknown states, opt-in LLM extraction,
+  evidence-view and optional scoring integration,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -395,6 +399,16 @@ not just quote presence.
 - Deterministic aggregation/conflict handling; confidence score changes are
   explainable and profile-configurable.
 - Backward compatibility for papers without metadata.
+
+**Status:** Implemented in `core/study_metadata.py`,
+`services/study_metadata.py`, profile `StudyMetadataSpec`/fallback patterns,
+migration `0020`, optional `StudyQualityScoringSpec` in confidence scoring,
+evidence trail summaries, export/import integration, CLI
+`study-metadata show/list/extract` / `corpus extract-metadata`, and dashboard
+Corpus study-metadata panel. Tests cover grounded/invalid fixtures, explicit
+unknown/conflict aggregation, deterministic pattern/metadata fallback, cache
+idempotency, fake-LLM span verification/fallback, versioned scoring component,
+archive roundtrip, CLI contracts/error codes, and dashboard extraction/display.
 
 ### P2.2 Evidence calibration and conflict severity
 
