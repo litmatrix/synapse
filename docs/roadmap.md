@@ -75,6 +75,10 @@ Already implemented and reusable:
   intervention/sample/endpoints/limitations/publication fields, deterministic
   profile pattern fallback and conflict/unknown states, opt-in LLM extraction,
   evidence-view and optional scoring integration,
+- evidence calibration and conflict severity: profile-driven quality weighting
+  (study metadata/source/recency/retractions/citation context), deterministic
+  conflict severity/disagreement summaries, optional calibrated confidence
+  component, falsification-aware summaries, CLI/dashboard views,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -427,6 +431,16 @@ assessment.
 - Override/threshold tests; no hidden hard-coded weights.
 - Provenance shows every input; unknown/missing data lowers confidence rather
   than being silently ignored.
+
+**Status:** Implemented in `core/evidence_calibration.py`,
+`services/calibration.py`, profile `EvidenceCalibrationSpec` /
+`ConflictSeveritySpec` / `FalsificationSpec`, optional `evidence_calibration`
+confidence component, migration `0021`, export integration, CLI
+`calibration quality|conflicts|falsification|show`, and dashboard calibration
+panels. Tests cover golden quality/severity/falsification scores, missing/unknown
+penalties, retraction/erratum handling, profile weight/threshold overrides,
+balanced/retracted/metadata-conflict scenarios, service caching/export/archive,
+CLI contracts/errors, and dashboard panels.
 
 ### P2.3 Ontology normalization and mapping
 

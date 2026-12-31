@@ -298,6 +298,32 @@ scoring supports an optional disabled-by-default `study_quality` component
 with profile-configurable weight, required fields, penalties, and explicit
 score-component inputs/explanations.
 
+## Evidence calibration and conflict severity
+
+`core/evidence_calibration.py` implements profile-driven `EvidenceQualityAssessment`,
+`ConflictSeverityAssessment`, and `FalsificationSummary` models. Quality combines
+P2.1 study metadata/state coverage and study-type weights, source/publication-type
+weights, explicit reference-year recency half-life, normalized retraction/erratum
+status, and available citation-context counts; missing/unknown inputs are listed
+and penalized. Conflict severity combines quality of both sides, weighted balance,
+document breadth, metadata-conflict bonus, and retraction/unknown penalties into
+deterministic components, side assessments, and disagreement summaries.
+Falsification summaries derive ordered bounded signals from confidence-drop
+thresholds, conflict severity, retracted/missing/low-quality sources, unknown
+fields, and validation-plan falsification criteria.
+
+`services/calibration.py` resolves persisted paper/study/ingestion/citation
+inputs, computes/caches assessments in migration `0021` tables
+`evidence_quality_assessments`, `conflict_severity_assessments`, and
+`falsification_summaries` keyed by profile/input hashes, and exposes paper quality,
+local/pipeline contradiction severity, and run/paper falsification summaries.
+Confidence scoring supports an optional `evidence_calibration` component whose
+weight comes from `EvidenceCalibrationSpec` and whose inputs list assessment
+scores/hashes/missing inputs; defaults remain disabled for backward
+compatibility. CLI `synapse calibration quality|conflicts|falsification|show`,
+dashboard Evidence Trail/Corpus panels, and library/workspace export expose the
+breakdowns and provenance.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical
