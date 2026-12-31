@@ -11,6 +11,7 @@ from synapse.core.synthesis import ChainStep, CritiqueOutput
 from synapse.db.base import NoveltyStatus
 from synapse.domains.base import (
     ConfidenceScoringSpec,
+    EvidenceCalibrationSpec,
     NoveltyScoringSpec,
     ScoringProfile,
     ScoringThresholds,
@@ -182,6 +183,65 @@ def _study_quality_component(
     return value, inputs, explanation
 
 
+def _evidence_calibration_component(
+    evidence_quality: Any,
+    spec: EvidenceCalibrationSpec,
+) -> tuple[float, dict[str, Any], str]:
+    assessments: list[Any]
+    if evidence_quality is None:
+        assessments = []
+    elif isinstance(evidence_quality, (str, bytes, dict)) or hasattr(evidence_quality, "score"):
+        assessments = [evidence_quality]
+    elif isinstance(evidence_quality, Sequence):
+        assessments = list(evidence_quality)
+    else:
+        assessments = [evidence_quality]
+    scores: list[float] = []
+    levels: list[str] = []
+    missing_inputs: list[str] = []
+    hashes: list[str] = []
+    for item in assessments:
+        if isinstance(item, dict):
+            raw_score = item.get("score", item.get("quality_score"))
+            raw_level = item.get("reliability_level")
+            raw_missing = item.get("missing_inputs") or []
+            raw_hash = item.get("inputs_hash")
+        else:
+            raw_score = getattr(item, "score", None)
+            raw_level = getattr(item, "reliability_level", None)
+            raw_missing = getattr(item, "missing_inputs", None) or []
+            raw_hash = getattr(item, "inputs_hash", None)
+        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+            normalized = float(raw_score) / 100.0 if raw_score > 1.0 else float(raw_score)
+            scores.append(min(1.0, max(0.0, normalized)))
+        if isinstance(raw_level, str):
+            levels.append(raw_level)
+        if isinstance(raw_missing, Sequence) and not isinstance(raw_missing, (str, bytes)):
+            missing_inputs.extend(str(value) for value in raw_missing if str(value))
+        if isinstance(raw_hash, str):
+            hashes.append(raw_hash)
+    value = sum(scores) / len(scores) if scores else 0.0
+    inputs: dict[str, Any] = {
+        "assessment_count": len(assessments),
+        "quality_scores": [round(score * 100.0, 1) for score in scores],
+        "reliability_levels": sorted(levels),
+        "missing_inputs": sorted(set(missing_inputs)),
+        "assessment_hashes": sorted(hashes),
+        "component_weights": {
+            "study_metadata": spec.study_metadata_weight,
+            "source_type": spec.source_type_weight,
+            "recency": spec.recency_weight,
+            "retraction": spec.retraction_weight,
+            "citation_context": spec.citation_context_weight,
+        },
+    }
+    explanation = (
+        "Mean profile-calibrated evidence quality across cited assessments; missing/unknown "
+        "inputs are penalized inside each assessment and listed explicitly."
+    )
+    return value, inputs, explanation
+
+
 def compute_confidence_score(
     *,
     paper_count_a: int,
@@ -192,6 +252,7 @@ def compute_confidence_score(
     verified_pmids: Collection[str] | None = None,
     scoring_profile: ScoringProfile | None = None,
     study_metadata: Any | None = None,
+    evidence_quality: Any | None = None,
 ) -> ConfidenceBreakdown:
     """Compute the confidence breakdown from verified synthesis inputs."""
     weights = (
@@ -200,12 +261,27 @@ def compute_confidence_score(
     study_quality_spec = (
         scoring_profile.study_quality if scoring_profile is not None else StudyQualityScoringSpec()
     )
+    calibration_spec = (
+        scoring_profile.evidence_calibration
+        if scoring_profile is not None
+        else EvidenceCalibrationSpec()
+    )
     study_quality_enabled = study_quality_spec.enabled and study_quality_spec.weight > 0.0
-    effective_weights = dict(weights)
+    evidence_calibration_enabled = calibration_spec.enabled and calibration_spec.weight > 0.0
+    component_weights: dict[str, float] = {}
     if study_quality_enabled:
-        base_scale = 1.0 - study_quality_spec.weight
-        effective_weights = {name: weight * base_scale for name, weight in weights.items()}
-        effective_weights["study_quality"] = study_quality_spec.weight
+        component_weights["study_quality"] = study_quality_spec.weight
+    if evidence_calibration_enabled:
+        component_weights["evidence_calibration"] = calibration_spec.weight
+    component_total = sum(component_weights.values())
+    if component_total > 1.0:
+        component_weights = {
+            name: weight / component_total for name, weight in component_weights.items()
+        }
+        component_total = 1.0
+    base_scale = 1.0 - component_total
+    effective_weights = {name: weight * base_scale for name, weight in weights.items()}
+    effective_weights.update(component_weights)
     penalties = (
         scoring_profile.critic_issue_penalties if scoring_profile is not None else _ISSUE_PENALTIES
     )
@@ -324,6 +400,18 @@ def compute_confidence_score(
             study_metadata, study_quality_spec
         )
         raw_components.append(("study_quality", study_value, study_inputs, study_explanation))
+    if evidence_calibration_enabled:
+        calibration_value, calibration_inputs, calibration_explanation = (
+            _evidence_calibration_component(evidence_quality, calibration_spec)
+        )
+        raw_components.append(
+            (
+                "evidence_calibration",
+                calibration_value,
+                calibration_inputs,
+                calibration_explanation,
+            )
+        )
     components, score = _finalize(raw_components, effective_weights)
     return ConfidenceBreakdown(
         score=score,
