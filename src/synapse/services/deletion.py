@@ -276,6 +276,14 @@ def _collect_impacts(
             [
                 _impact("saved_papers", saved_ids),
                 _impact("tags", tag_ids),
+                _impact(
+                    "library_import_jobs",
+                    _ids(
+                        session,
+                        "library_import_jobs",
+                        _models.LibraryImportJob.collection_id == target_id,
+                    ),
+                ),
             ]
         )
     elif kind == "saved_paper":

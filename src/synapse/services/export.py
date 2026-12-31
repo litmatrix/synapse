@@ -87,6 +87,7 @@ _TABLE_ORDER: tuple[str, ...] = (
     "entities",
     "entity_aliases",
     "papers",
+    "paper_bibliographic_metadata",
     "document_sections",
     "document_chunks",
     "document_references",
@@ -107,6 +108,7 @@ _TABLE_ORDER: tuple[str, ...] = (
     "similar_work_candidates",
     "ingestion_jobs",
     "collections",
+    "library_import_jobs",
     "saved_papers",
     "collection_papers",
     "tags",
@@ -119,6 +121,7 @@ _TABLE_ORDER: tuple[str, ...] = (
     "notes",
     "collection_runs",
     "collection_local_runs",
+    "library_import_entries",
     "alert_baselines",
     "alert_comparisons",
     "alert_records",
@@ -140,6 +143,8 @@ _LIBRARY_TABLES = (
     "notes",
     "collection_runs",
     "collection_local_runs",
+    "library_import_jobs",
+    "library_import_entries",
     "alert_baselines",
     "alert_comparisons",
     "alert_records",
@@ -894,6 +899,40 @@ def _include_ledger_dependencies(
             )
 
 
+def _include_connector_dependencies(
+    session: Session,
+    records: dict[str, list[dict[str, Any]]],
+    stats: dict[str, int],
+) -> None:
+    paper_ids: set[int] = {
+        int(paper["id"]) for paper in records.get("papers", []) if paper.get("id") is not None
+    }
+    for entry in records.get("library_import_entries", []):
+        if entry.get("paper_id") is not None:
+            paper_ids.add(int(entry["paper_id"]))
+    existing_papers = {int(paper["id"]) for paper in records.get("papers", [])}
+    missing_papers = sorted(paper_ids - existing_papers)
+    if missing_papers:
+        rows = _fetch(session, "papers", where=_models.Paper.id.in_(missing_papers))
+        if rows:
+            serialized = _serialize_rows("papers", rows, stats, include_raw_cache=False)
+            records.setdefault("papers", []).extend(serialized)
+            records["papers"].sort(key=lambda item: int(item["id"]))
+    if paper_ids:
+        metadata = _fetch(
+            session,
+            "paper_bibliographic_metadata",
+            where=_models.PaperBibliographicMetadata.paper_id.in_(sorted(paper_ids)),
+        )
+        if metadata:
+            records["paper_bibliographic_metadata"] = _serialize_rows(
+                "paper_bibliographic_metadata",
+                metadata,
+                stats,
+                include_raw_cache=False,
+            )
+
+
 def _collect_library(
     session: Session,
     stats: dict[str, int],
@@ -907,6 +946,7 @@ def _collect_library(
         if rows:
             records[table] = _serialize_rows(table, rows, stats, include_raw_cache=False)
     _included_papers(session, records, stats)
+    _include_connector_dependencies(session, records, stats)
     _include_ledger_dependencies(session, records, stats)
 
     run_ids = sorted(
