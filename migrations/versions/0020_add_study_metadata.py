@@ -62,9 +62,7 @@ def upgrade() -> None:
             "domain_profile",
             "schema_version",
             "cache_key",
-            name=op.f(
-                "uq_study_metadata_records_paper_id_domain_profile_schema_version_cache_key"
-            ),
+            name=op.f("uq_study_metadata_records_paper_id_domain_profile_schema_version_cache_key"),
         ),
     )
     op.create_index(
