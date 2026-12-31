@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "study-metadata-extraction-v1",
+      "default": "study-metadata-extraction-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "metadata"
+  ],
+  "title": "StudyMetadataExtractionViewV1",
+  "type": "object"
+}

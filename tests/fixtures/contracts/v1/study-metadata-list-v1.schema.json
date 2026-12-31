@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "records": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Records",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "study-metadata-list-v1",
+      "default": "study-metadata-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "title": "StudyMetadataListViewV1",
+  "type": "object"
+}
