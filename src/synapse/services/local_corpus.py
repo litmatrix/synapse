@@ -702,6 +702,44 @@ class LocalCorpusService:
             rejected_count=rejected_count_from_warnings(warnings),
         )
 
+    def extract_document_study_metadata(
+        self,
+        document_id: int,
+        *,
+        domain_profile: str = "engineering",
+        force: bool = False,
+        fallback_only: bool = True,
+    ) -> Any:
+        """Extract span-grounded study metadata for one uploaded document."""
+        from synapse.services.study_metadata import StudyMetadataService
+
+        service = StudyMetadataService(
+            engine=self._engine,
+            settings=self._settings,
+            llm=self._llm,
+        )
+        return service.extract_paper_metadata(
+            document_id,
+            domain_profile=domain_profile,
+            fallback_only=fallback_only,
+            force=force,
+        )
+
+    def get_document_study_metadata(
+        self,
+        document_id: int,
+        *,
+        domain_profile: str | None = None,
+    ) -> Any:
+        from synapse.services.study_metadata import StudyMetadataService
+
+        service = StudyMetadataService(
+            engine=self._engine,
+            settings=self._settings,
+            llm=self._llm,
+        )
+        return service.get_paper_metadata(document_id, domain_profile=domain_profile)
+
     def list_local_runs(self, limit: int = 50) -> list[LocalRunSummary]:
         """List recent local-corpus discovery runs, newest first."""
         with session_scope(self._engine) as session:

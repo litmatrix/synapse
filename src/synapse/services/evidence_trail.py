@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from synapse.core.bridge_paths import BridgePath
@@ -21,7 +22,14 @@ from synapse.core.evidence import (
 from synapse.core.local_corpus import LocalDiscoveryReport, normalize_entity_name
 from synapse.db.base import PaperSource
 from synapse.db.engine import session_scope
-from synapse.db.models import IngestionJob, LocalRun, Paper, Run
+from synapse.db.models import (
+    IngestionJob,
+    LocalRun,
+    Paper,
+    Run,
+    StudyMetadataField,
+    StudyMetadataRecord,
+)
 from synapse.db.repositories import (
     BridgePathRepository,
     BridgeRepository,
@@ -146,6 +154,7 @@ class EvidenceDocumentView(_StrictModel):
     side: str | None = None
     filename: str | None = None
     content_hash: str | None = None
+    study_metadata: dict[str, Any] | None = None
 
 
 class EvidenceClaimView(_StrictModel):
@@ -326,6 +335,46 @@ def _quote_from_span(
         grounding_status=_grounding_for_method(allowed_method, is_verified),
         verified=is_verified,
     )
+
+
+def _study_metadata_summary(session: Any, paper_id: int | None) -> dict[str, Any] | None:
+    if paper_id is None:
+        return None
+    record = session.scalar(
+        select(StudyMetadataRecord)
+        .where(StudyMetadataRecord.paper_id == paper_id)
+        .order_by(StudyMetadataRecord.created_at.desc(), StudyMetadataRecord.id.desc())
+        .limit(1)
+    )
+    if record is None:
+        return None
+    fields = list(
+        session.scalars(
+            select(StudyMetadataField)
+            .where(StudyMetadataField.record_id == record.id)
+            .order_by(StudyMetadataField.field_name)
+        )
+    )
+    return {
+        "record_id": record.id,
+        "status": record.status,
+        "source_kind": record.source_kind,
+        "schema_version": record.schema_version,
+        "grounded_field_count": record.grounded_field_count,
+        "conflict_count": record.conflict_count,
+        "unknown_count": record.unknown_count,
+        "rejected_count": record.rejected_count,
+        "fields": [
+            {
+                "field_name": field.field_name,
+                "state": field.state,
+                "value_text": field.value_text,
+                "confidence": float(field.confidence),
+                "source_kind": field.source_kind,
+            }
+            for field in fields
+        ],
+    }
 
 
 def _paper_document(paper: Paper, side: str | None = None) -> EvidenceDocumentView:
@@ -679,7 +728,9 @@ class _PipelineResolver:
         side: str | None = None,
     ) -> EvidenceDocumentView:
         resolved_side = side or self.side_by_paper_id.get(paper.id)
-        return _paper_document(paper, side=resolved_side)
+        document = _paper_document(paper, side=resolved_side)
+        summary = _study_metadata_summary(self.session, paper.id)
+        return document.model_copy(update={"study_metadata": summary}) if summary else document
 
     def document_for_pmid(self, pmid: str) -> EvidenceDocumentView | None:
         paper = self.paper_for_pmid(pmid)
@@ -1661,14 +1712,19 @@ class _LocalResolver:
         }
         self.paper_by_id = paper_by_id
         self.job_by_id = jobs_by_id
-        self.document_by_id: dict[int, EvidenceDocumentView] = {
-            document_id: _local_document(
+        self.document_by_id: dict[int, EvidenceDocumentView] = {}
+        for document_id in document_ids:
+            local_document = _local_document(
                 document_id,
                 paper_by_id.get(document_id),
                 jobs_by_id.get(document_id),
             )
-            for document_id in document_ids
-        }
+            summary = _study_metadata_summary(session, document_id)
+            self.document_by_id[document_id] = (
+                local_document.model_copy(update={"study_metadata": summary})
+                if summary
+                else local_document
+            )
         self.document_repo = DocumentRepository(session)
         self._chunk_cache: dict[int, dict[int, DocumentChunk]] = {}
         self.claims = (

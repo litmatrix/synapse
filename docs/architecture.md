@@ -275,6 +275,29 @@ stable output with keywords/tags and metadata fields.
   CLI `synapse library import/export/imports/show-import` and the dashboard
   Library connector section expose the workflow.
 
+## Study design and quality metadata
+
+`core/study_metadata.py` defines strict `study-metadata-v1` extraction models,
+profile-driven value normalization, span verification via
+`locate_chunk_evidence_span`, deterministic aggregation, and offline pattern
+fallback. Missing fields become explicit `not_reported` states; conflicting
+values become `conflict` states with sorted candidates and all evidence spans.
+Ungrounded or invalid candidates are dropped with warning codes.
+
+`services/study_metadata.py` extracts/caches metadata per paper using migration
+`0020` tables `study_metadata_records`, `study_metadata_fields`, and
+`study_metadata_evidence`. Deterministic profile patterns (and optional
+publication-type metadata fallback) run offline by default; LLM extraction is
+explicit opt-in (`fallback_only=False` / `--use-llm`) with bounded batches,
+untrusted-text instructions, strict draft schema, and empty-result pattern
+fallback. Evidence trail document views include optional compact study metadata
+summaries; workspace/library export/import includes the tables; CLI
+`study-metadata show/list/extract` and `corpus extract-metadata` plus the
+dashboard Corpus document panel expose extraction and provenance. Confidence
+scoring supports an optional disabled-by-default `study_quality` component
+with profile-configurable weight, required fields, penalties, and explicit
+score-component inputs/explanations.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical

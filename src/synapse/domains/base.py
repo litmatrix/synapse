@@ -189,6 +189,32 @@ class NoveltyScoringSpec(_StrictModel):
     citation_absence_scale: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
+class StudyQualityScoringSpec(_StrictModel):
+    """Optional profile-configurable study metadata component for confidence scoring."""
+
+    enabled: bool = False
+    weight: float = Field(default=0.0, ge=0.0, le=1.0)
+    required_fields: tuple[str, ...] = (
+        "study_type",
+        "model_population",
+        "sample_size",
+        "endpoints",
+    )
+    penalties: dict[str, float] = Field(
+        default_factory=lambda: {"conflict": 0.25, "unknown": 0.10, "not_reported": 0.15}
+    )
+
+    @field_validator("penalties")
+    @classmethod
+    def _validate_penalties(cls, value: dict[str, float]) -> dict[str, float]:
+        for key, penalty in value.items():
+            if key not in {"conflict", "unknown", "not_reported"}:
+                raise ValueError(f"unknown study quality penalty state: {key}")
+            if penalty < 0.0 or penalty > 1.0:
+                raise ValueError(f"study quality penalty for {key!r} must be between 0 and 1")
+        return value
+
+
 class ScoringProfile(_StrictModel):
     """Configurable scoring dimensions, specs, thresholds, and penalties."""
 
@@ -202,6 +228,7 @@ class ScoringProfile(_StrictModel):
     bridge_scoring_version: str = Field(default="bridge-score-v1", min_length=1)
     confidence_spec: ConfidenceScoringSpec = Field(default_factory=ConfidenceScoringSpec)
     novelty_spec: NoveltyScoringSpec = Field(default_factory=NoveltyScoringSpec)
+    study_quality: StudyQualityScoringSpec = Field(default_factory=StudyQualityScoringSpec)
     thresholds: ScoringThresholds = Field(default_factory=ScoringThresholds)
 
     @field_validator("confidence_weights", "novelty_weights", "critic_issue_penalties")
@@ -368,6 +395,38 @@ class StoredClaim(_StrictModel):
     evidence: list[EvidenceSpan] = Field(default_factory=list)
 
 
+class StudyFallbackPattern(_StrictModel):
+    """One deterministic grounded pattern for study metadata fallback extraction."""
+
+    field_name: str = Field(min_length=1)
+    pattern: str = Field(min_length=1)
+    value: str = ""
+    confidence: float = Field(default=0.6, ge=0.0, le=1.0)
+
+
+class StudyMetadataSpec(_StrictModel):
+    """Profile-configurable study design/quality metadata schema and fallback rules."""
+
+    enabled: bool = True
+    allowed_fields: tuple[str, ...] = (
+        "study_type",
+        "model_population",
+        "intervention_exposure",
+        "sample_size",
+        "endpoints",
+        "limitations",
+        "publication_type",
+    )
+    study_types: tuple[str, ...] = ()
+    publication_types: tuple[str, ...] = ()
+    fallback_patterns: tuple[StudyFallbackPattern, ...] = ()
+    max_fields_per_document: int = Field(default=20, ge=1)
+    max_batches_per_document: int = Field(default=2, ge=1)
+    batch_chars: int = Field(default=6000, ge=500)
+    batch_chunks: int = Field(default=8, ge=1)
+    sample_size_max: int = Field(default=10_000_000, ge=1)
+
+
 class DomainProfile(_StrictModel):
     """Complete domain configuration consumed by the pipeline core."""
 
@@ -382,6 +441,7 @@ class DomainProfile(_StrictModel):
     claims: ClaimSchema
     validation: ValidationTemplate
     scoring: ScoringProfile
+    study_metadata: StudyMetadataSpec = Field(default_factory=StudyMetadataSpec)
 
 
 def _canonical_model_hash(payload: Any) -> str:

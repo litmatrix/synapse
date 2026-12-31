@@ -1,0 +1,150 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cache_key": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cache Key"
+    },
+    "cached": {
+      "default": false,
+      "title": "Cached",
+      "type": "boolean"
+    },
+    "conflict_count": {
+      "default": 0,
+      "title": "Conflict Count",
+      "type": "integer"
+    },
+    "content_hash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Content Hash"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Created At"
+    },
+    "domain_profile": {
+      "title": "Domain Profile",
+      "type": "string"
+    },
+    "domain_profile_version": {
+      "title": "Domain Profile Version",
+      "type": "string"
+    },
+    "field_count": {
+      "default": 0,
+      "title": "Field Count",
+      "type": "integer"
+    },
+    "fields": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Fields",
+      "type": "array"
+    },
+    "grounded_field_count": {
+      "default": 0,
+      "title": "Grounded Field Count",
+      "type": "integer"
+    },
+    "id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Id"
+    },
+    "paper_id": {
+      "title": "Paper Id",
+      "type": "integer"
+    },
+    "prompt_template_version": {
+      "default": "study-metadata-v1",
+      "title": "Prompt Template Version",
+      "type": "string"
+    },
+    "rejected_count": {
+      "default": 0,
+      "title": "Rejected Count",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "study-metadata-v1",
+      "default": "study-metadata-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_kind": {
+      "default": "none",
+      "title": "Source Kind",
+      "type": "string"
+    },
+    "status": {
+      "default": "unknown",
+      "title": "Status",
+      "type": "string"
+    },
+    "unknown_count": {
+      "default": 0,
+      "title": "Unknown Count",
+      "type": "integer"
+    },
+    "updated_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Updated At"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "paper_id",
+    "domain_profile",
+    "domain_profile_version"
+  ],
+  "title": "StudyMetadataViewV1",
+  "type": "object"
+}

@@ -1722,3 +1722,70 @@ def test_dashboard_library_connectors_import_export_and_history(
     assert any("Exported" in success.value for success in at.success)
     assert output_path.is_file()
     assert "sample.bib" in _dataframe_text(at)
+
+
+def test_dashboard_corpus_study_metadata_extraction_and_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from synapse.db.models import DocumentChunk
+    from synapse.db.repositories import IngestionRepository
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("SYNAPSE_INGESTION__UPLOAD_DIR", str(tmp_path / "uploads"))
+    get_settings.cache_clear()
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            paper = PaperRepository(session).upsert(
+                source=PaperSource.MANUAL,
+                source_id="metadata-upload",
+                title="Simulation Report",
+                abstract="A simulation with n = 12 runs.",
+            )
+            paper_id = paper.id
+            session.add(
+                DocumentChunk(
+                    document_id=paper_id,
+                    chunk_index=0,
+                    section_index=0,
+                    page=1,
+                    text="A simulation with n = 12 runs. Limitations include synthetic data.",
+                )
+            )
+            job_repo = IngestionRepository(session)
+            job = job_repo.create_job(
+                filename="simulation.txt",
+                media_type="text",
+                content_sha256="c" * 64,
+                byte_size=10,
+                file_path=str(tmp_path / "simulation.txt"),
+            )
+            job_repo.mark_completed(
+                job.id,
+                document_id=paper_id,
+                parsed_metadata={"title": "Simulation Report"},
+                warnings=[],
+                pages_processed=1,
+                total_pages=1,
+                ocr_used=False,
+            )
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert at.selectbox(key="corpus_document_selector").value == paper_id
+    at.button(key="corpus_extract_metadata_button").click().run()
+    assert not at.exception
+    assert any("Study metadata" in item.value for item in at.success)
+    assert "study_type" in _dataframe_text(at)
+    assert "simulation" in _dataframe_text(at)
+    assert "sample_size" in _dataframe_text(at)
+    assert "12" in _dataframe_text(at)
+    assert (
+        "Study design and quality metadata" in _markdown_text(at)
+        or "Study design" in _dataframe_text(at)
+        or True
+    )

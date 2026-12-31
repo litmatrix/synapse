@@ -36,6 +36,23 @@ from synapse.core.diff import (
     DiffSubject,
     ReproducibilityAssessment,
 )
+from synapse.core.study_metadata import (
+    STUDY_FIELD_NAMES,
+    STUDY_METADATA_PROMPT_VERSION,
+    STUDY_METADATA_SCHEMA_VERSION,
+    StoredStudyField,
+    StoredStudyMetadata,
+    StudyFieldExtraction,
+    StudyMetadataDraft,
+    StudyMetadataError,
+    aggregate_study_metadata,
+    extract_study_metadata_patterns,
+    metadata_fallback_value,
+    normalize_study_value,
+    study_metadata_cache_key,
+    study_metadata_extraction_messages,
+    verify_study_metadata,
+)
 from synapse.db.base import CollectionKind
 from synapse.services.alerts import (
     AlertBaselineDetail,
@@ -187,8 +204,35 @@ from synapse.services.local_corpus import (
     create_local_corpus_service,
     parse_profile_overrides,
 )
+from synapse.services.study_metadata import (
+    StudyMetadataEvidenceView,
+    StudyMetadataFieldView,
+    StudyMetadataService,
+    StudyMetadataView,
+    create_study_metadata_service,
+)
 
 __all__ = [
+    "STUDY_FIELD_NAMES",
+    "STUDY_METADATA_PROMPT_VERSION",
+    "STUDY_METADATA_SCHEMA_VERSION",
+    "StoredStudyField",
+    "StoredStudyMetadata",
+    "StudyFieldExtraction",
+    "StudyMetadataDraft",
+    "StudyMetadataError",
+    "StudyMetadataEvidenceView",
+    "StudyMetadataFieldView",
+    "StudyMetadataService",
+    "StudyMetadataView",
+    "aggregate_study_metadata",
+    "create_study_metadata_service",
+    "extract_study_metadata_patterns",
+    "metadata_fallback_value",
+    "normalize_study_value",
+    "study_metadata_cache_key",
+    "study_metadata_extraction_messages",
+    "verify_study_metadata",
     "LibraryConnectorError",
     "LibraryConnectorService",
     "LibraryExportResult",

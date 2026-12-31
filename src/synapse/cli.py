@@ -51,6 +51,9 @@ from synapse.contracts import (
     build_note_list_contract,
     build_run_summary,
     build_saved_paper_list_contract,
+    build_study_metadata_contract,
+    build_study_metadata_extraction_contract,
+    build_study_metadata_list_contract,
     build_tag_list_contract,
     error_from_exception,
     make_cli_error,
@@ -110,6 +113,7 @@ from synapse.services import (
     LocalRunDetail,
     NoteCreate,
     NoteUpdate,
+    StudyMetadataError,
     TagCreate,
     build_local_run_diff,
     build_pipeline_run_diff,
@@ -119,6 +123,7 @@ from synapse.services import (
     create_library_connector_service,
     create_library_service,
     create_local_corpus_service,
+    create_study_metadata_service,
     execute_delete,
     export_library,
     export_run,
@@ -208,6 +213,12 @@ library_connectors_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(library_connectors_app, name="library")
+study_metadata_app = typer.Typer(
+    name="study-metadata",
+    help="Inspect and extract grounded study design/quality metadata.",
+    no_args_is_help=True,
+)
+app.add_typer(study_metadata_app, name="study-metadata")
 
 
 @app.callback(invoke_without_command=True)
@@ -4397,6 +4408,168 @@ def library_connector_show_import(
             _print_library_import(result)
     except (LibraryConnectorError, LookupError, ValueError, OSError, ValidationError) as exc:
         _library_connector_error(exc, "library show-import", json_output)
+
+
+def _with_study_metadata_service(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = create_study_metadata_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+def _print_study_metadata(view: Any) -> None:
+    summary_console.print(
+        f"Study metadata paper={view.paper_id} | status={view.status} | "
+        f"source={view.source_kind} | profile={view.domain_profile}:{view.domain_profile_version} | "
+        f"grounded={view.grounded_field_count} conflicts={view.conflict_count} "
+        f"unknown={view.unknown_count} rejected={view.rejected_count}"
+    )
+    for field in view.fields:
+        if field.state == "reported":
+            value = field.value_text or json.dumps(field.value_json, sort_keys=True)
+            summary_console.print(
+                f"  {field.field_name}: {field.state} = {value} "
+                f"(confidence={field.confidence:.2f}, source={field.source_kind})"
+            )
+            for evidence in field.evidence:
+                summary_console.print(
+                    f"    evidence doc={evidence.document_id} chunk={evidence.chunk_index} "
+                    f"hash={evidence.quote_hash[:12]}: {evidence.quote[:160]}"
+                )
+        elif field.state == "conflict":
+            candidates = ", ".join(
+                str(item.get("value_text")) for item in field.conflict_candidates
+            )
+            summary_console.print(f"  {field.field_name}: conflict candidates=[{candidates}]")
+        else:
+            summary_console.print(f"  {field.field_name}: {field.state}")
+    for warning in view.warnings:
+        summary_console.print(f"  warning: {warning}")
+
+
+def _study_metadata_error(exc: Exception, command: str, json_output: bool) -> None:
+    human_code = getattr(exc, "code", None)
+    human = f"Error [{human_code}]: {exc}" if isinstance(human_code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code="study_metadata_not_found",
+        fallback_code="study_metadata_extraction_failed",
+        human_message=human,
+    )
+
+
+@study_metadata_app.command("show")
+def study_metadata_show(
+    paper_id: int = typer.Argument(..., min=1),
+    domain_profile: str | None = typer.Option(None, "--domain-profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Show study metadata for one paper/document (explicit unknown if absent)."""
+    try:
+        view = _with_study_metadata_service(
+            lambda service: service.get_paper_metadata(paper_id, domain_profile=domain_profile)
+        )
+        if json_output:
+            _emit_json_success("study-metadata show", build_study_metadata_contract(view))
+        else:
+            _print_study_metadata(view)
+    except (StudyMetadataError, LookupError, ValueError, ValidationError) as exc:
+        _study_metadata_error(exc, "study-metadata show", json_output)
+
+
+@study_metadata_app.command("list")
+def study_metadata_list(
+    state: str | None = typer.Option(None, "--state"),
+    field: str | None = typer.Option(None, "--field"),
+    limit: int = typer.Option(100, "--limit", min=1, max=500),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List stored study metadata records with state/field filters."""
+    try:
+        views = _with_study_metadata_service(
+            lambda service: service.list_metadata(state=state, field_name=field, limit=limit)
+        )
+        if json_output:
+            _emit_json_success("study-metadata list", build_study_metadata_list_contract(views))
+            return
+        if not views:
+            summary_console.print("No study metadata records.")
+            return
+        for view in views:
+            summary_console.print(
+                f"paper={view.paper_id} | {view.status} | {view.source_kind} | "
+                f"grounded={view.grounded_field_count} conflicts={view.conflict_count} "
+                f"unknown={view.unknown_count}"
+            )
+    except (StudyMetadataError, LookupError, ValueError, ValidationError) as exc:
+        _study_metadata_error(exc, "study-metadata list", json_output)
+
+
+@study_metadata_app.command("extract")
+def study_metadata_extract(
+    paper_id: int = typer.Argument(..., min=1),
+    domain_profile: str = typer.Option("biomedical", "--domain-profile"),
+    force: bool = typer.Option(False, "--force"),
+    use_llm: bool = typer.Option(False, "--use-llm", help="Opt in to budgeted LLM extraction."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Extract/cached study metadata using deterministic fallback or explicit LLM."""
+    try:
+        view = _with_study_metadata_service(
+            lambda service: service.extract_paper_metadata(
+                paper_id,
+                domain_profile=domain_profile,
+                fallback_only=not use_llm,
+                force=force,
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "study-metadata extract",
+                build_study_metadata_extraction_contract(view),
+            )
+        else:
+            _print_study_metadata(view)
+    except (StudyMetadataError, LookupError, ValueError, ValidationError) as exc:
+        _study_metadata_error(exc, "study-metadata extract", json_output)
+
+
+@corpus_app.command("extract-metadata")
+def corpus_extract_metadata(
+    document_id: int = typer.Argument(..., min=1),
+    domain_profile: str = typer.Option("engineering", "--domain-profile"),
+    force: bool = typer.Option(False, "--force"),
+    use_llm: bool = typer.Option(False, "--use-llm", help="Opt in to budgeted LLM extraction."),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Extract span-grounded study metadata for one uploaded document."""
+    try:
+        settings = get_settings()
+        configure_logging(settings.log_level)
+        service = create_local_corpus_service(settings)
+        try:
+            view = service.extract_document_study_metadata(
+                document_id,
+                domain_profile=domain_profile,
+                force=force,
+                fallback_only=not use_llm,
+            )
+        finally:
+            service.close()
+        if json_output:
+            _emit_json_success(
+                "corpus extract-metadata",
+                build_study_metadata_extraction_contract(view),
+            )
+        else:
+            _print_study_metadata(view)
+    except (StudyMetadataError, LookupError, ValueError, ValidationError) as exc:
+        _study_metadata_error(exc, "corpus extract-metadata", json_output)
 
 
 def main() -> None:

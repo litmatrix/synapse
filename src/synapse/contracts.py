@@ -69,6 +69,7 @@ from synapse.services.local_corpus import (
     LocalDocumentSummary,
     LocalRunDetail,
 )
+from synapse.services.study_metadata import StudyMetadataView
 
 CLI_JSON_SCHEMA_VERSION: Literal["cli-json-v1"] = "cli-json-v1"
 
@@ -146,6 +147,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "tag_not_found",
         "tool_execution_failed",
         "tool_not_found",
+        "study_metadata_not_found",
+        "study_metadata_extraction_failed",
         "unexpected_error",
         "validation_error",
     }
@@ -222,6 +225,8 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "tag_not_found": "Tag id or name was not found.",
     "tool_execution_failed": "Agent tool handler failed unexpectedly.",
     "tool_not_found": "Requested agent tool name was not found.",
+    "study_metadata_not_found": "Study metadata or its paper was not found.",
+    "study_metadata_extraction_failed": "Study metadata extraction failed.",
     "unexpected_error": "Unexpected command failure.",
     "validation_error": "Input failed validation.",
 }
@@ -564,6 +569,40 @@ class LibraryImportListViewV1(_StrictModel):
     jobs: list[LibraryImportJobSummary] = Field(default_factory=list)
 
 
+class StudyMetadataViewV1(_StrictModel):
+    schema_version: Literal["study-metadata-v1"] = "study-metadata-v1"
+    id: str | None = None
+    paper_id: int
+    source_kind: str = "none"
+    domain_profile: str
+    domain_profile_version: str
+    prompt_template_version: str = "study-metadata-v1"
+    content_hash: str | None = None
+    cache_key: str | None = None
+    status: str = "unknown"
+    field_count: int = 0
+    grounded_field_count: int = 0
+    rejected_count: int = 0
+    conflict_count: int = 0
+    unknown_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
+    fields: list[dict[str, Any]] = Field(default_factory=list)
+    cached: bool = False
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class StudyMetadataListViewV1(_StrictModel):
+    schema_version: Literal["study-metadata-list-v1"] = "study-metadata-list-v1"
+    records: list[dict[str, Any]] = Field(default_factory=list)
+    total: int = 0
+
+
+class StudyMetadataExtractionViewV1(_StrictModel):
+    schema_version: Literal["study-metadata-extraction-v1"] = "study-metadata-extraction-v1"
+    metadata: dict[str, Any]
+
+
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "cli-json-v1": CliEnvelope,
     "run-summary-v1": RunSummaryV1,
@@ -604,6 +643,9 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "library-export-v1": LibraryExportViewV1,
     "library-import-job-v1": LibraryImportJobViewV1,
     "library-import-list-v1": LibraryImportListViewV1,
+    "study-metadata-v1": StudyMetadataViewV1,
+    "study-metadata-list-v1": StudyMetadataListViewV1,
+    "study-metadata-extraction-v1": StudyMetadataExtractionViewV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
@@ -963,3 +1005,26 @@ def build_library_import_list_contract(
     jobs: Sequence[LibraryImportJobSummary],
 ) -> LibraryImportListViewV1:
     return LibraryImportListViewV1(jobs=list(jobs))
+
+
+def build_study_metadata_contract(metadata: StudyMetadataView) -> StudyMetadataViewV1:
+    payload = metadata.model_dump(mode="json")
+    payload.pop("schema_version", None)
+    return StudyMetadataViewV1.model_validate(payload)
+
+
+def build_study_metadata_list_contract(
+    records: Sequence[StudyMetadataView],
+) -> StudyMetadataListViewV1:
+    return StudyMetadataListViewV1(
+        records=[build_study_metadata_contract(item).model_dump(mode="json") for item in records],
+        total=len(records),
+    )
+
+
+def build_study_metadata_extraction_contract(
+    metadata: StudyMetadataView,
+) -> StudyMetadataExtractionViewV1:
+    return StudyMetadataExtractionViewV1(
+        metadata=metadata.model_dump(mode="json"),
+    )

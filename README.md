@@ -247,6 +247,13 @@ uv run synapse library export <collection-id> --format ris --output ./library.ri
 uv run synapse library imports --json
 uv run synapse library show-import <job-id> --json
 
+# Grounded study design/quality metadata (deterministic fallback by default)
+uv run synapse study-metadata extract <paper-id> --domain-profile biomedical --json
+uv run synapse study-metadata show <paper-id> --json
+uv run synapse study-metadata list --state conflict --field sample_size --json
+uv run synapse corpus extract-metadata <document-id> --domain-profile engineering --json
+uv run synapse study-metadata extract <paper-id> --use-llm --json
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -494,6 +501,40 @@ calls:
 - Migration `0019` adds the connector provenance tables; workspace/library
   export/import includes them, and collection deletion clears/deletes
   collection membership while retaining global import job audit history.
+
+## Study Design and Quality Metadata
+
+P2.1 adds optional, span-grounded study design/quality metadata without changing
+existing runs or reports when metadata is absent:
+
+- Migration `0020` adds `study_metadata_records`, `study_metadata_fields`, and
+  `study_metadata_evidence` with cache/idempotency keys over paper content,
+  profile/version, prompt/schema version, and extraction mode.
+- Extracted fields cover `study_type`, `model_population`,
+  `intervention_exposure`, `sample_size`, `endpoints`, `limitations`, and
+  `publication_type`. Values are deterministic-normalized (categorical
+  snake_case, sample-size integer/range parsing, sorted endpoint/limitation
+  lists) and validated against profile allowed vocabularies.
+- Every grounded field must resolve to an exact or normalized quote span in a
+  referenced chunk (or abstract fallback chunk). Ungrounded/unknown-field/invalid
+  value candidates are rejected with warning codes such as
+  `ungrounded_study_field`, `invalid_study_type`, and `invalid_sample_size`.
+- Aggregation is deterministic and conservative: absent fields are explicit
+  `not_reported`, incompatible values across chunks become `conflict` with
+  sorted candidates and all evidence, and compatible evidence merges spans.
+- `study-metadata extract` and `corpus extract-metadata` default to offline
+  deterministic profile-pattern fallback; `--use-llm` is explicit opt-in with
+  bounded batches and untrusted-text/strict-schema prompt instructions. Empty
+  LLM results fall back to grounded patterns with an explicit warning.
+- Original publication/item metadata can supply an explicit
+  `publication_type` fallback (`metadata_fallback`) without fabricating quotes.
+- Evidence trail document views optionally include a compact study-metadata
+  summary; workspace/library export/import includes the new tables; the
+  dashboard Corpus document panel shows fields/states/quotes and supports
+  fallback extraction.
+- Confidence scoring adds an optional profile-configurable `study_quality`
+  component with explicit inputs/penalties; it is disabled by default so
+  existing scores/rubrics remain unchanged unless enabled in a profile.
 
 ## Dashboard
 
@@ -851,8 +892,9 @@ for `--json` output:
   `claim-history-v1`, `claim-sync-v1`, `claim-reconcile-v1`,
   `alert-baseline-v1`, `alert-comparison-v1`, `alert-record-v1`,
   `alert-list-v1`, `alert-mutation-v1`, `library-import-v1`,
-  `library-export-v1`, `library-import-job-v1`, and
-  `library-import-list-v1`.
+  `library-export-v1`, `library-import-job-v1`,
+  `library-import-list-v1`, `study-metadata-v1`,
+  `study-metadata-list-v1`, and `study-metadata-extraction-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1281,6 +1323,7 @@ src/synapse/
 │   ├── claims.py         # shared claim verification/aggregation and biomedical claim stage
 │   ├── alerts.py         # deterministic alert snapshot hashing and delta classification
 │   ├── library_formats.py # deterministic BibTeX/RIS/Zotero parsers, writers, sidecars
+│   ├── study_metadata.py # grounded study metadata models, verification, aggregation, fallback
 │   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
@@ -1332,6 +1375,7 @@ src/synapse/
 │   ├── claim_ledger.py # project claim ledger, links, transitions, history
 │   ├── alerts.py      # deterministic alert baselines, comparisons, and feed service
 │   ├── library_connectors.py # BibTeX/RIS/Zotero/PDF-folder import, dedupe, and export
+│   ├── study_metadata.py # study metadata extraction/caching service and views
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import

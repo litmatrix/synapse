@@ -273,6 +273,19 @@
           "default": null,
           "title": "Side"
         },
+        "study_metadata": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Study Metadata"
+        },
         "title": {
           "default": "",
           "title": "Title",

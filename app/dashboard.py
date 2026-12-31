@@ -809,6 +809,23 @@ def _render_evidence_trail_view(view: EvidenceTrailView) -> None:
                     if document.year is not None:
                         doc_parts.append(f"year={document.year}")
                     lines.append("Document: " + " · ".join(doc_parts))
+                    if document.study_metadata:
+                        metadata = document.study_metadata
+                        field_parts = []
+                        for field in metadata.get("fields") or []:
+                            if not isinstance(field, dict):
+                                continue
+                            field_name = field.get("field_name", "?")
+                            state = field.get("state", "?")
+                            if state == "reported" and field.get("value_text"):
+                                field_parts.append(f"{field_name}={field.get('value_text')}")
+                            else:
+                                field_parts.append(f"{field_name}:{state}")
+                        lines.append(
+                            f"Study metadata: status={metadata.get('status')} · "
+                            f"source={metadata.get('source_kind')} · "
+                            + ("; ".join(field_parts) or "none")
+                        )
                 if record.graph is not None and record.graph != root.graph:
                     graph = record.graph
                     graph_parts = []
@@ -2138,6 +2155,67 @@ def _render_corpus_documents(service: LocalCorpusService) -> list[LocalDocumentS
             ],
             hide_index=True,
         )
+    with st.expander("Study design and quality metadata"):
+        metadata_profile = st.text_input(
+            "Study metadata domain profile",
+            value="engineering",
+            key="corpus_metadata_profile",
+        )
+        study_view = None
+        if st.button("Extract study metadata", key="corpus_extract_metadata_button"):
+            try:
+                study_view = service.extract_document_study_metadata(
+                    selected_id,
+                    domain_profile=metadata_profile.strip() or "engineering",
+                    fallback_only=True,
+                )
+            except Exception as exc:
+                st.error(f"Could not extract study metadata: {exc}")
+            else:
+                st.success(
+                    f"Study metadata {study_view.status}: grounded "
+                    f"{study_view.grounded_field_count}, conflicts "
+                    f"{study_view.conflict_count}, unknown {study_view.unknown_count}."
+                )
+        if study_view is None:
+            try:
+                study_view = service.get_document_study_metadata(selected_id)
+            except Exception as exc:
+                st.error(f"Could not load study metadata: {exc}")
+                study_view = None
+        if study_view is not None:
+            st.caption(
+                f"Status `{study_view.status}` · source `{study_view.source_kind}` · "
+                f"profile `{study_view.domain_profile}:{study_view.domain_profile_version}` · "
+                f"grounded {study_view.grounded_field_count} · conflicts "
+                f"{study_view.conflict_count} · unknown {study_view.unknown_count} · "
+                f"rejected {study_view.rejected_count}"
+            )
+            st.dataframe(
+                [
+                    {
+                        "Field": field.field_name,
+                        "State": field.state,
+                        "Value": field.value_text
+                        or (
+                            ", ".join(
+                                str(item.get("value_text")) for item in field.conflict_candidates
+                            )
+                            if field.state == "conflict"
+                            else "-"
+                        ),
+                        "Confidence": round(field.confidence, 3),
+                        "Source": field.source_kind,
+                        "Quotes": len(field.evidence),
+                        "Quote": field.evidence[0].quote if field.evidence else "-",
+                        "Chunk": field.evidence[0].chunk_index if field.evidence else None,
+                    }
+                    for field in study_view.fields
+                ],
+                hide_index=True,
+            )
+            for warning in study_view.warnings:
+                st.warning(warning)
     return documents
 
 

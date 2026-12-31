@@ -88,6 +88,9 @@ _TABLE_ORDER: tuple[str, ...] = (
     "entity_aliases",
     "papers",
     "paper_bibliographic_metadata",
+    "study_metadata_records",
+    "study_metadata_fields",
+    "study_metadata_evidence",
     "document_sections",
     "document_chunks",
     "document_references",
@@ -582,6 +585,48 @@ def _include_local_run_documents(
             _include_document_children(session, records, extra, stats)
 
 
+def _include_study_metadata(
+    session: Session,
+    records: dict[str, list[dict[str, Any]]],
+    stats: dict[str, int],
+) -> None:
+    paper_ids = sorted(
+        {int(paper["id"]) for paper in records.get("papers", []) if paper.get("id") is not None}
+    )
+    if not paper_ids:
+        return
+    record_rows = _fetch(
+        session,
+        "study_metadata_records",
+        where=_models.StudyMetadataRecord.paper_id.in_(paper_ids),
+    )
+    if not record_rows:
+        return
+    records["study_metadata_records"] = _serialize_rows(
+        "study_metadata_records", record_rows, stats, include_raw_cache=False
+    )
+    record_ids = sorted(str(row.id) for row in record_rows)
+    field_rows = _fetch(
+        session,
+        "study_metadata_fields",
+        where=_models.StudyMetadataField.record_id.in_(record_ids),
+    )
+    if field_rows:
+        records["study_metadata_fields"] = _serialize_rows(
+            "study_metadata_fields", field_rows, stats, include_raw_cache=False
+        )
+        field_ids = sorted(str(row.id) for row in field_rows)
+        evidence_rows = _fetch(
+            session,
+            "study_metadata_evidence",
+            where=_models.StudyMetadataEvidence.field_id.in_(field_ids),
+        )
+        if evidence_rows:
+            records["study_metadata_evidence"] = _serialize_rows(
+                "study_metadata_evidence", evidence_rows, stats, include_raw_cache=False
+            )
+
+
 def _include_http_cache(
     session: Session,
     records: dict[str, list[dict[str, Any]]],
@@ -997,6 +1042,7 @@ def _collect_library(
                 "local_runs", rows, stats, include_raw_cache=False
             )
         _include_local_run_documents(session, records, stats)
+    _include_study_metadata(session, records, stats)
     if include_run_metadata:
         _include_run_details(session, records, stats)
     _include_entities_for_runs(session, records, stats)
@@ -1110,6 +1156,7 @@ def export_run(
                 records["notes"] = _serialize_rows("notes", notes, stats, include_raw_cache=False)
             _include_entities_for_runs(session, records, stats)
             _included_papers(session, records, stats)
+            _include_study_metadata(session, records, stats)
             selected_run_kind: Literal["pipeline", "local"] = "pipeline"
         else:
             if local_run is None:
@@ -1121,6 +1168,7 @@ def export_run(
             if notes:
                 records["notes"] = _serialize_rows("notes", notes, stats, include_raw_cache=False)
             _include_local_run_documents(session, records, stats)
+            _include_study_metadata(session, records, stats)
             selected_run_kind = "local"
         if include_raw_cache:
             _include_http_cache(session, records, stats)
