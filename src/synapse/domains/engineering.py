@@ -9,6 +9,8 @@ from synapse.domains.base import (
     DomainProfile,
     RelationSpec,
     ScoringProfile,
+    StudyFallbackPattern,
+    StudyMetadataSpec,
     ValidationSectionSpec,
     ValidationTemplate,
 )
@@ -133,5 +135,54 @@ ENGINEERING_PROFILE = DomainProfile(
         },
         critic_issue_penalties={"high": 0.25, "medium": 0.10, "low": 0.02},
         bridge_scoring_version="engineering-graph-v1",
+    ),
+    study_metadata=StudyMetadataSpec(
+        study_types=(
+            "experiment",
+            "simulation",
+            "benchmark",
+            "case_study",
+            "field_test",
+            "technical_report",
+            "other",
+        ),
+        publication_types=(
+            "journal_article",
+            "review",
+            "conference_paper",
+            "technical_report",
+            "preprint",
+            "book_chapter",
+            "other",
+        ),
+        fallback_patterns=(
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)\bsimulation\b",
+                value="simulation",
+            ),
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)\bbenchmark(?:ing)?\b",
+                value="benchmark",
+            ),
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)\bfield test\b",
+                value="field_test",
+            ),
+            StudyFallbackPattern(
+                field_name="sample_size",
+                pattern=r"(?i)\bn\s*=\s*(\d{1,6})\b",
+                value="",
+                confidence=0.7,
+            ),
+            StudyFallbackPattern(
+                field_name="limitations",
+                pattern=r"(?i)limitations?[^.]{3,200}\.",
+                value="",
+                confidence=0.5,
+            ),
+        ),
     ),
 )

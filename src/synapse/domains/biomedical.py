@@ -16,6 +16,8 @@ from synapse.domains.base import (
     DomainProfile,
     RelationSpec,
     ScoringProfile,
+    StudyFallbackPattern,
+    StudyMetadataSpec,
     ValidationSectionSpec,
     ValidationTemplate,
 )
@@ -112,5 +114,74 @@ BIOMEDICAL_PROFILE = DomainProfile(
         novelty_weights=dict(NOVELTY_WEIGHTS),
         critic_issue_penalties={"high": 0.25, "medium": 0.10, "low": 0.02},
         bridge_scoring_version=SCORING_VERSION,
+    ),
+    study_metadata=StudyMetadataSpec(
+        study_types=(
+            "randomized_controlled_trial",
+            "cohort_study",
+            "case_control_study",
+            "cross_sectional_study",
+            "case_report",
+            "in_vivo_animal",
+            "in_vitro_cell",
+            "systematic_review",
+            "meta_analysis",
+            "computational_model",
+            "other",
+        ),
+        publication_types=(
+            "journal_article",
+            "review",
+            "clinical_trial",
+            "case_report",
+            "preprint",
+            "conference_paper",
+            "book_chapter",
+            "other",
+        ),
+        fallback_patterns=(
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)randomi[sz]ed controlled trial",
+                value="randomized_controlled_trial",
+            ),
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)\bcohort study\b",
+                value="cohort_study",
+            ),
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)\bin vitro\b",
+                value="in_vitro_cell",
+            ),
+            StudyFallbackPattern(
+                field_name="study_type",
+                pattern=r"(?i)\bin vivo\b",
+                value="in_vivo_animal",
+            ),
+            StudyFallbackPattern(
+                field_name="publication_type",
+                pattern=r"(?i)\bsystematic review\b",
+                value="systematic_review",
+            ),
+            StudyFallbackPattern(
+                field_name="publication_type",
+                pattern=r"(?i)\bmeta-analysis\b",
+                value="meta_analysis",
+            ),
+            StudyFallbackPattern(
+                field_name="sample_size",
+                pattern=r"(?i)\bn\s*=\s*(\d{1,6})\b",
+                value="",
+                confidence=0.7,
+            ),
+            StudyFallbackPattern(
+                field_name="limitations",
+                pattern=r"(?i)limitations?[^.]{3,200}\.",
+                value="",
+                confidence=0.5,
+            ),
+        ),
     ),
 )
