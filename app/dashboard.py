@@ -5,8 +5,6 @@ This module is intentionally a thin rendering layer over ``synapse.services``.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import streamlit as st
 
 from synapse.services import (
@@ -3299,16 +3297,20 @@ def _render_library_connectors_section(
         st.markdown("#### Export collection")
         export_col1, export_col2 = st.columns(2)
         with export_col1:
+            export_collection_ids = [item.id for item in collections]
+            if (
+                export_collection_ids
+                and st.session_state.get("library_export_collection_selector")
+                not in export_collection_ids
+            ):
+                st.session_state["library_export_collection_selector"] = (
+                    selected_collection_id
+                    if selected_collection_id in export_collection_ids
+                    else export_collection_ids[0]
+                )
             export_collection_id = st.selectbox(
                 "Collection to export",
-                options=[item.id for item in collections],
-                index=(
-                    [item.id for item in collections].index(selected_collection_id)
-                    if selected_collection_id in [item.id for item in collections]
-                    else 0
-                )
-                if collections
-                else None,
+                options=export_collection_ids,
                 format_func=lambda cid: next(
                     (item.name for item in collections if item.id == cid), str(cid)
                 ),
@@ -3350,14 +3352,15 @@ def _render_library_connectors_section(
                 if export_result.sidecar_path:
                     st.caption(f"Sidecar: {export_result.sidecar_path}")
                 try:
-                    export_bytes = Path(export_result.output_path).read_bytes()
+                    with open(export_result.output_path, "rb") as export_file:
+                        export_bytes = export_file.read()
                 except OSError:
                     export_bytes = b""
                 if export_bytes:
                     st.download_button(
                         "Download export",
                         data=export_bytes,
-                        file_name=Path(export_result.output_path).name,
+                        file_name=export_result.output_path.rsplit("/", 1)[-1],
                         key="library_export_download_button",
                     )
                 for warning in export_result.warnings:
