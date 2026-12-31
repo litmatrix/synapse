@@ -14,6 +14,7 @@ from synapse.domains.base import (
     NoveltyScoringSpec,
     ScoringProfile,
     ScoringThresholds,
+    StudyQualityScoringSpec,
 )
 
 CONFIDENCE_RUBRIC_VERSION: Literal["confidence-rubric-v1"] = "confidence-rubric-v1"
@@ -115,6 +116,72 @@ def resolve_novelty_thresholds(
     return resolved_novel, resolved_semi
 
 
+def _study_field_states(study_metadata: Any) -> dict[str, str]:
+    if study_metadata is None:
+        return {}
+    if isinstance(study_metadata, dict):
+        if isinstance(study_metadata.get("fields"), list):
+            study_metadata = study_metadata["fields"]
+        else:
+            return {
+                str(key): str(value)
+                for key, value in study_metadata.items()
+                if isinstance(value, str)
+            }
+    if hasattr(study_metadata, "fields"):
+        study_metadata = study_metadata.fields
+    if isinstance(study_metadata, (str, bytes)) or not isinstance(study_metadata, Sequence):
+        return {}
+    states: dict[str, str] = {}
+    for item in study_metadata:
+        if isinstance(item, dict):
+            name = item.get("field_name")
+            state = item.get("state")
+        else:
+            name = getattr(item, "field_name", None)
+            state = getattr(item, "state", None)
+        if isinstance(name, str) and isinstance(state, str):
+            states[name] = state
+    return states
+
+
+def _study_quality_component(
+    study_metadata: Any,
+    spec: StudyQualityScoringSpec,
+) -> tuple[float, dict[str, Any], str]:
+    states = _study_field_states(study_metadata)
+    required = list(spec.required_fields) if spec.required_fields else sorted(states)
+    if not required:
+        required = ["study_type", "model_population", "sample_size", "endpoints"]
+    field_scores: dict[str, float] = {}
+    resolved_states: dict[str, str] = {}
+    for field_name in required:
+        state = states.get(field_name, "not_reported")
+        resolved_states[field_name] = state
+        if state == "reported":
+            field_scores[field_name] = 1.0
+        else:
+            penalty = spec.penalties.get(state, spec.penalties.get("not_reported", 0.0))
+            field_scores[field_name] = max(0.0, 1.0 - penalty)
+    value = sum(field_scores.values()) / len(field_scores) if field_scores else 0.0
+    conflict_count = sum(1 for state in states.values() if state == "conflict")
+    unknown_count = sum(1 for state in states.values() if state in {"unknown", "not_reported"})
+    inputs: dict[str, Any] = {
+        "required_fields": required,
+        "field_states": resolved_states,
+        "field_scores": field_scores,
+        "penalties": dict(spec.penalties),
+        "reported_field_count": sum(1 for state in states.values() if state == "reported"),
+        "conflict_count": conflict_count,
+        "unknown_count": unknown_count,
+    }
+    explanation = (
+        "Mean of required study-metadata field scores: reported=1.0, unknown/conflict/"
+        "not_reported penalized per profile study_quality penalties."
+    )
+    return value, inputs, explanation
+
+
 def compute_confidence_score(
     *,
     paper_count_a: int,
@@ -124,11 +191,21 @@ def compute_confidence_score(
     critic: CritiqueOutput,
     verified_pmids: Collection[str] | None = None,
     scoring_profile: ScoringProfile | None = None,
+    study_metadata: Any | None = None,
 ) -> ConfidenceBreakdown:
     """Compute the confidence breakdown from verified synthesis inputs."""
     weights = (
         scoring_profile.confidence_weights if scoring_profile is not None else CONFIDENCE_WEIGHTS
     )
+    study_quality_spec = (
+        scoring_profile.study_quality if scoring_profile is not None else StudyQualityScoringSpec()
+    )
+    study_quality_enabled = study_quality_spec.enabled and study_quality_spec.weight > 0.0
+    effective_weights = dict(weights)
+    if study_quality_enabled:
+        base_scale = 1.0 - study_quality_spec.weight
+        effective_weights = {name: weight * base_scale for name, weight in weights.items()}
+        effective_weights["study_quality"] = study_quality_spec.weight
     penalties = (
         scoring_profile.critic_issue_penalties if scoring_profile is not None else _ISSUE_PENALTIES
     )
@@ -242,7 +319,12 @@ def compute_confidence_score(
             "Critic verdict base minus severity-weighted issue penalties.",
         ),
     ]
-    components, score = _finalize(raw_components, weights)
+    if study_quality_enabled:
+        study_value, study_inputs, study_explanation = _study_quality_component(
+            study_metadata, study_quality_spec
+        )
+        raw_components.append(("study_quality", study_value, study_inputs, study_explanation))
+    components, score = _finalize(raw_components, effective_weights)
     return ConfidenceBreakdown(
         score=score,
         rubric_version=rubric_version,
