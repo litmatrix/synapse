@@ -244,6 +244,37 @@ paper/run deletion retains historical alerts. Workspace/library export/import
 includes the tables. CLI `synapse alerts ...` and `synapse audit diff` plus the
 dashboard **Alerts** tab expose baseline/compare/feed/review workflows.
 
+## Library import/export connectors
+
+`core/library_formats.py` provides deterministic pure-Python BibTeX, RIS, and
+Zotero-compatible JSON parsers/writers plus versioned `library-connector-v1`
+sidecar metadata. Parsers normalize DOI/PMID/authors/years, support encoding
+fallback, emit warning-bearing records for malformed/partial entries, and render
+stable output with keywords/tags and metadata fields.
+
+`services/library_connectors.py` implements idempotent import/export:
+
+- Dedupe resolves existing papers by normalized DOI, PMID, title+abstract
+  content hash, then deterministic imported source key; identifier/title
+  conflicts become reported `conflict` entries instead of silent overwrites.
+- Import jobs and per-entry provenance are persisted in migration `0019` tables
+  `library_import_jobs` and `library_import_entries`; original bibliographic
+  fields are stored in `paper_bibliographic_metadata` (papers remain
+  `PaperSource.MANUAL` with deterministic `import:<format>:<hash>` source IDs).
+- Repeated imports reuse existing paper/saved-paper/membership/tag/note records.
+  BibTeX/RIS exports emit a deterministic sidecar preserving collection
+  membership, collection/paper tags, and notes; Zotero JSON preserves them in
+  envelope/tag fields.
+- PDF/document-folder import deterministically walks files, reuses
+  `LocalCorpusService` parsing (no LLM/network), dedupes identical bytes by
+  content SHA-256, and merges parsed DOI/PMID matches into an existing
+  bibliographic paper when the target has no document content; otherwise it
+  records a conflict.
+- Export archives include connector tables and referenced papers; collection
+  deletion sets import-job `collection_id` to null while retaining audit history.
+  CLI `synapse library import/export/imports/show-import` and the dashboard
+  Library connector section expose the workflow.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical
