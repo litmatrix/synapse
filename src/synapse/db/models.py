@@ -1214,6 +1214,95 @@ class StudyMetadataEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class EvidenceQualityAssessment(Base):
+    __tablename__ = "evidence_quality_assessments"
+    __table_args__ = (
+        CheckConstraint(
+            "reliability_level IN ('high','moderate','low','unknown')",
+            name="valid_reliability_level",
+        ),
+        UniqueConstraint("paper_id", "scoring_profile_hash", "inputs_hash"),
+        Index("ix_evidence_quality_assessments_paper_id", "paper_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    profile_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    scoring_profile_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    inputs_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False)
+    reliability_level: Mapped[str] = mapped_column(String(16), nullable=False)
+    components: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    missing_inputs: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ConflictSeverityAssessment(Base):
+    __tablename__ = "conflict_severity_assessments"
+    __table_args__ = (
+        CheckConstraint(
+            "target_kind IN ('pattern','pair','hypothesis')",
+            name="valid_target_kind",
+        ),
+        CheckConstraint(
+            "severity IN ('none','low','moderate','high','critical')",
+            name="valid_severity",
+        ),
+        UniqueConstraint("target_kind", "target_id", "scoring_profile_hash", "inputs_hash"),
+        Index("ix_conflict_severity_assessments_target", "target_kind", "target_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    target_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    subject_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scope_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    profile_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    scoring_profile_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    inputs_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    severity_score: Mapped[float] = mapped_column(Float, nullable=False)
+    support_score: Mapped[float] = mapped_column(Float, nullable=False)
+    oppose_score: Mapped[float] = mapped_column(Float, nullable=False)
+    components: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    disagreement_summary: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    missing_inputs: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class FalsificationSummary(Base):
+    __tablename__ = "falsification_summaries"
+    __table_args__ = (
+        CheckConstraint(
+            "subject_kind IN ('hypothesis','pattern','conflict','paper')",
+            name="valid_subject_kind",
+        ),
+        UniqueConstraint("subject_kind", "subject_id", "scoring_profile_hash", "inputs_hash"),
+        Index("ix_falsification_summaries_subject", "subject_kind", "subject_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    subject_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    subject_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    scope_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    scoring_profile_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    inputs_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    conclusion: Mapped[str] = mapped_column(Text, nullable=False)
+    signals: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    anchors: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    inputs: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class AgentAuditEvent(Base):
     """Audit metadata for one authenticated MCP/HTTP/agent tool invocation."""
 
