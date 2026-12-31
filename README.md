@@ -254,6 +254,12 @@ uv run synapse study-metadata list --state conflict --field sample_size --json
 uv run synapse corpus extract-metadata <document-id> --domain-profile engineering --json
 uv run synapse study-metadata extract <paper-id> --use-llm --json
 
+# Evidence calibration, conflict severity, and falsification signals (offline)
+uv run synapse calibration quality <paper-id> --json
+uv run synapse calibration conflicts <local-run-id> --local --json
+uv run synapse calibration falsification <hypothesis-or-run-id> [--local] --json
+uv run synapse calibration show <paper-id> --json
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -535,6 +541,37 @@ existing runs or reports when metadata is absent:
 - Confidence scoring adds an optional profile-configurable `study_quality`
   component with explicit inputs/penalties; it is disabled by default so
   existing scores/rubrics remain unchanged unless enabled in a profile.
+
+## Evidence Calibration and Conflict Severity
+
+P2.2 adds profile-declarative, deterministic evidence reliability weighting,
+conflict severity, and falsification summaries:
+
+- `EvidenceCalibrationSpec`, `ConflictSeveritySpec`, and `FalsificationSpec` on
+  `ScoringProfile` declare all input weights/penalties/thresholds; defaults keep
+  existing confidence scores unchanged until enabled/overridden.
+- Per-paper evidence quality combines P2.1 study metadata states/types, source
+  type and publication-type weights, explicit reference-year recency half-life,
+  retraction/erratum status normalized from ingestion/library metadata, and
+  available citation-graph/document-reference context. Missing/unknown inputs
+  are explicitly listed and penalized, and every component exposes its inputs,
+  weight, contribution, and explanation.
+- Contradiction conflicts are calibrated into `none`/`low`/`moderate`/`high`/
+  `critical` severity with profile-weighted side quality, balance, breadth,
+  metadata-conflict bonus, retraction/unknown penalties, deterministic support/
+  oppose scores, strongest-evidence references, and disagreement summaries.
+- Optional `evidence_calibration` confidence component uses calibrated quality
+  assessments with explicit component inputs; profile overrides change scores
+  and fingerprints deterministically.
+- Deterministic falsification summaries produce ordered, bounded "what would
+  change this conclusion" signals from confidence-drop thresholds, conflict
+  severity, retracted/missing/low-quality sources, unknown study fields, and
+  linked validation-plan falsification criteria — no LLM calls.
+- Migration `0021` adds `evidence_quality_assessments`,
+  `conflict_severity_assessments`, and `falsification_summaries` with input-hash
+  idempotency. Workspace/library export imports the tables. CLI
+  `synapse calibration quality|conflicts|falsification|show` and the dashboard
+  Evidence Trail/Corpus calibration panels expose breakdowns and provenance.
 
 ## Dashboard
 
@@ -894,7 +931,9 @@ for `--json` output:
   `alert-list-v1`, `alert-mutation-v1`, `library-import-v1`,
   `library-export-v1`, `library-import-job-v1`,
   `library-import-list-v1`, `study-metadata-v1`,
-  `study-metadata-list-v1`, and `study-metadata-extraction-v1`.
+  `study-metadata-list-v1`, `study-metadata-extraction-v1`,
+  `evidence-quality-v1`, `conflict-severity-v1`,
+  `falsification-summary-v1`, and `evidence-calibration-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1324,6 +1363,7 @@ src/synapse/
 │   ├── alerts.py         # deterministic alert snapshot hashing and delta classification
 │   ├── library_formats.py # deterministic BibTeX/RIS/Zotero parsers, writers, sidecars
 │   ├── study_metadata.py # grounded study metadata models, verification, aggregation, fallback
+│   ├── evidence_calibration.py # quality, conflict severity, falsification calibration
 │   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
@@ -1376,6 +1416,7 @@ src/synapse/
 │   ├── alerts.py      # deterministic alert baselines, comparisons, and feed service
 │   ├── library_connectors.py # BibTeX/RIS/Zotero/PDF-folder import, dedupe, and export
 │   ├── study_metadata.py # study metadata extraction/caching service and views
+│   ├── calibration.py # evidence quality, conflict severity, falsification service
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import

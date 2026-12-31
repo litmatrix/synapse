@@ -215,6 +215,149 @@ class StudyQualityScoringSpec(_StrictModel):
         return value
 
 
+class EvidenceCalibrationSpec(_StrictModel):
+    """Profile-configurable per-paper evidence quality calibration inputs and weights."""
+
+    enabled: bool = False
+    weight: float = Field(default=0.0, ge=0.0, le=1.0)
+    reference_year: int | None = Field(default=None, ge=1800, le=2200)
+    study_metadata_weight: float = Field(default=0.40, ge=0.0)
+    source_type_weight: float = Field(default=0.20, ge=0.0)
+    recency_weight: float = Field(default=0.15, ge=0.0)
+    retraction_weight: float = Field(default=0.15, ge=0.0)
+    citation_context_weight: float = Field(default=0.10, ge=0.0)
+    source_type_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "pubmed": 1.0,
+            "europepmc": 0.95,
+            "semanticscholar": 0.90,
+            "openalex": 0.85,
+            "manual": 0.65,
+        }
+    )
+    publication_type_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "journal_article": 1.0,
+            "clinical_trial": 1.0,
+            "systematic_review": 0.95,
+            "meta_analysis": 0.95,
+            "review": 0.85,
+            "conference_paper": 0.80,
+            "technical_report": 0.75,
+            "book_chapter": 0.70,
+            "preprint": 0.55,
+            "case_report": 0.50,
+            "other": 0.50,
+        }
+    )
+    study_types_weight: dict[str, float] = Field(
+        default_factory=lambda: {
+            "randomized_controlled_trial": 1.0,
+            "systematic_review": 0.95,
+            "meta_analysis": 0.95,
+            "cohort_study": 0.85,
+            "case_control_study": 0.80,
+            "cross_sectional_study": 0.70,
+            "in_vivo_animal": 0.70,
+            "in_vitro_cell": 0.60,
+            "case_report": 0.50,
+            "computational_model": 0.55,
+            "experiment": 0.80,
+            "simulation": 0.60,
+            "benchmark": 0.70,
+            "field_test": 0.85,
+            "other": 0.50,
+        }
+    )
+    recency_half_life_years: float = Field(default=10.0, gt=0.0)
+    unknown_year_penalty: float = Field(default=0.25, ge=0.0, le=1.0)
+    retracted_penalty: float = Field(default=0.85, ge=0.0, le=1.0)
+    erratum_penalty: float = Field(default=0.20, ge=0.0, le=1.0)
+    unknown_retraction_penalty: float = Field(default=0.05, ge=0.0, le=1.0)
+    missing_study_metadata_penalty: float = Field(default=0.25, ge=0.0, le=1.0)
+    missing_source_penalty: float = Field(default=0.20, ge=0.0, le=1.0)
+    citation_context_scale: float = Field(default=10.0, gt=0.0)
+    missing_citation_context_penalty: float = Field(default=0.15, ge=0.0, le=1.0)
+    unknown_penalty: float = Field(default=0.20, ge=0.0, le=1.0)
+    high_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
+    moderate_threshold: float = Field(default=0.60, ge=0.0, le=1.0)
+    low_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
+
+    @field_validator(
+        "source_type_weights",
+        "publication_type_weights",
+        "study_types_weight",
+    )
+    @classmethod
+    def _validate_calibration_maps(cls, value: dict[str, float]) -> dict[str, float]:
+        if not value:
+            raise ValueError("calibration weight maps must not be empty")
+        for key, score in value.items():
+            if score < 0.0 or score > 1.0:
+                raise ValueError(f"calibration weight for {key!r} must be between 0 and 1")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_calibration_spec(self) -> EvidenceCalibrationSpec:
+        total = (
+            self.study_metadata_weight
+            + self.source_type_weight
+            + self.recency_weight
+            + self.retraction_weight
+            + self.citation_context_weight
+        )
+        if total <= 0.0:
+            raise ValueError("evidence calibration component weights must sum to a positive value")
+        if not (self.low_threshold <= self.moderate_threshold <= self.high_threshold):
+            raise ValueError("calibration thresholds must satisfy low <= moderate <= high")
+        return self
+
+
+class ConflictSeveritySpec(_StrictModel):
+    """Profile-configurable declarative weights and thresholds for conflict severity."""
+
+    quality_weight: float = Field(default=0.45, ge=0.0)
+    balance_weight: float = Field(default=0.30, ge=0.0)
+    breadth_weight: float = Field(default=0.15, ge=0.0)
+    metadata_conflict_weight: float = Field(default=0.10, ge=0.0)
+    retraction_penalty: float = Field(default=0.20, ge=0.0, le=1.0)
+    unknown_penalty: float = Field(default=0.10, ge=0.0, le=1.0)
+    low_threshold: float = Field(default=0.20, ge=0.0, le=1.0)
+    moderate_threshold: float = Field(default=0.40, ge=0.0, le=1.0)
+    high_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
+    critical_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    breadth_cap: int = Field(default=2, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_severity_spec(self) -> ConflictSeveritySpec:
+        total = (
+            self.quality_weight
+            + self.balance_weight
+            + self.breadth_weight
+            + self.metadata_conflict_weight
+        )
+        if total <= 0.0:
+            raise ValueError("conflict severity component weights must sum to a positive value")
+        if not (
+            self.low_threshold
+            <= self.moderate_threshold
+            <= self.high_threshold
+            <= self.critical_threshold
+        ):
+            raise ValueError("conflict severity thresholds must be ordered")
+        return self
+
+
+class FalsificationSpec(_StrictModel):
+    """Profile-configurable deterministic falsification summary settings."""
+
+    enabled: bool = True
+    confidence_drop_threshold: float = Field(default=10.0, ge=0.0, le=100.0)
+    high_quality_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
+    severity_trigger: str = Field(default="high")
+    max_signals: int = Field(default=10, ge=1, le=50)
+
+
 class ScoringProfile(_StrictModel):
     """Configurable scoring dimensions, specs, thresholds, and penalties."""
 
@@ -229,6 +372,9 @@ class ScoringProfile(_StrictModel):
     confidence_spec: ConfidenceScoringSpec = Field(default_factory=ConfidenceScoringSpec)
     novelty_spec: NoveltyScoringSpec = Field(default_factory=NoveltyScoringSpec)
     study_quality: StudyQualityScoringSpec = Field(default_factory=StudyQualityScoringSpec)
+    evidence_calibration: EvidenceCalibrationSpec = Field(default_factory=EvidenceCalibrationSpec)
+    conflict_severity: ConflictSeveritySpec = Field(default_factory=ConflictSeveritySpec)
+    falsification: FalsificationSpec = Field(default_factory=FalsificationSpec)
     thresholds: ScoringThresholds = Field(default_factory=ScoringThresholds)
 
     @field_validator("confidence_weights", "novelty_weights", "critic_issue_penalties")

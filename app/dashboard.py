@@ -10,6 +10,7 @@ import streamlit as st
 from synapse.services import (
     ALERT_KINDS,
     AlertService,
+    CalibrationService,
     CitationMapCluster,
     CitationMapEdge,
     CitationMapNode,
@@ -34,6 +35,7 @@ from synapse.services import (
     RunProgress,
     RunRequest,
     create_alert_service,
+    create_calibration_service,
     create_claim_ledger_service,
     create_dashboard_service,
     create_library_connector_service,
@@ -3027,6 +3029,110 @@ def _render_claims_tab(
         )
 
 
+def _render_calibration_panel(
+    service: CalibrationService,
+    *,
+    run_id: str | None = None,
+    local_run_id: str | None = None,
+    paper_id: int | None = None,
+) -> None:
+    st.markdown("#### Evidence calibration and conflict severity")
+    try:
+        if run_id is not None:
+            conflicts = service.assess_conflicts(run_id, local=False)
+            falsification = service.falsification_for_run(run_id, local=False)
+            metric_cols = st.columns(3)
+            metric_cols[0].metric("Conflicts", len(conflicts))
+            metric_cols[1].metric(
+                "High/critical",
+                sum(1 for item in conflicts if item.severity in {"high", "critical"}),
+            )
+            metric_cols[2].metric("Falsification signals", len(falsification.signals))
+            if conflicts:
+                st.dataframe(
+                    [
+                        {
+                            "Target": item.target_id,
+                            "Severity": item.severity,
+                            "Severity score": item.severity_score,
+                            "Support": round(item.support_score * 100, 1),
+                            "Oppose": round(item.oppose_score * 100, 1),
+                            "Missing inputs": len(item.missing_inputs),
+                        }
+                        for item in conflicts
+                    ],
+                    hide_index=True,
+                )
+            else:
+                st.info("No contradictions found for this run.")
+        elif local_run_id is not None:
+            conflicts = service.assess_conflicts(local_run_id, local=True)
+            falsification = service.falsification_for_run(local_run_id, local=True)
+            st.caption(
+                f"Local-run conflicts: {len(conflicts)} · falsification signals: "
+                f"{len(falsification.signals)}"
+            )
+            if conflicts:
+                st.dataframe(
+                    [
+                        {
+                            "Target": item.target_id,
+                            "Severity": item.severity,
+                            "Score": item.severity_score,
+                            "Support": round(item.support_score * 100, 1),
+                            "Oppose": round(item.oppose_score * 100, 1),
+                        }
+                        for item in conflicts
+                    ],
+                    hide_index=True,
+                )
+        elif paper_id is not None:
+            quality = service.get_paper_quality(paper_id)
+            falsification = service.falsification_for_paper(paper_id)
+            st.caption(
+                f"Evidence quality `{quality.score:.1f}` · reliability "
+                f"`{quality.reliability_level}` · profile "
+                f"`{quality.profile_name}:{quality.profile_version}`"
+            )
+            st.dataframe(
+                [
+                    {
+                        "Component": component.name,
+                        "Value": round(component.value, 3),
+                        "Weight": round(component.weight, 3),
+                        "Contribution": round(component.contribution, 2),
+                        "Explanation": component.explanation,
+                    }
+                    for component in quality.components
+                ],
+                hide_index=True,
+            )
+            if quality.missing_inputs:
+                st.warning(
+                    "Missing/unknown calibration inputs: " + ", ".join(quality.missing_inputs)
+                )
+            falsification = falsification
+        else:
+            return
+        if falsification.signals:
+            st.dataframe(
+                [
+                    {
+                        "Code": signal.code,
+                        "What would change the conclusion": signal.statement,
+                        "Trigger": signal.trigger,
+                        "Estimated impact": signal.estimated_impact,
+                    }
+                    for signal in falsification.signals
+                ],
+                hide_index=True,
+            )
+        else:
+            st.write("No falsification signals generated.")
+    except Exception as exc:
+        st.error(f"Could not build calibration panel: {exc}")
+
+
 def _render_alerts_tab(
     service: AlertService,
     library_service: LibraryService | None,
@@ -3965,6 +4071,13 @@ except Exception as exc:
     connector_init_error = str(exc)
 
 try:
+    calibration_service = create_calibration_service()
+    calibration_init_error: str | None = None
+except Exception as exc:
+    calibration_service = None
+    calibration_init_error = str(exc)
+
+try:
     alert_service = create_alert_service()
     alert_init_error: str | None = None
 except Exception as exc:
@@ -4020,6 +4133,8 @@ with evidence_tab:
         st.info("No run selected.")
     else:
         _render_evidence_trail(detail, service)
+        if calibration_service is not None:
+            _render_calibration_panel(calibration_service, run_id=detail.summary.run_id)
 
 with citation_map_tab:
     if detail is None:
@@ -4050,6 +4165,9 @@ with corpus_tab:
         local_service = None
     if local_service is not None:
         _render_corpus_tab(local_service, library_service)
+        selected_document_id = st.session_state.get("corpus_document_selector")
+        if calibration_service is not None and isinstance(selected_document_id, int):
+            _render_calibration_panel(calibration_service, paper_id=selected_document_id)
 
 
 with claims_tab:

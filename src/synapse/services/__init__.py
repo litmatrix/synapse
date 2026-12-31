@@ -36,6 +36,19 @@ from synapse.core.diff import (
     DiffSubject,
     ReproducibilityAssessment,
 )
+from synapse.core.evidence_calibration import (
+    CALIBRATION_SCHEMA_VERSION,
+    CalibrationComponent,
+    ConflictSeverityAssessment,
+    ConflictSideAssessment,
+    EvidenceQualityAssessment,
+    FalsificationSignal,
+    FalsificationSummary,
+    assess_conflict_severity,
+    assess_evidence_quality,
+    build_falsification_summary,
+    normalize_retraction_status,
+)
 from synapse.core.study_metadata import (
     STUDY_FIELD_NAMES,
     STUDY_METADATA_PROMPT_VERSION,
@@ -81,6 +94,12 @@ from synapse.services.backup import (
     create_backup_service,
     restore_backup,
     verify_backup,
+)
+from synapse.services.calibration import (
+    CalibrationError,
+    CalibrationListView,
+    CalibrationService,
+    create_calibration_service,
 )
 from synapse.services.claim_ledger import (
     ALLOWED_STATUS_TRANSITIONS,
@@ -213,6 +232,21 @@ from synapse.services.study_metadata import (
 )
 
 __all__ = [
+    "CALIBRATION_SCHEMA_VERSION",
+    "CalibrationComponent",
+    "CalibrationError",
+    "CalibrationListView",
+    "CalibrationService",
+    "ConflictSeverityAssessment",
+    "ConflictSideAssessment",
+    "EvidenceQualityAssessment",
+    "FalsificationSignal",
+    "FalsificationSummary",
+    "assess_conflict_severity",
+    "assess_evidence_quality",
+    "build_falsification_summary",
+    "create_calibration_service",
+    "normalize_retraction_status",
     "STUDY_FIELD_NAMES",
     "STUDY_METADATA_PROMPT_VERSION",
     "STUDY_METADATA_SCHEMA_VERSION",

@@ -16,6 +16,11 @@ from synapse.agent.schemas import (
 from synapse.core.audit import AuditBundleError, AuditVerificationReport
 from synapse.core.corpus_scope import CollectionScopeSnapshot
 from synapse.core.diff import DiffError, DiffReport
+from synapse.core.evidence_calibration import (
+    ConflictSeverityAssessment,
+    EvidenceQualityAssessment,
+    FalsificationSummary,
+)
 from synapse.core.ingestion import IngestionError
 from synapse.core.local_corpus import LocalDiscoveryReport
 from synapse.eval.metrics import EvaluationReport
@@ -88,6 +93,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "alert_scope_invalid",
         "alert_compare_failed",
         "alert_config_incompatible",
+        "calibration_failed",
+        "calibration_not_found",
         "claim_conflict",
         "claim_evidence_missing",
         "claim_link_conflict",
@@ -168,6 +175,8 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "alert_scope_invalid": "Alert baseline/compare scope or arguments are invalid.",
     "alert_compare_failed": "Alert snapshot comparison failed or evidence provenance was invalid.",
     "alert_config_incompatible": "Baseline and new snapshot config/provenance are incompatible.",
+    "calibration_failed": "Evidence calibration, conflict severity, or falsification generation failed.",
+    "calibration_not_found": "Calibration assessment or its subject was not found.",
     "claim_conflict": "A canonical claim already exists in the collection.",
     "claim_evidence_missing": "Claim evidence span or source document claim was not found.",
     "claim_link_conflict": "Claim target link is invalid or conflicts with an existing role.",
@@ -603,6 +612,49 @@ class StudyMetadataExtractionViewV1(_StrictModel):
     metadata: dict[str, Any]
 
 
+class EvidenceQualityViewV1(_StrictModel):
+    schema_version: Literal["evidence-quality-v1"] = "evidence-quality-v1"
+    paper_id: int | None = None
+    profile_name: str
+    profile_version: str
+    scoring_profile_hash: str
+    inputs_hash: str
+    score: float = Field(ge=0.0, le=100.0)
+    reliability_level: Literal["high", "moderate", "low", "unknown"]
+    components: list[dict[str, Any]] = Field(default_factory=list)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    missing_inputs: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ConflictSeverityListViewV1(_StrictModel):
+    schema_version: Literal["conflict-severity-v1"] = "conflict-severity-v1"
+    assessments: list[dict[str, Any]] = Field(default_factory=list)
+    count: int = 0
+
+
+class FalsificationSummaryViewV1(_StrictModel):
+    schema_version: Literal["falsification-summary-v1"] = "falsification-summary-v1"
+    subject_kind: Literal["hypothesis", "pattern", "conflict", "paper"]
+    subject_id: str
+    scope_key: str | None = None
+    profile_name: str
+    profile_version: str
+    scoring_profile_hash: str
+    inputs_hash: str
+    conclusion: str
+    signals: list[dict[str, Any]] = Field(default_factory=list)
+    anchors: dict[str, Any] = Field(default_factory=dict)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class EvidenceCalibrationViewV1(_StrictModel):
+    schema_version: Literal["evidence-calibration-v1"] = "evidence-calibration-v1"
+    quality: dict[str, Any]
+    falsification: dict[str, Any]
+
+
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "cli-json-v1": CliEnvelope,
     "run-summary-v1": RunSummaryV1,
@@ -646,6 +698,10 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "study-metadata-v1": StudyMetadataViewV1,
     "study-metadata-list-v1": StudyMetadataListViewV1,
     "study-metadata-extraction-v1": StudyMetadataExtractionViewV1,
+    "evidence-quality-v1": EvidenceQualityViewV1,
+    "conflict-severity-v1": ConflictSeverityListViewV1,
+    "falsification-summary-v1": FalsificationSummaryViewV1,
+    "evidence-calibration-v1": EvidenceCalibrationViewV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
@@ -1027,4 +1083,37 @@ def build_study_metadata_extraction_contract(
 ) -> StudyMetadataExtractionViewV1:
     return StudyMetadataExtractionViewV1(
         metadata=metadata.model_dump(mode="json"),
+    )
+
+
+def build_evidence_quality_contract(
+    assessment: EvidenceQualityAssessment,
+) -> EvidenceQualityViewV1:
+    payload = assessment.model_dump(mode="json")
+    payload.pop("schema_version", None)
+    return EvidenceQualityViewV1.model_validate(payload)
+
+
+def build_conflict_severity_list_contract(
+    assessments: Sequence[ConflictSeverityAssessment],
+) -> ConflictSeverityListViewV1:
+    items = [assessment.model_dump(mode="json") for assessment in assessments]
+    return ConflictSeverityListViewV1(assessments=items, count=len(items))
+
+
+def build_falsification_summary_contract(
+    summary: FalsificationSummary,
+) -> FalsificationSummaryViewV1:
+    payload = summary.model_dump(mode="json")
+    payload.pop("schema_version", None)
+    return FalsificationSummaryViewV1.model_validate(payload)
+
+
+def build_evidence_calibration_contract(
+    quality: EvidenceQualityAssessment,
+    falsification: FalsificationSummary,
+) -> EvidenceCalibrationViewV1:
+    return EvidenceCalibrationViewV1(
+        quality=quality.model_dump(mode="json"),
+        falsification=falsification.model_dump(mode="json"),
     )

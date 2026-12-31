@@ -91,6 +91,9 @@ _TABLE_ORDER: tuple[str, ...] = (
     "study_metadata_records",
     "study_metadata_fields",
     "study_metadata_evidence",
+    "evidence_quality_assessments",
+    "conflict_severity_assessments",
+    "falsification_summaries",
     "document_sections",
     "document_chunks",
     "document_references",
@@ -627,6 +630,30 @@ def _include_study_metadata(
             )
 
 
+def _include_calibration_tables(
+    session: Session,
+    records: dict[str, list[dict[str, Any]]],
+    stats: dict[str, int],
+) -> None:
+    paper_ids = sorted(
+        {int(paper["id"]) for paper in records.get("papers", []) if paper.get("id") is not None}
+    )
+    if paper_ids:
+        quality_rows = _fetch(
+            session,
+            "evidence_quality_assessments",
+            where=_models.EvidenceQualityAssessment.paper_id.in_(paper_ids),
+        )
+        if quality_rows:
+            records["evidence_quality_assessments"] = _serialize_rows(
+                "evidence_quality_assessments", quality_rows, stats, include_raw_cache=False
+            )
+    for table in ("conflict_severity_assessments", "falsification_summaries"):
+        rows = _fetch(session, table)
+        if rows:
+            records[table] = _serialize_rows(table, rows, stats, include_raw_cache=False)
+
+
 def _include_http_cache(
     session: Session,
     records: dict[str, list[dict[str, Any]]],
@@ -1043,6 +1070,7 @@ def _collect_library(
             )
         _include_local_run_documents(session, records, stats)
     _include_study_metadata(session, records, stats)
+    _include_calibration_tables(session, records, stats)
     if include_run_metadata:
         _include_run_details(session, records, stats)
     _include_entities_for_runs(session, records, stats)
@@ -1157,6 +1185,7 @@ def export_run(
             _include_entities_for_runs(session, records, stats)
             _included_papers(session, records, stats)
             _include_study_metadata(session, records, stats)
+            _include_calibration_tables(session, records, stats)
             selected_run_kind: Literal["pipeline", "local"] = "pipeline"
         else:
             if local_run is None:
@@ -1169,6 +1198,7 @@ def export_run(
                 records["notes"] = _serialize_rows("notes", notes, stats, include_raw_cache=False)
             _include_local_run_documents(session, records, stats)
             _include_study_metadata(session, records, stats)
+            _include_calibration_tables(session, records, stats)
             selected_run_kind = "local"
         if include_raw_cache:
             _include_http_cache(session, records, stats)

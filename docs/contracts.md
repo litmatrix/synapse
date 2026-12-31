@@ -98,6 +98,10 @@ Invariants:
 | `study-metadata-v1` | `synapse study-metadata show --json` |
 | `study-metadata-list-v1` | `synapse study-metadata list --json` |
 | `study-metadata-extraction-v1` | `synapse study-metadata extract --json` and `synapse corpus extract-metadata --json` |
+| `evidence-quality-v1` | `synapse calibration quality --json` |
+| `conflict-severity-v1` | `synapse calibration conflicts --json` |
+| `falsification-summary-v1` | `synapse calibration falsification --json` |
+| `evidence-calibration-v1` | `synapse calibration show --json` |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
 
 `note-list-v1` and library/collection note views accept the additive
@@ -129,6 +133,8 @@ renamed or reused.
 | `audit_verification_failed` | Audit bundle verification reported failed checks. |
 | `auth_required` | Local agent API bearer token is missing or not configured. |
 | `backup_checksum_mismatch` | Backup file size or SHA-256 checksum did not match. |
+| `calibration_failed` | Evidence calibration, conflict severity, or falsification generation failed. |
+| `calibration_not_found` | Calibration assessment or its subject was not found. |
 | `backup_invalid` | Backup is missing, corrupt, or failed validation. |
 | `backup_schema_too_new` | Backup schema revision is newer than this Synapse version supports. |
 | `backup_unsupported_database` | Backup/restore only supports file-backed SQLite databases. |

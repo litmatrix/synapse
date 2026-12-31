@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "falsification": {
+      "additionalProperties": true,
+      "title": "Falsification",
+      "type": "object"
+    },
+    "quality": {
+      "additionalProperties": true,
+      "title": "Quality",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "evidence-calibration-v1",
+      "default": "evidence-calibration-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "quality",
+    "falsification"
+  ],
+  "title": "EvidenceCalibrationViewV1",
+  "type": "object"
+}

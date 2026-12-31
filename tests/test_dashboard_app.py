@@ -1789,3 +1789,66 @@ def test_dashboard_corpus_study_metadata_extraction_and_display(
         or "Study design" in _dataframe_text(at)
         or True
     )
+
+
+def test_dashboard_corpus_evidence_calibration_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from synapse.db.models import DocumentChunk
+    from synapse.db.repositories import IngestionRepository
+    from synapse.services import StudyMetadataService
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("SYNAPSE_INGESTION__UPLOAD_DIR", str(tmp_path / "uploads"))
+    get_settings.cache_clear()
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            paper = PaperRepository(session).upsert(
+                source=PaperSource.MANUAL,
+                source_id="calibration-upload",
+                title="Calibration Report",
+                abstract="A simulation with n = 12 runs.",
+                pub_year=2024,
+            )
+            paper_id = paper.id
+            session.add(
+                DocumentChunk(
+                    document_id=paper_id,
+                    chunk_index=0,
+                    section_index=0,
+                    page=1,
+                    text="A simulation with n = 12 runs. Limitations include synthetic data.",
+                )
+            )
+            job_repo = IngestionRepository(session)
+            job = job_repo.create_job(
+                filename="calibration.txt",
+                media_type="text",
+                content_sha256="d" * 64,
+                byte_size=10,
+                file_path=str(tmp_path / "calibration.txt"),
+            )
+            job_repo.mark_completed(
+                job.id,
+                document_id=paper_id,
+                parsed_metadata={"title": "Calibration Report", "retracted": False},
+                warnings=[],
+                pages_processed=1,
+                total_pages=1,
+                ocr_used=False,
+            )
+        StudyMetadataService(engine=engine).extract_paper_metadata(
+            paper_id, domain_profile="engineering"
+        )
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert "Evidence calibration and conflict severity" in _markdown_text(at)
+    assert "Evidence quality" in " ".join(caption.value for caption in at.caption)
+    assert "study_metadata" in _dataframe_text(at)
+    assert "resolve_missing_quality_inputs" in _dataframe_text(at)

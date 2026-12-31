@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "assessments": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Assessments",
+      "type": "array"
+    },
+    "count": {
+      "default": 0,
+      "title": "Count",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": "conflict-severity-v1",
+      "default": "conflict-severity-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "title": "ConflictSeverityListViewV1",
+  "type": "object"
+}
