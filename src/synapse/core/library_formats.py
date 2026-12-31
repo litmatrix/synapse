@@ -502,6 +502,10 @@ def parse_bibtex_bytes(content: bytes) -> LibraryParseResult:
             for field_name, value in sorted(fields.items())
             if field_name not in known and _clean_bibtex_value(value)
         }
+        if "number" in extra_fields and "issue" not in extra_fields:
+            extra_fields["issue"] = extra_fields.pop("number")
+        if "pages" in extra_fields:
+            extra_fields["pages"] = extra_fields["pages"].replace("--", "-")
         record = LibraryRecord(
             source_index=len(records),
             source_key=key,
