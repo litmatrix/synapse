@@ -21,6 +21,9 @@ from synapse.db.models import Entity, EntityCooccurrence
 EXPECTED_TABLES = {
     "agent_audit_events",
     "alembic_version",
+    "library_import_entries",
+    "library_import_jobs",
+    "paper_bibliographic_metadata",
     "alert_baselines",
     "alert_comparisons",
     "alert_records",
@@ -103,7 +106,7 @@ def test_upgrade_creates_expected_schema(engine: Engine) -> None:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
     assert triggers >= EXPECTED_TRIGGERS
-    assert version == "0018"
+    assert version == "0019"
 
 
 def test_downgrade_and_reupgrade(db_url: str) -> None:

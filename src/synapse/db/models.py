@@ -1023,6 +1023,96 @@ class AlertRecord(Base):
     )
 
 
+class LibraryImportJob(Base):
+    __tablename__ = "library_import_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "source_format IN ('bibtex','ris','zotero','pdf_folder')",
+            name="valid_source_format",
+        ),
+        CheckConstraint(
+            "status IN ('completed','completed_with_warnings','failed')",
+            name="valid_status",
+        ),
+        Index("ix_library_import_jobs_source_format", "source_format"),
+        Index("ix_library_import_jobs_collection_id", "collection_id"),
+        Index("ix_library_import_jobs_created_at", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source_format: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_name: Mapped[str] = mapped_column(Text, nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    collection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("collections.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="completed")
+    total_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    deduplicated_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    conflict_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    warning_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class LibraryImportEntry(Base):
+    __tablename__ = "library_import_entries"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('created','updated','deduplicated','conflict','skipped','failed')",
+            name="valid_status",
+        ),
+        Index("ix_library_import_entries_job_id", "job_id"),
+        Index("ix_library_import_entries_paper_id", "paper_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        ForeignKey("library_import_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    source_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    raw_entry: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    parsed_fields: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    paper_id: Mapped[int | None] = mapped_column(
+        ForeignKey("papers.id", ondelete="SET NULL"), nullable=True
+    )
+    saved_paper_id: Mapped[str | None] = mapped_column(
+        ForeignKey("saved_papers.id", ondelete="SET NULL"), nullable=True
+    )
+    matched_by: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class PaperBibliographicMetadata(Base):
+    __tablename__ = "paper_bibliographic_metadata"
+    __table_args__ = (
+        CheckConstraint(
+            "source_format IN ('bibtex','ris','zotero','pdf_folder')",
+            name="valid_source_format",
+        ),
+        Index("ix_paper_bibliographic_metadata_source_format", "source_format"),
+    )
+
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_format: Mapped[str] = mapped_column(String(16), nullable=False)
+    source_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fields: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    raw_entry_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class AgentAuditEvent(Base):
     """Audit metadata for one authenticated MCP/HTTP/agent tool invocation."""
 
