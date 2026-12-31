@@ -1113,6 +1113,107 @@ class PaperBibliographicMetadata(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class StudyMetadataRecord(Base):
+    __tablename__ = "study_metadata_records"
+    __table_args__ = (
+        CheckConstraint(
+            "source_kind IN ('llm','pattern_fallback','metadata_fallback')",
+            name="valid_source_kind",
+        ),
+        CheckConstraint(
+            "status IN ('extracted','cached','partial','unknown','failed')",
+            name="valid_status",
+        ),
+        UniqueConstraint("paper_id", "domain_profile", "schema_version", "cache_key"),
+        Index("ix_study_metadata_records_paper_id", "paper_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[int] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=False
+    )
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    domain_profile: Mapped[str] = mapped_column(String(64), nullable=False)
+    domain_profile_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    prompt_template_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    cache_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="extracted")
+    field_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    grounded_field_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rejected_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    conflict_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    unknown_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    warnings: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class StudyMetadataField(Base):
+    __tablename__ = "study_metadata_fields"
+    __table_args__ = (
+        CheckConstraint(
+            "field_name IN ('study_type','model_population','intervention_exposure',"
+            "'sample_size','endpoints','limitations','publication_type')",
+            name="valid_field_name",
+        ),
+        CheckConstraint(
+            "state IN ('reported','unknown','not_reported','conflict')",
+            name="valid_state",
+        ),
+        UniqueConstraint("record_id", "field_name"),
+        Index("ix_study_metadata_fields_record_id", "record_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    record_id: Mapped[str] = mapped_column(
+        ForeignKey("study_metadata_records.id", ondelete="CASCADE"), nullable=False
+    )
+    field_name: Mapped[str] = mapped_column(String(32), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    value_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    value_json: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    source_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    conflict_candidates: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class StudyMetadataEvidence(Base):
+    __tablename__ = "study_metadata_evidence"
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('primary','supporting','conflict')",
+            name="valid_role",
+        ),
+        Index("ix_study_metadata_evidence_field_id", "field_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    field_id: Mapped[str] = mapped_column(
+        ForeignKey("study_metadata_fields.id", ondelete="CASCADE"), nullable=False
+    )
+    document_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    section_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    quote: Mapped[str] = mapped_column(Text, nullable=False)
+    quote_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    start_char: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_char: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    document_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verification_method: Mapped[str] = mapped_column(String(32), nullable=False, default="exact")
+    verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="primary")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class AgentAuditEvent(Base):
     """Audit metadata for one authenticated MCP/HTTP/agent tool invocation."""
 

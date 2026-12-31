@@ -201,7 +201,7 @@ def test_backup_cli_json_and_human_outputs(tmp_path: Path, monkeypatch: Any) -> 
     created_payload = _parse_output(created.stdout)
     assert created_payload["command"] == "backup create"
     assert created_payload["data"]["schema_version"] == "backup-result-v1"
-    assert created_payload["data"]["manifest"]["db_schema_revision"] == "0019"
+    assert created_payload["data"]["manifest"]["db_schema_revision"] == "0020"
 
     verified = runner.invoke(app, ["backup", "verify", str(backup_path), "--json"])
     assert verified.exit_code == 0, verified.stdout
