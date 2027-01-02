@@ -1,0 +1,96 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ambiguity": {
+      "default": false,
+      "title": "Ambiguity",
+      "type": "boolean"
+    },
+    "candidates": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Candidates",
+      "type": "array"
+    },
+    "canonical_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Canonical Id"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "mapping_key": {
+      "title": "Mapping Key",
+      "type": "string"
+    },
+    "normalized_surface": {
+      "title": "Normalized Surface",
+      "type": "string"
+    },
+    "ontology": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ontology"
+    },
+    "preferred_label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Preferred Label"
+    },
+    "provenance": {
+      "additionalProperties": true,
+      "title": "Provenance",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "ontology-resolution-v1",
+      "default": "ontology-resolution-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "status": {
+      "title": "Status",
+      "type": "string"
+    },
+    "surface_form": {
+      "title": "Surface Form",
+      "type": "string"
+    }
+  },
+  "required": [
+    "surface_form",
+    "normalized_surface",
+    "status",
+    "confidence",
+    "mapping_key"
+  ],
+  "title": "OntologyResolutionViewV1",
+  "type": "object"
+}

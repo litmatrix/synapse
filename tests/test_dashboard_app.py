@@ -1852,3 +1852,67 @@ def test_dashboard_corpus_evidence_calibration_panel(
     assert "Evidence quality" in " ".join(caption.value for caption in at.caption)
     assert "study_metadata" in _dataframe_text(at)
     assert "resolve_missing_quality_inputs" in _dataframe_text(at)
+
+
+def test_dashboard_corpus_ontology_mapping_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from synapse.db.models import DocumentConcept
+    from synapse.db.repositories import IngestionRepository
+
+    settings = _configure_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("SYNAPSE_INGESTION__UPLOAD_DIR", str(tmp_path / "uploads"))
+    get_settings.cache_clear()
+    run_migrations(settings.db.url)
+    engine = create_db_engine(settings.db.url)
+    try:
+        with session_scope(engine) as session:
+            paper = PaperRepository(session).upsert(
+                source=PaperSource.MANUAL,
+                source_id="ontology-upload",
+                title="Ontology Report",
+                abstract="Fish oil improves Raynaud phenomenon.",
+                mesh_terms=["Fish Oil"],
+            )
+            paper_id = paper.id
+            session.add(
+                DocumentConcept(
+                    document_id=paper_id,
+                    normalized_name="fish oil",
+                    name="Fish Oil",
+                    concept_type="CHEMICAL",
+                    mention_count=1,
+                    confidence=0.9,
+                    evidence_quotes=[{"chunk_index": 0, "quote": "Fish oil"}],
+                )
+            )
+            job_repo = IngestionRepository(session)
+            job = job_repo.create_job(
+                filename="ontology.txt",
+                media_type="text",
+                content_sha256="e" * 64,
+                byte_size=10,
+                file_path=str(tmp_path / "ontology.txt"),
+            )
+            job_repo.mark_completed(
+                job.id,
+                document_id=paper_id,
+                parsed_metadata={"title": "Ontology Report"},
+                warnings=[],
+                pages_processed=1,
+                total_pages=1,
+                ocr_used=False,
+            )
+    finally:
+        engine.dispose()
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert "Ontology mapping" in _markdown_text(at)
+    at.text_input(key="corpus_ontology_profile").input("biomedical").run()
+    at.button(key="corpus_map_ontology_button").click().run()
+    assert not at.exception
+    assert any("Mapped" in item.value for item in at.success)
+    assert "MESH:D005395" in _dataframe_text(at)
+    assert "mapped_exact" in _dataframe_text(at)

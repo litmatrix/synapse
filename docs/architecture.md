@@ -324,6 +324,31 @@ compatibility. CLI `synapse calibration quality|conflicts|falsification|show`,
 dashboard Evidence Trail/Corpus panels, and library/workspace export expose the
 breakdowns and provenance.
 
+## Ontology normalization and mapping
+
+`core/ontology.py` implements deterministic normalization (NFKC, casefold,
+punctuation/whitespace), immutable profile catalogs, validation (ontology
+prefixes, duplicate IDs/aliases, replacement targets/cycles, override
+references/conflicts), and surface resolution. Resolution matches canonical IDs,
+preferred labels, aliases, and manual overrides; equal/near-equal candidates
+are marked `ambiguous` with sorted candidates unless the profile explicitly
+selects `highest_confidence`. Manual overrides carry source/reason provenance
+and record conflicting automatic candidates. Deprecated terms expose replacement
+provenance and optionally follow active replacements, archived terms map only
+with explicit opt-in, and removed terms never map. Every resolution includes a
+deterministic mapping key and profile/config/ambiguity provenance.
+
+`services/ontology.py` persists profile terms/aliases and mapping records in
+migration `0022` tables `ontology_terms`, `ontology_aliases`, and
+`ontology_mappings`, keyed idempotently by target, mapping profile hash, and
+input hash. `map_paper` maps document concepts, claim subjects/objects,
+entity names/aliases, and paper MeSH terms; `map_run` maps paper targets for
+pipeline/local runs plus local-report pattern concepts. Canonical IDs and
+provenance live in separate mapping rows, so source surface forms, quotes,
+evidence spans, and existing graph/claim/pattern keys remain unchanged.
+Catalog/mapping validation, listing, and filtering are exposed through CLI
+`synapse ontology ...` contracts and the dashboard Corpus panel.
+
 ## Universal graph and discovery
 
 The shared discovery layer is domain-neutral and reused by Stage 3 biomedical

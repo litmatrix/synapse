@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "mappings": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Mappings",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "ontology-mapping-list-v1",
+      "default": "ontology-mapping-list-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "title": "OntologyMappingListViewV1",
+  "type": "object"
+}

@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "default": 0,
+      "title": "Count",
+      "type": "integer"
+    },
+    "mapping_profile_hash": {
+      "title": "Mapping Profile Hash",
+      "type": "string"
+    },
+    "profile_name": {
+      "title": "Profile Name",
+      "type": "string"
+    },
+    "profile_version": {
+      "title": "Profile Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "ontology-catalog-v1",
+      "default": "ontology-catalog-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "terms": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Terms",
+      "type": "array"
+    }
+  },
+  "required": [
+    "profile_name",
+    "profile_version",
+    "mapping_profile_hash"
+  ],
+  "title": "OntologyCatalogViewV1",
+  "type": "object"
+}

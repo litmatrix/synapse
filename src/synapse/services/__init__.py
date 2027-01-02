@@ -49,6 +49,19 @@ from synapse.core.evidence_calibration import (
     build_falsification_summary,
     normalize_retraction_status,
 )
+from synapse.core.ontology import (
+    ONTOLOGY_SCHEMA_VERSION,
+    OntologyCandidate,
+    OntologyCatalog,
+    OntologyMappingError,
+    OntologyResolution,
+    build_ontology_catalog,
+    normalize_ontology_alias,
+    ontology_mapping_payload,
+    resolve_ontology_many,
+    resolve_ontology_surface,
+    validate_ontology_spec,
+)
 from synapse.core.study_metadata import (
     STUDY_FIELD_NAMES,
     STUDY_METADATA_PROMPT_VERSION,
@@ -223,6 +236,14 @@ from synapse.services.local_corpus import (
     create_local_corpus_service,
     parse_profile_overrides,
 )
+from synapse.services.ontology import (
+    OntologyAliasView,
+    OntologyMappingView,
+    OntologyService,
+    OntologyTermView,
+    OntologyValidationResult,
+    create_ontology_service,
+)
 from synapse.services.study_metadata import (
     StudyMetadataEvidenceView,
     StudyMetadataFieldView,
@@ -232,6 +253,23 @@ from synapse.services.study_metadata import (
 )
 
 __all__ = [
+    "ONTOLOGY_SCHEMA_VERSION",
+    "OntologyAliasView",
+    "OntologyCandidate",
+    "OntologyCatalog",
+    "OntologyMappingError",
+    "OntologyMappingView",
+    "OntologyResolution",
+    "OntologyService",
+    "OntologyTermView",
+    "OntologyValidationResult",
+    "build_ontology_catalog",
+    "create_ontology_service",
+    "normalize_ontology_alias",
+    "ontology_mapping_payload",
+    "resolve_ontology_many",
+    "resolve_ontology_surface",
+    "validate_ontology_spec",
     "CALIBRATION_SCHEMA_VERSION",
     "CalibrationComponent",
     "CalibrationError",

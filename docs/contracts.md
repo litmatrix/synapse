@@ -103,6 +103,11 @@ Invariants:
 | `falsification-summary-v1` | `synapse calibration falsification --json` |
 | `evidence-calibration-v1` | `synapse calibration show --json` |
 | `evidence-trail-v1` | Public service/dashboard evidence trail contract (`EvidenceTrailView`) |
+| `ontology-resolution-v1` | `synapse ontology map --json` |
+| `ontology-mapping-v1` | Ontology mapping record view contract (`OntologyMappingView`) |
+| `ontology-mapping-list-v1` | `synapse ontology map-paper|map-run|mappings --json` |
+| `ontology-catalog-v1` | `synapse ontology list --json` |
+| `ontology-validation-v1` | `synapse ontology validate --json` |
 
 `note-list-v1` and library/collection note views accept the additive
 `ledger_claim` note target kind for reviewer notes on claim ledger entries.
@@ -173,6 +178,10 @@ renamed or reused.
 | `local_discovery_failed` | Local corpus discovery failed. |
 | `not_found` | Requested resource was not found. |
 | `note_not_found` | Note id was not found. |
+| `ontology_mapping_failed` | Ontology normalization or mapping failed. |
+| `ontology_mapping_invalid` | Ontology mapping specification or file is invalid. |
+| `ontology_profile_incompatible` | Domain profile is missing or incompatible for ontology mapping. |
+| `ontology_term_not_found` | Ontology term or canonical id was not found. |
 | `orphan_rows_detected` | Post-deletion foreign key or orphan consistency check failed. |
 | `paper_not_found` | Paper id was not found. |
 | `pattern_evaluation_failed` | Pattern benchmark completed with missing or unexpected patterns. |

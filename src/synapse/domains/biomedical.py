@@ -14,6 +14,9 @@ from synapse.domains.base import (
     ConceptSchema,
     ConceptTypeSpec,
     DomainProfile,
+    OntologyAliasSpec,
+    OntologyMappingSpec,
+    OntologyTermSpec,
     RelationSpec,
     ScoringProfile,
     StudyFallbackPattern,
@@ -181,6 +184,42 @@ BIOMEDICAL_PROFILE = DomainProfile(
                 pattern=r"(?i)limitations?[^.]{3,200}\.",
                 value="",
                 confidence=0.5,
+            ),
+        ),
+    ),
+    ontology_mapping=OntologyMappingSpec(
+        enabled=True,
+        ontologies=("mesh", "chebi", "hpo", "umls", "custom"),
+        terms=(
+            OntologyTermSpec(
+                canonical_id="MESH:D005395",
+                ontology="mesh",
+                preferred_label="fish oil",
+                aliases=(
+                    OntologyAliasSpec(alias="omega-3 fatty acids"),
+                    OntologyAliasSpec(alias="omega 3"),
+                ),
+            ),
+            OntologyTermSpec(
+                canonical_id="CHEBI:28125",
+                ontology="chebi",
+                preferred_label="docosahexaenoic acid",
+                aliases=(
+                    OntologyAliasSpec(alias="DHA", confidence=0.95),
+                    OntologyAliasSpec(alias="docosahexaenoate"),
+                ),
+            ),
+            OntologyTermSpec(
+                canonical_id="HP:0001041",
+                ontology="hpo",
+                preferred_label="Raynaud phenomenon",
+                aliases=(OntologyAliasSpec(alias="Raynaud's phenomenon"),),
+            ),
+            OntologyTermSpec(
+                canonical_id="MESH:D012805",
+                ontology="mesh",
+                preferred_label="Raynaud Disease",
+                aliases=(OntologyAliasSpec(alias="raynaud's disease"),),
             ),
         ),
     ),

@@ -1303,6 +1303,120 @@ class FalsificationSummary(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class OntologyTerm(Base):
+    __tablename__ = "ontology_terms"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active','deprecated','archived','removed')",
+            name="valid_status",
+        ),
+        Index("ix_ontology_terms_ontology_status", "ontology", "status"),
+    )
+
+    canonical_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    ontology: Mapped[str] = mapped_column(String(32), nullable=False)
+    preferred_label: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    replaced_by_canonical_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    definition: Mapped[str | None] = mapped_column(Text, nullable=True)
+    term_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="profile")
+    source_version: Mapped[str] = mapped_column(String(64), nullable=False, default="1")
+    profile_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    mapping_profile_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class OntologyAlias(Base):
+    __tablename__ = "ontology_aliases"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active','deprecated','archived')",
+            name="valid_status",
+        ),
+        UniqueConstraint("canonical_id", "normalized_alias", "source", "profile_name"),
+        Index(
+            "ix_ontology_aliases_profile_normalized",
+            "profile_name",
+            "mapping_profile_hash",
+            "normalized_alias",
+            "status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    canonical_id: Mapped[str] = mapped_column(
+        ForeignKey("ontology_terms.canonical_id", ondelete="CASCADE"), nullable=False
+    )
+    alias: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_alias: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="synonym")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.9)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    profile_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    mapping_profile_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class OntologyMapping(Base):
+    __tablename__ = "ontology_mappings"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('mapped_exact','mapped_synonym','mapped_normalized',"
+            "'manual_override','ambiguous','unmapped','deprecated','archived',"
+            "'removed','conflict')",
+            name="valid_status",
+        ),
+        CheckConstraint(
+            "scope_kind IN ('profile','paper','run','local_run','collection')",
+            name="valid_scope_kind",
+        ),
+        CheckConstraint(
+            "target_kind IN ('entity','concept','claim_subject','claim_object','pattern_concept')",
+            name="valid_target_kind",
+        ),
+        UniqueConstraint(
+            "scope_kind",
+            "scope_id",
+            "target_kind",
+            "target_ref",
+            "normalized_surface",
+            "mapping_profile_hash",
+            "inputs_hash",
+            name="uq_ontology_mappings_target",
+        ),
+        Index("ix_ontology_mappings_scope", "scope_kind", "scope_id"),
+        Index("ix_ontology_mappings_paper_id", "paper_id"),
+        Index("ix_ontology_mappings_normalized_surface", "normalized_surface"),
+        Index("ix_ontology_mappings_canonical_id", "canonical_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[int | None] = mapped_column(
+        ForeignKey("papers.id", ondelete="CASCADE"), nullable=True
+    )
+    scope_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    scope_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    target_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    surface_form: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_surface: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ontology: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    candidates: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    mapping_profile_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    inputs_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
 class AgentAuditEvent(Base):
     """Audit metadata for one authenticated MCP/HTTP/agent tool invocation."""
 

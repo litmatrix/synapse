@@ -79,6 +79,10 @@ Already implemented and reusable:
   (study metadata/source/recency/retractions/citation context), deterministic
   conflict severity/disagreement summaries, optional calibrated confidence
   component, falsification-aware summaries, CLI/dashboard views,
+- ontology normalization and mapping: profile-configurable MeSH/ChEBI/HPO/UMLS/
+  custom alias resolution with confidence, ambiguity handling, manual overrides,
+  deprecated/archived/removed term policies, persisted canonical-ID mapping
+  provenance without mutating source spans, CLI/dashboard views,
 - offline benchmark/evaluation harness and dashboard AppTest coverage.
 
 ## Roadmap summary
@@ -456,6 +460,16 @@ CLI contracts/errors, and dashboard panels.
 - Mapping fixture tests for synonyms, ambiguous terms, conflicts, and overrides.
 - Archived/removed ontology terms handled deterministically.
 - Graph/pattern outputs remain backward compatible for unmapped concepts.
+
+**Status:** Implemented in `core/ontology.py`, `services/ontology.py`,
+profile `OntologyMappingSpec` / alias / term / override specs with built-in
+MeSH/ChEBI/HPO and custom catalogs, migration `0022`, export/deletion
+integration, CLI `synapse ontology map|list|validate|map-paper|map-run|mappings`,
+and dashboard Corpus ontology panel. Tests cover normalization/synonyms,
+ambiguity margins/policies, manual override precedence, deprecated replacement
+and archived/removed handling, validation errors, idempotent paper/run mapping,
+archive roundtrip/cascade, backward compatibility, CLI contracts/errors, and
+dashboard mapping display.
 
 ### P2.4 Domain pack SDK and registry
 

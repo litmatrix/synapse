@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "mapping": {
+      "additionalProperties": true,
+      "title": "Mapping",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": "ontology-mapping-v1",
+      "default": "ontology-mapping-v1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "mapping"
+  ],
+  "title": "OntologyMappingViewV1",
+  "type": "object"
+}
