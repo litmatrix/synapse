@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "manual_overrides": [
+    {
+      "canonical_id": "MESH:UNKNOWN",
+      "surface": "x"
+    }
+  ],
+  "ontologies": [
+    "mesh"
+  ],
+  "terms": [
+    {
+      "canonical_id": "CHEBI:1",
+      "ontology": "mesh",
+      "preferred_label": "Wrong Prefix",
+      "replaced_by_canonical_id": "MESH:MISSING"
+    }
+  ]
+}

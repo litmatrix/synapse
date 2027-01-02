@@ -1,0 +1,52 @@
+{
+  "ambiguity_margin": 0.05,
+  "enabled": true,
+  "manual_overrides": [
+    {
+      "canonical_id": "MESH:D005395",
+      "reason": "manual synonym",
+      "surface": "omega-3"
+    }
+  ],
+  "min_confidence": 0.7,
+  "ontologies": [
+    "mesh",
+    "chebi",
+    "hpo",
+    "custom"
+  ],
+  "terms": [
+    {
+      "aliases": [
+        {
+          "alias": "omega-3 fatty acids",
+          "confidence": 0.92
+        }
+      ],
+      "canonical_id": "MESH:D005395",
+      "ontology": "mesh",
+      "preferred_label": "fish oil"
+    },
+    {
+      "aliases": [
+        {
+          "alias": "DHA",
+          "confidence": 0.95
+        }
+      ],
+      "canonical_id": "CHEBI:28125",
+      "ontology": "chebi",
+      "preferred_label": "docosahexaenoic acid"
+    },
+    {
+      "aliases": [
+        {
+          "alias": "coolant circulation"
+        }
+      ],
+      "canonical_id": "CUSTOM:COOLANT",
+      "ontology": "custom",
+      "preferred_label": "Coolant Flow"
+    }
+  ]
+}
