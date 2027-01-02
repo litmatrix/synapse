@@ -94,6 +94,9 @@ _TABLE_ORDER: tuple[str, ...] = (
     "evidence_quality_assessments",
     "conflict_severity_assessments",
     "falsification_summaries",
+    "ontology_terms",
+    "ontology_aliases",
+    "ontology_mappings",
     "document_sections",
     "document_chunks",
     "document_references",
@@ -654,6 +657,40 @@ def _include_calibration_tables(
             records[table] = _serialize_rows(table, rows, stats, include_raw_cache=False)
 
 
+def _include_ontology_tables(
+    session: Session,
+    records: dict[str, list[dict[str, Any]]],
+    stats: dict[str, int],
+) -> None:
+    term_rows = _fetch(session, "ontology_terms")
+    if term_rows:
+        records["ontology_terms"] = _serialize_rows(
+            "ontology_terms", term_rows, stats, include_raw_cache=False
+        )
+        alias_rows = _fetch(session, "ontology_aliases")
+        if alias_rows:
+            records["ontology_aliases"] = _serialize_rows(
+                "ontology_aliases", alias_rows, stats, include_raw_cache=False
+            )
+    paper_ids = sorted(
+        {int(paper["id"]) for paper in records.get("papers", []) if paper.get("id") is not None}
+    )
+    mapping_rows = _fetch(
+        session,
+        "ontology_mappings",
+        where=(
+            _models.OntologyMapping.paper_id.in_(paper_ids)
+            | _models.OntologyMapping.paper_id.is_(None)
+            if paper_ids
+            else _models.OntologyMapping.paper_id.is_(None)
+        ),
+    )
+    if mapping_rows:
+        records["ontology_mappings"] = _serialize_rows(
+            "ontology_mappings", mapping_rows, stats, include_raw_cache=False
+        )
+
+
 def _include_http_cache(
     session: Session,
     records: dict[str, list[dict[str, Any]]],
@@ -1071,6 +1108,7 @@ def _collect_library(
         _include_local_run_documents(session, records, stats)
     _include_study_metadata(session, records, stats)
     _include_calibration_tables(session, records, stats)
+    _include_ontology_tables(session, records, stats)
     if include_run_metadata:
         _include_run_details(session, records, stats)
     _include_entities_for_runs(session, records, stats)
@@ -1186,6 +1224,7 @@ def export_run(
             _included_papers(session, records, stats)
             _include_study_metadata(session, records, stats)
             _include_calibration_tables(session, records, stats)
+            _include_ontology_tables(session, records, stats)
             selected_run_kind: Literal["pipeline", "local"] = "pipeline"
         else:
             if local_run is None:
@@ -1199,6 +1238,7 @@ def export_run(
             _include_local_run_documents(session, records, stats)
             _include_study_metadata(session, records, stats)
             _include_calibration_tables(session, records, stats)
+            _include_ontology_tables(session, records, stats)
             selected_run_kind = "local"
         if include_raw_cache:
             _include_http_cache(session, records, stats)
