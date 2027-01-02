@@ -260,6 +260,14 @@ uv run synapse calibration conflicts <local-run-id> --local --json
 uv run synapse calibration falsification <hypothesis-or-run-id> [--local] --json
 uv run synapse calibration show <paper-id> --json
 
+# Profile-driven ontology normalization, alias resolution, validation, and mapping
+uv run synapse ontology map "DHA" --profile biomedical --json
+uv run synapse ontology list --profile biomedical --ontology chebi --json
+uv run synapse ontology validate tests/fixtures/ontology/biomedical_mapping.json --json
+uv run synapse ontology map-paper <paper-id> --profile biomedical --json
+uv run synapse ontology map-run <local-run-id> --local --profile engineering --json
+uv run synapse ontology mappings --paper-id <paper-id> --status ambiguous --json
+
 # Canonical audit bundle export and offline verification (no LLM/network calls)
 uv run synapse audit export <run-id>
 uv run synapse audit verify <run-id>
@@ -572,6 +580,41 @@ conflict severity, and falsification summaries:
   idempotency. Workspace/library export imports the tables. CLI
   `synapse calibration quality|conflicts|falsification|show` and the dashboard
   Evidence Trail/Corpus calibration panels expose breakdowns and provenance.
+
+## Ontology Normalization and Mapping
+
+P2.3 adds profile-configurable ontology normalization, alias resolution,
+ambiguity handling, and persistent mapping provenance without network calls or
+automatic LLM spending:
+
+- `OntologyMappingSpec` on domain profiles declares enabled ontologies
+  (MeSH/ChEBI/HPO/UMLS/custom), terms, aliases with source/confidence/status,
+  manual overrides, minimum confidence, ambiguity margin/policy, replacement
+  following, and archived-term handling. Built-in biomedical and engineering
+  profiles include small offline catalogs; defaults keep existing graph/claim/
+  pattern keys unchanged.
+- Deterministic normalization (NFKC, casefold, punctuation/whitespace) resolves
+  exact canonical IDs, preferred labels, synonyms, normalized forms, and manual
+  overrides. Equal/near-equal candidates become `ambiguous` with sorted
+  candidates and `canonical_id=null` by default; `highest_confidence` is an
+  explicit deterministic alternative. Manual overrides win with reason/source
+  provenance and record conflicting auto candidates.
+- Deprecated terms report replacement provenance and optionally follow active
+  replacements; archived terms only map with explicit opt-in; removed terms
+  never map. Validation rejects invalid prefixes, duplicate IDs/aliases,
+  missing replacement targets/cycles, and unknown/conflicting overrides with
+  stable errors.
+- Migration `0022` adds `ontology_terms`, `ontology_aliases`, and
+  `ontology_mappings`. Mapping records persist surface forms separately from
+  canonical IDs, candidates, confidence, profile/input hashes, and target
+  provenance for concepts, claim subjects/objects, entities/aliases, MeSH terms,
+  and local-run pattern concepts; source spans and existing claim/pattern keys
+  are never mutated. Workspace/library export imports the tables and paper
+  deletion cascades paper mappings.
+- CLI `synapse ontology map|list|validate|map-paper|map-run|mappings` exposes
+  versioned `--json` contracts and stable errors; the dashboard Corpus document
+  panel shows mapped/ambiguous statuses, canonical IDs, confidence, and
+  candidates.
 
 ## Dashboard
 
@@ -933,7 +976,10 @@ for `--json` output:
   `library-import-list-v1`, `study-metadata-v1`,
   `study-metadata-list-v1`, `study-metadata-extraction-v1`,
   `evidence-quality-v1`, `conflict-severity-v1`,
-  `falsification-summary-v1`, and `evidence-calibration-v1`.
+  `falsification-summary-v1`, `evidence-calibration-v1`,
+  `ontology-resolution-v1`, `ontology-mapping-v1`,
+  `ontology-mapping-list-v1`, `ontology-catalog-v1`, and
+  `ontology-validation-v1`.
 - Stable error codes such as `run_not_found`, `invalid_audit_bundle`,
   `profile_override_invalid`, `collection_not_found`, `pipeline_failed`, and
   `audit_verification_failed`.
@@ -1364,6 +1410,7 @@ src/synapse/
 │   ├── library_formats.py # deterministic BibTeX/RIS/Zotero parsers, writers, sidecars
 │   ├── study_metadata.py # grounded study metadata models, verification, aggregation, fallback
 │   ├── evidence_calibration.py # quality, conflict severity, falsification calibration
+│   ├── ontology.py    # deterministic normalization, catalogs, resolution, ambiguity
 │   ├── embeddings.py     # cached embedding wrapper, cosine similarity, semantic edges
 │   ├── communities.py    # deterministic shared greedy-modularity communities
 │   ├── universal_graph.py # shared graph wrapper, community detection, summaries
@@ -1417,6 +1464,7 @@ src/synapse/
 │   ├── library_connectors.py # BibTeX/RIS/Zotero/PDF-folder import, dedupe, and export
 │   ├── study_metadata.py # study metadata extraction/caching service and views
 │   ├── calibration.py # evidence quality, conflict severity, falsification service
+│   ├── ontology.py    # ontology catalog persistence, mapping, validation service
 │   ├── backup.py      # validated SQLite online backup, verify, atomic restore
 │   ├── deletion.py    # deletion dry-run manifests, tokens, cascade audit
 │   ├── export.py      # redacted versioned workspace/library/run export/import
