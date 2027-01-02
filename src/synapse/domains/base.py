@@ -573,6 +573,58 @@ class StudyMetadataSpec(_StrictModel):
     sample_size_max: int = Field(default=10_000_000, ge=1)
 
 
+class OntologyAliasSpec(_StrictModel):
+    alias: str = Field(min_length=1)
+    source: str = Field(default="synonym", min_length=1)
+    confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+    status: Literal["active", "deprecated", "archived"] = "active"
+    language: str = Field(default="en", min_length=2, max_length=16)
+
+
+class OntologyTermSpec(_StrictModel):
+    canonical_id: str = Field(min_length=1)
+    ontology: str = Field(min_length=1)
+    preferred_label: str = Field(min_length=1)
+    status: Literal["active", "deprecated", "archived", "removed"] = "active"
+    replaced_by_canonical_id: str | None = None
+    definition: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    aliases: tuple[OntologyAliasSpec, ...] = ()
+
+
+class OntologyOverrideSpec(_StrictModel):
+    surface: str = Field(min_length=1)
+    canonical_id: str = Field(min_length=1)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    reason: str | None = None
+    source: str = Field(default="manual", min_length=1)
+
+
+class OntologyMappingSpec(_StrictModel):
+    """Profile-configurable ontology catalog, aliases, overrides, and ambiguity policy."""
+
+    enabled: bool = False
+    ontologies: tuple[str, ...] = ("mesh", "chebi", "hpo", "umls", "custom")
+    terms: tuple[OntologyTermSpec, ...] = ()
+    manual_overrides: tuple[OntologyOverrideSpec, ...] = ()
+    min_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+    ambiguity_margin: float = Field(default=0.05, ge=0.0, le=1.0)
+    ambiguity_policy: Literal["mark_ambiguous", "highest_confidence"] = "mark_ambiguous"
+    follow_replacement: bool = False
+    allow_archived_mapping: bool = False
+    use_canonical_keys: bool = False
+    default_alias_confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _validate_mapping_spec(self) -> OntologyMappingSpec:
+        seen: set[str] = set()
+        for term in self.terms:
+            if term.canonical_id in seen:
+                raise ValueError(f"duplicate ontology canonical_id: {term.canonical_id}")
+            seen.add(term.canonical_id)
+        return self
+
+
 class DomainProfile(_StrictModel):
     """Complete domain configuration consumed by the pipeline core."""
 
@@ -588,6 +640,7 @@ class DomainProfile(_StrictModel):
     validation: ValidationTemplate
     scoring: ScoringProfile
     study_metadata: StudyMetadataSpec = Field(default_factory=StudyMetadataSpec)
+    ontology_mapping: OntologyMappingSpec = Field(default_factory=OntologyMappingSpec)
 
 
 def _canonical_model_hash(payload: Any) -> str:
