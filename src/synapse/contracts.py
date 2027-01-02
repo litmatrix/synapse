@@ -23,6 +23,7 @@ from synapse.core.evidence_calibration import (
 )
 from synapse.core.ingestion import IngestionError
 from synapse.core.local_corpus import LocalDiscoveryReport
+from synapse.core.ontology import OntologyResolution
 from synapse.eval.metrics import EvaluationReport
 from synapse.eval.pattern_cases import PatternBenchmarkReport
 from synapse.pipeline.runner import PipelineError, PipelineResult
@@ -74,6 +75,11 @@ from synapse.services.local_corpus import (
     LocalDocumentSummary,
     LocalRunDetail,
 )
+from synapse.services.ontology import (
+    OntologyMappingView,
+    OntologyTermView,
+    OntologyValidationResult,
+)
 from synapse.services.study_metadata import StudyMetadataView
 
 CLI_JSON_SCHEMA_VERSION: Literal["cli-json-v1"] = "cli-json-v1"
@@ -119,6 +125,10 @@ ERROR_CODES: frozenset[str] = frozenset(
         "import_conflict",
         "ingestion_job_not_found",
         "insufficient_scope",
+        "ontology_mapping_invalid",
+        "ontology_term_not_found",
+        "ontology_mapping_failed",
+        "ontology_profile_incompatible",
         "invalid_argument",
         "invalid_status_transition",
         "invalid_audit_bundle",
@@ -201,6 +211,10 @@ ERROR_CODE_DESCRIPTIONS: dict[str, str] = {
     "import_conflict": "Import conflicts with existing records or destinations.",
     "ingestion_job_not_found": "Ingestion queue job was not found.",
     "insufficient_scope": "Agent token does not have the required tool scope.",
+    "ontology_mapping_invalid": "Ontology mapping specification or file is invalid.",
+    "ontology_term_not_found": "Ontology term or canonical id was not found.",
+    "ontology_mapping_failed": "Ontology normalization or mapping failed.",
+    "ontology_profile_incompatible": "Domain profile is missing or incompatible for ontology mapping.",
     "invalid_argument": "Command arguments or values are invalid.",
     "invalid_audit_bundle": "Audit bundle is missing, malformed, or inconsistent.",
     "invalid_cursor": "Agent pagination cursor is malformed or does not match the query.",
@@ -655,6 +669,54 @@ class EvidenceCalibrationViewV1(_StrictModel):
     falsification: dict[str, Any]
 
 
+class OntologyResolutionViewV1(_StrictModel):
+    schema_version: Literal["ontology-resolution-v1"] = "ontology-resolution-v1"
+    surface_form: str
+    normalized_surface: str
+    canonical_id: str | None = None
+    ontology: str | None = None
+    preferred_label: str | None = None
+    status: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    ambiguity: bool = False
+    candidates: list[dict[str, Any]] = Field(default_factory=list)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    mapping_key: str
+
+
+class OntologyMappingViewV1(_StrictModel):
+    schema_version: Literal["ontology-mapping-v1"] = "ontology-mapping-v1"
+    mapping: dict[str, Any]
+
+
+class OntologyMappingListViewV1(_StrictModel):
+    schema_version: Literal["ontology-mapping-list-v1"] = "ontology-mapping-list-v1"
+    mappings: list[dict[str, Any]] = Field(default_factory=list)
+    total: int = 0
+
+
+class OntologyCatalogViewV1(_StrictModel):
+    schema_version: Literal["ontology-catalog-v1"] = "ontology-catalog-v1"
+    profile_name: str
+    profile_version: str
+    mapping_profile_hash: str
+    terms: list[dict[str, Any]] = Field(default_factory=list)
+    count: int = 0
+
+
+class OntologyValidationViewV1(_StrictModel):
+    schema_version: Literal["ontology-validation-v1"] = "ontology-validation-v1"
+    valid: bool
+    profile_name: str
+    profile_version: str
+    mapping_profile_hash: str
+    term_count: int = 0
+    alias_count: int = 0
+    override_count: int = 0
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "cli-json-v1": CliEnvelope,
     "run-summary-v1": RunSummaryV1,
@@ -702,6 +764,11 @@ CONTRACT_MODELS: dict[str, type[BaseModel]] = {
     "conflict-severity-v1": ConflictSeverityListViewV1,
     "falsification-summary-v1": FalsificationSummaryViewV1,
     "evidence-calibration-v1": EvidenceCalibrationViewV1,
+    "ontology-resolution-v1": OntologyResolutionViewV1,
+    "ontology-mapping-v1": OntologyMappingViewV1,
+    "ontology-mapping-list-v1": OntologyMappingListViewV1,
+    "ontology-catalog-v1": OntologyCatalogViewV1,
+    "ontology-validation-v1": OntologyValidationViewV1,
     "diff-v1": DiffReport,
     "evidence-trail-v1": EvidenceTrailView,
     "eval-v1": EvaluationReport,
@@ -1117,3 +1184,43 @@ def build_evidence_calibration_contract(
         quality=quality.model_dump(mode="json"),
         falsification=falsification.model_dump(mode="json"),
     )
+
+
+def build_ontology_resolution_contract(resolution: OntologyResolution) -> OntologyResolutionViewV1:
+    payload = resolution.model_dump(mode="json")
+    return OntologyResolutionViewV1.model_validate(payload)
+
+
+def build_ontology_mapping_contract(mapping: OntologyMappingView) -> OntologyMappingViewV1:
+    return OntologyMappingViewV1(mapping=mapping.model_dump(mode="json"))
+
+
+def build_ontology_mapping_list_contract(
+    mappings: Sequence[OntologyMappingView],
+) -> OntologyMappingListViewV1:
+    return OntologyMappingListViewV1(
+        mappings=[item.model_dump(mode="json") for item in mappings],
+        total=len(mappings),
+    )
+
+
+def build_ontology_catalog_contract(
+    *,
+    profile_name: str,
+    profile_version: str,
+    mapping_profile_hash: str,
+    terms: Sequence[OntologyTermView],
+) -> OntologyCatalogViewV1:
+    return OntologyCatalogViewV1(
+        profile_name=profile_name,
+        profile_version=profile_version,
+        mapping_profile_hash=mapping_profile_hash,
+        terms=[item.model_dump(mode="json") for item in terms],
+        count=len(terms),
+    )
+
+
+def build_ontology_validation_contract(
+    result: OntologyValidationResult,
+) -> OntologyValidationViewV1:
+    return OntologyValidationViewV1.model_validate(result.model_dump(mode="json"))

@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "alias_count": {
+      "default": 0,
+      "title": "Alias Count",
+      "type": "integer"
+    },
+    "errors": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Errors",
+      "type": "array"
+    },
+    "mapping_profile_hash": {
+      "title": "Mapping Profile Hash",
+      "type": "string"
+    },
+    "override_count": {
+      "default": 0,
+      "title": "Override Count",
+      "type": "integer"
+    },
+    "profile_name": {
+      "title": "Profile Name",
+      "type": "string"
+    },
+    "profile_version": {
+      "title": "Profile Version",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "ontology-validation-v1",
+      "default": "ontology-validation-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "term_count": {
+      "default": 0,
+      "title": "Term Count",
+      "type": "integer"
+    },
+    "valid": {
+      "title": "Valid",
+      "type": "boolean"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "valid",
+    "profile_name",
+    "profile_version",
+    "mapping_profile_hash"
+  ],
+  "title": "OntologyValidationViewV1",
+  "type": "object"
+}

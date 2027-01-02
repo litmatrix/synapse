@@ -53,6 +53,10 @@ from synapse.contracts import (
     build_library_mutation_contract,
     build_local_run_contract,
     build_note_list_contract,
+    build_ontology_catalog_contract,
+    build_ontology_mapping_list_contract,
+    build_ontology_resolution_contract,
+    build_ontology_validation_contract,
     build_run_summary,
     build_saved_paper_list_contract,
     build_study_metadata_contract,
@@ -119,6 +123,7 @@ from synapse.services import (
     LocalRunDetail,
     NoteCreate,
     NoteUpdate,
+    OntologyMappingError,
     StudyMetadataError,
     TagCreate,
     build_local_run_diff,
@@ -130,6 +135,7 @@ from synapse.services import (
     create_library_connector_service,
     create_library_service,
     create_local_corpus_service,
+    create_ontology_service,
     create_study_metadata_service,
     execute_delete,
     export_library,
@@ -232,6 +238,12 @@ calibration_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(calibration_app, name="calibration")
+ontology_app = typer.Typer(
+    name="ontology",
+    help="Resolve ontology aliases, inspect catalogs, and map concepts/claims.",
+    no_args_is_help=True,
+)
+app.add_typer(ontology_app, name="ontology")
 
 
 @app.callback(invoke_without_command=True)
@@ -4750,6 +4762,214 @@ def calibration_show(
             _print_falsification_summary(falsification)
     except (CalibrationError, LookupError, ValueError, ValidationError) as exc:
         _calibration_error(exc, "calibration show", json_output)
+
+
+def _with_ontology_service(action: Any) -> Any:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    service = create_ontology_service(settings)
+    try:
+        return action(service)
+    finally:
+        service.close()
+
+
+def _ontology_error(exc: Exception, command: str, json_output: bool) -> None:
+    human_code = getattr(exc, "code", None)
+    human = f"Error [{human_code}]: {exc}" if isinstance(human_code, str) else f"Error: {exc}"
+    _exit_domain_error(
+        exc,
+        command=command,
+        json_output=json_output,
+        not_found_code="ontology_term_not_found",
+        fallback_code="ontology_mapping_failed",
+        human_message=human,
+    )
+
+
+def _print_ontology_resolution(resolution: Any) -> None:
+    summary_console.print(
+        f"{resolution.surface_form} -> {resolution.canonical_id or '-'} "
+        f"({resolution.ontology or '-'}) | status={resolution.status} "
+        f"confidence={resolution.confidence:.3f} ambiguous={resolution.ambiguity}"
+    )
+    if resolution.preferred_label:
+        summary_console.print(f"  preferred_label={resolution.preferred_label}")
+    for candidate in resolution.candidates:
+        summary_console.print(
+            f"  candidate {candidate.canonical_id} [{candidate.status}] "
+            f"conf={candidate.confidence:.3f} rule={candidate.matched_rule} "
+            f"alias={candidate.matched_alias!r}"
+        )
+    warnings = resolution.provenance.get("warnings")
+    if isinstance(warnings, list):
+        for warning in warnings:
+            summary_console.print(f"  warning: {warning}")
+
+
+def _print_ontology_mappings(mappings: Sequence[Any]) -> None:
+    if not mappings:
+        summary_console.print("No ontology mappings.")
+        return
+    for item in mappings:
+        summary_console.print(
+            f"{item.scope_kind}:{item.scope_id or '-'} | {item.target_kind}:{item.target_ref} | "
+            f"{item.surface_form!r} -> {item.canonical_id or '-'} "
+            f"[{item.status}] conf={item.confidence:.3f}"
+        )
+
+
+@ontology_app.command("map")
+def ontology_map(
+    surface: str = typer.Argument(...),
+    profile: str = typer.Option("biomedical", "--profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Resolve one surface form against a profile ontology catalog."""
+    try:
+        resolution = _with_ontology_service(
+            lambda service: service.resolve_surface(surface, profile_name=profile)
+        )
+        if json_output:
+            _emit_json_success("ontology map", build_ontology_resolution_contract(resolution))
+        else:
+            _print_ontology_resolution(resolution)
+    except (OntologyMappingError, LookupError, ValueError, ValidationError) as exc:
+        _ontology_error(exc, "ontology map", json_output)
+
+
+@ontology_app.command("list")
+def ontology_list(
+    profile: str = typer.Option("biomedical", "--profile"),
+    ontology: str | None = typer.Option(None, "--ontology"),
+    status: str | None = typer.Option(None, "--status"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List ontology catalog terms and aliases for a profile."""
+    try:
+        validation, terms = _with_ontology_service(
+            lambda service: (
+                service.validate_profile(profile),
+                service.list_catalog(profile_name=profile, ontology=ontology, status=status),
+            )
+        )
+        if json_output:
+            _emit_json_success(
+                "ontology list",
+                build_ontology_catalog_contract(
+                    profile_name=validation.profile_name,
+                    profile_version=validation.profile_version,
+                    mapping_profile_hash=validation.mapping_profile_hash,
+                    terms=terms,
+                ),
+            )
+            return
+        for term in terms:
+            summary_console.print(
+                f"{term.canonical_id} | {term.ontology} | {term.preferred_label} | "
+                f"{term.status} | aliases={len(term.aliases)}"
+            )
+    except (OntologyMappingError, LookupError, ValueError, ValidationError) as exc:
+        _ontology_error(exc, "ontology list", json_output)
+
+
+@ontology_app.command("validate")
+def ontology_validate(
+    path: Path = typer.Argument(...),  # noqa: B008
+    profile: str = typer.Option("biomedical", "--profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Validate a versioned ontology mapping JSON file."""
+    try:
+        result = _with_ontology_service(
+            lambda service: service.validate_mapping_file(path, profile_name=profile)
+        )
+        if json_output:
+            _emit_json_success("ontology validate", build_ontology_validation_contract(result))
+            return
+        summary_console.print(
+            f"Ontology mapping valid={result.valid}: {result.term_count} terms, "
+            f"{result.alias_count} aliases, {result.override_count} overrides"
+        )
+        for error in result.errors:
+            summary_console.print(f"  error: {error}")
+        for warning in result.warnings:
+            summary_console.print(f"  warning: {warning}")
+    except (OntologyMappingError, LookupError, ValueError, ValidationError, OSError) as exc:
+        _ontology_error(exc, "ontology validate", json_output)
+
+
+@ontology_app.command("map-paper")
+def ontology_map_paper(
+    paper_id: int = typer.Argument(..., min=1),
+    profile: str = typer.Option("biomedical", "--profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Map a paper's concepts, claim fields, entities, and MeSH terms to ontology IDs."""
+    try:
+        mappings = _with_ontology_service(
+            lambda service: service.map_paper(paper_id, domain_profile=profile)
+        )
+        if json_output:
+            _emit_json_success("ontology map-paper", build_ontology_mapping_list_contract(mappings))
+        else:
+            _print_ontology_mappings(mappings)
+    except (OntologyMappingError, LookupError, ValueError, ValidationError) as exc:
+        _ontology_error(exc, "ontology map-paper", json_output)
+
+
+@ontology_app.command("map-run")
+def ontology_map_run(
+    run_id: str = typer.Argument(...),
+    local: bool = typer.Option(False, "--local"),
+    profile: str | None = typer.Option(None, "--profile"),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """Map concepts, claims, entities, and patterns in a run scope."""
+    try:
+        mappings = _with_ontology_service(
+            lambda service: service.map_run(run_id, local=local, domain_profile=profile)
+        )
+        if json_output:
+            _emit_json_success("ontology map-run", build_ontology_mapping_list_contract(mappings))
+        else:
+            _print_ontology_mappings(mappings)
+    except (OntologyMappingError, LookupError, ValueError, ValidationError) as exc:
+        _ontology_error(exc, "ontology map-run", json_output)
+
+
+@ontology_app.command("mappings")
+def ontology_mappings(
+    paper_id: int | None = typer.Option(None, "--paper-id", min=1),
+    run_id: str | None = typer.Option(None, "--run-id"),
+    scope_kind: str | None = typer.Option(None, "--scope-kind"),
+    local: bool = typer.Option(False, "--local"),
+    status: str | None = typer.Option(None, "--status"),
+    ontology: str | None = typer.Option(None, "--ontology"),
+    profile: str | None = typer.Option(None, "--profile"),
+    limit: int = typer.Option(500, "--limit", min=1, max=2000),
+    json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON on stdout."),
+) -> None:
+    """List persisted ontology mappings with scope/status/ontology filters."""
+    try:
+        mappings = _with_ontology_service(
+            lambda service: service.list_mappings(
+                paper_id=paper_id,
+                run_id=run_id,
+                scope_kind=scope_kind,
+                local=local,
+                status=status,
+                ontology=ontology,
+                profile_name=profile,
+                limit=limit,
+            )
+        )
+        if json_output:
+            _emit_json_success("ontology mappings", build_ontology_mapping_list_contract(mappings))
+        else:
+            _print_ontology_mappings(mappings)
+    except (OntologyMappingError, LookupError, ValueError, ValidationError) as exc:
+        _ontology_error(exc, "ontology mappings", json_output)
 
 
 def main() -> None:
