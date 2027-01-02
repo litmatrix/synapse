@@ -30,6 +30,7 @@ from synapse.services import (
     LocalCorpusService,
     LocalDocumentSummary,
     NoteCreate,
+    OntologyService,
     RunDetail,
     RunListItem,
     RunProgress,
@@ -41,6 +42,7 @@ from synapse.services import (
     create_library_connector_service,
     create_library_service,
     create_local_corpus_service,
+    create_ontology_service,
     parse_profile_overrides,
 )
 
@@ -3133,6 +3135,79 @@ def _render_calibration_panel(
         st.error(f"Could not build calibration panel: {exc}")
 
 
+def _render_ontology_panel(service: OntologyService, paper_id: int) -> None:
+    st.markdown("#### Ontology mapping")
+    profile = st.text_input(
+        "Ontology mapping profile",
+        value="engineering",
+        key="corpus_ontology_profile",
+    )
+    if st.button("Map document ontology", key="corpus_map_ontology_button"):
+        try:
+            mappings = service.map_paper(
+                paper_id,
+                domain_profile=profile.strip() or "engineering",
+            )
+        except Exception as exc:
+            st.error(f"Could not map ontology terms: {exc}")
+        else:
+            ambiguous = sum(1 for item in mappings if item.status == "ambiguous")
+            mapped = sum(1 for item in mappings if item.canonical_id is not None)
+            st.success(f"Mapped {mapped}/{len(mappings)} terms; ambiguous={ambiguous}.")
+            if mappings:
+                st.dataframe(
+                    [
+                        {
+                            "Target": f"{item.target_kind}:{item.target_ref}",
+                            "Surface": item.surface_form,
+                            "Canonical ID": item.canonical_id or "-",
+                            "Ontology": item.ontology or "-",
+                            "Status": item.status,
+                            "Confidence": round(item.confidence, 3),
+                            "Candidates": len(item.candidates),
+                        }
+                        for item in mappings
+                    ],
+                    hide_index=True,
+                )
+                if ambiguous:
+                    st.warning(
+                        "Ambiguous ontology mappings require review: "
+                        + ", ".join(
+                            sorted(
+                                {
+                                    item.surface_form
+                                    for item in mappings
+                                    if item.status == "ambiguous"
+                                }
+                            )
+                        )
+                    )
+        return
+    try:
+        existing = service.list_mappings(paper_id=paper_id, limit=500)
+    except Exception as exc:
+        st.error(f"Could not load ontology mappings: {exc}")
+        return
+    if existing:
+        st.dataframe(
+            [
+                {
+                    "Target": f"{item.target_kind}:{item.target_ref}",
+                    "Surface": item.surface_form,
+                    "Canonical ID": item.canonical_id or "-",
+                    "Ontology": item.ontology or "-",
+                    "Status": item.status,
+                    "Confidence": round(item.confidence, 3),
+                }
+                for item in existing
+            ],
+            hide_index=True,
+        )
+    else:
+        st.caption("No persisted ontology mappings for this document yet.")
+
+
 def _render_alerts_tab(
     service: AlertService,
     library_service: LibraryService | None,
@@ -4078,6 +4153,13 @@ except Exception as exc:
     calibration_init_error = str(exc)
 
 try:
+    ontology_service = create_ontology_service()
+    ontology_init_error: str | None = None
+except Exception as exc:
+    ontology_service = None
+    ontology_init_error = str(exc)
+
+try:
     alert_service = create_alert_service()
     alert_init_error: str | None = None
 except Exception as exc:
@@ -4168,6 +4250,8 @@ with corpus_tab:
         selected_document_id = st.session_state.get("corpus_document_selector")
         if calibration_service is not None and isinstance(selected_document_id, int):
             _render_calibration_panel(calibration_service, paper_id=selected_document_id)
+        if ontology_service is not None and isinstance(selected_document_id, int):
+            _render_ontology_panel(ontology_service, selected_document_id)
 
 
 with claims_tab:
